@@ -1,0 +1,414 @@
+package com.wz.room;
+
+import com.wz.ai.bot.BotContext;
+import com.wz.ai.bot.BotLevel;
+import com.wz.ai.bot.RuleBotStrategy;
+import com.wz.ai.winrate.WinRateTable;
+import com.wz.deal.DealPipeline;
+import com.wz.deal.policy.KillSwitch;
+import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.HandState;
+import com.wz.ddzz.play.Play;
+import com.wz.room.config.RoomSettings;
+import com.wz.room.model.Seat;
+import com.wz.room.model.Table;
+import com.wz.room.model.TableStatus;
+import com.wz.room.model.TableView;
+import com.wz.room.repo.GameRepository;
+import com.wz.room.service.DealPolicyProvider;
+import com.wz.room.service.TableBroadcaster;
+import com.wz.room.service.TableRegistry;
+import com.wz.room.service.TableService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class TableServiceTest {
+
+    private TableRegistry registry;
+    private TestableTableService service;
+
+    @BeforeEach
+    void setUp() {
+        registry = new TableRegistry();
+        service = new TestableTableService(registry, new DealPipeline(WinRateTable.empty()));
+    }
+
+    private Table threeBots(long baseUserId) {
+        Table table = service.createTable(1);
+        for (int index = 0; index < 3; index++) {
+            service.join(table.id(), baseUserId + index, "P" + index, "s" + baseUserId + index);
+        }
+        for (int index = 0; index < 3; index++) {
+            service.ready(table.id(), index, uid(table, index), true);
+        }
+        return table;
+    }
+
+    private static long uid(Table table, int seat) {
+        return table.seat(seat).userId();
+    }
+
+    @Test
+    @DisplayName("三家准备后开局，手牌 17 张且状态进入叫地主")
+    void startsHandAfterAllReady() {
+        Table table = threeBots(100);
+        TableView view = service.view(table.id());
+
+        assertThat(view.status()).isEqualTo("BIDDING");
+        assertThat(view.seats()).allSatisfy(seat -> assertThat(seat.handSize()).isEqualTo(17));
+        assertThat(table.hand().state().currentSeat()).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("三名玩家能完整打完一局，结算后积分为零和")
+    void playsFullHandToSettlement() {
+        Table table = threeBots(200);
+        playToSettle(table);
+
+        assertThat(service.view(table.id()).status()).isEqualTo("SETTLE");
+        int total = table.seats().stream().mapToInt(Seat::score).sum();
+        assertThat(total).isZero();
+        assertThat(table.hand().state().settlement()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("对局中不暴露手牌，结算后公开各家剩余手牌")
+    void revealsRemainingCardsOnlyAfterSettlement() {
+        Table table = threeBots(2200);
+        service.bid(table.id(), 0, uid(table, 0), 3);
+        assertThat(service.view(table.id()).seats())
+                .allSatisfy(seat -> assertThat(seat.cards()).isEmpty());
+
+        playToSettle(table);
+
+        TableView view = service.view(table.id());
+        assertThat(view.status()).isEqualTo("SETTLE");
+        assertThat(view.seats()).allSatisfy(seat ->
+                assertThat(seat.cards()).hasSize(seat.handSize()));
+        assertThat(view.seats().stream().filter(seat -> seat.cards().isEmpty()).count()).isEqualTo(1);
+    }
+
+    private void playToSettle(Table table) {
+        RuleBotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 42L);
+        for (int steps = 0; steps < 600; steps++) {
+            TableView view = service.view(table.id());
+            if ("SETTLE".equals(view.status())) {
+                return;
+            }
+            int seat = view.currentSeat();
+            if ("BIDDING".equals(view.status())) {
+                service.bid(table.id(), seat, uid(table, seat), 3);
+                continue;
+            }
+            HandState state = table.hand().state();
+            int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+            Play choice = bot.choose(new BotContext(seat, state.handOf(seat), state.lastPlay(),
+                    state.lastPlaySeat(), state.landlordSeat(), sizes));
+            if (choice.isPass()) {
+                service.pass(table.id(), seat, uid(table, seat));
+            } else {
+                service.play(table.id(), seat, uid(table, seat),
+                        choice.cards().stream().map(Card::code).toList());
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("超过出牌时限会自动出手并推进轮次")
+    void timeoutAdvancesTurn() {
+        Table table = threeBots(300);
+        service.bid(table.id(), 0, uid(table, 0), 3);
+
+        TableView before = service.view(table.id());
+        assertThat(before.status()).isEqualTo("PLAYING");
+
+        service.advance(21_000);
+        service.tick(service.clock());
+        TableView after = service.view(table.id());
+
+        assertThat(after.deadline()).isGreaterThan(before.deadline());
+        assertThat(table.seat(before.currentSeat()).timeoutCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("断线后重连回到原座位")
+    void reconnectKeepsSeat() {
+        Table table = service.createTable(1);
+        service.join(table.id(), 400, "A", "sess-a");
+        service.disconnect("sess-a");
+
+        TableService.JoinResult again = service.join(table.id(), 400, "A", "sess-b");
+
+        assertThat(again.seat()).isZero();
+        assertThat(table.seat(0).online()).isTrue();
+        assertThat(table.seat(0).sessionId()).isEqualTo("sess-b");
+    }
+
+    @Test
+    @DisplayName("未满三人时不会自动开局")
+    void doesNotStartWithTwoPlayers() {
+        Table table = service.createTable(1);
+        service.join(table.id(), 500, "A", "s1");
+        service.join(table.id(), 501, "B", "s2");
+        service.ready(table.id(), 0, uid(table, 0), true);
+        service.ready(table.id(), 1, uid(table, 1), true);
+
+        assertThat(table.hand()).isNull();
+        assertThat(service.view(table.id()).status()).isEqualTo("WAITING");
+    }
+
+    @Test
+    @DisplayName("快照重放能还原到同一局面")
+    void snapshotRestoreRebuildsState() {
+        Table table = threeBots(900);
+        service.bid(table.id(), 0, uid(table, 0), 3);
+        String firstCard = table.hand().state().handOf(0).get(0).code();
+        service.play(table.id(), 0, uid(table, 0), List.of(firstCard));
+
+        com.wz.room.snapshot.TableSnapshot snapshot = com.wz.room.snapshot.TableSnapshot.of(table);
+        TestableTableService fresh = new TestableTableService(new TableRegistry(),
+                new DealPipeline(WinRateTable.empty()));
+        fresh.restore(snapshot);
+
+        Table restored = fresh.tables().get(0);
+        assertThat(restored.id()).isEqualTo(table.id());
+        assertThat(restored.status()).isEqualTo(TableStatus.PLAYING);
+        assertThat(restored.hand().state().currentSeat()).isEqualTo(table.hand().state().currentSeat());
+        for (int seat = 0; seat < 3; seat++) {
+            assertThat(restored.hand().state().handSizeOf(seat))
+                    .isEqualTo(table.hand().state().handSizeOf(seat));
+        }
+    }
+
+    @Test
+    @DisplayName("快速匹配会把第二名玩家放进同一张等待桌")
+    void quickJoinReusesWaitingTable() {
+        TableService.JoinResult first = service.quickJoin(1000, "A", 1, "s1");
+        TableService.JoinResult second = service.quickJoin(1001, "B", 1, "s2");
+
+        assertThat(second.view().tableId()).isEqualTo(first.view().tableId());
+        assertThat(first.view().roomCode()).matches("\\d{6}");
+        assertThat(second.seat()).isNotEqualTo(first.seat());
+    }
+
+    @Test
+    @DisplayName("底分不同的快速匹配不会合并到同一张桌")
+    void quickJoinSeparatesBaseScore() {
+        TableService.JoinResult first = service.quickJoin(1100, "A", 1, "s1");
+        TableService.JoinResult second = service.quickJoin(1101, "B", 2, "s2");
+
+        assertThat(second.view().tableId()).isNotEqualTo(first.view().tableId());
+    }
+
+    @Test
+    @DisplayName("6 位房号可用于加入同一张桌")
+    void joinByRoomCode() {
+        TableService.JoinResult first = service.quickJoin(1200, "A", 1, "s1");
+        Table table = find(first.view().tableId());
+
+        TableService.JoinResult second = service.joinByCode(table.roomCode(), 1201, "B", "s2");
+
+        assertThat(second.view().tableId()).isEqualTo(table.id());
+        assertThat(table.occupiedCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("练习场会补两个机器人，真人准备后开局")
+    void practiceFillsBots() {
+        TableService.JoinResult joined = service.startPractice(1300, "A", 1, BotLevel.EASY);
+        Table table = find(joined.view().tableId());
+
+        assertThat(table.humanCount()).isEqualTo(1);
+        assertThat(table.seats().stream().filter(Seat::robot).count()).isEqualTo(2);
+
+        service.ready(table.id(), joined.seat(), 1300, true);
+
+        assertThat(table.status()).isEqualTo(TableStatus.PLAYING);
+        assertThat(table.hand().state().handSizeOf(joined.seat())).isEqualTo(17);
+    }
+
+    @Test
+    @DisplayName("匹配桌等待超时后自动补满机器人")
+    void autoFillsMatchableTable() {
+        TableService.JoinResult joined = service.quickJoin(1400, "A", 1, "s1");
+        Table table = find(joined.view().tableId());
+        table.setWaitingSince(service.clock() - 16_000);
+
+        service.tick(service.clock());
+
+        assertThat(table.occupiedCount()).isEqualTo(3);
+        assertThat(table.seats().stream().filter(Seat::robot).count()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("私有桌和关闭开关时不会自动补机器人")
+    void privateTableDoesNotAutoFill() {
+        Table privateTable = service.createTable(1);
+        service.join(privateTable.id(), 1500, "A", "s1");
+        privateTable.setWaitingSince(service.clock() - 16_000);
+        service.tick(service.clock());
+        assertThat(privateTable.occupiedCount()).isEqualTo(1);
+
+        RoomSettings disabled = new RoomSettings();
+        disabled.setBotFillEnabled(false);
+        TestableTableService noFill = new TestableTableService(new TableRegistry(),
+                new DealPipeline(WinRateTable.empty()), disabled);
+        TableService.JoinResult joined = noFill.quickJoin(1501, "B", 1, "s2");
+        Table matchable = noFill.tables().get(0);
+        matchable.setWaitingSince(noFill.clock() - 16_000);
+        noFill.tick(noFill.clock());
+        assertThat(joined.view().tableId()).isEqualTo(matchable.id());
+        assertThat(matchable.occupiedCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("不能操作别人的座位")
+    void rejectsActingOnAnotherSeat() {
+        Table table = threeBots(1600);
+
+        assertThatThrownBy(() -> service.bid(table.id(), 0, uid(table, 1), 3))
+                .isInstanceOf(com.wz.common.exception.BizException.class);
+    }
+
+    @Test
+    @DisplayName("对局中离开保留手牌并转为机器人，结算后清空座位")
+    void leaveDuringPlayKeepsHandAndVacatesAfterSettle() {
+        TableService.JoinResult joined = service.startPractice(1700, "A", 1, BotLevel.NORMAL);
+        Table table = find(joined.view().tableId());
+        service.ready(table.id(), joined.seat(), 1700, true);
+        int handSize = table.hand().state().handSizeOf(joined.seat());
+
+        service.leave(table.id(), joined.seat(), 1700);
+
+        assertThat(table.status()).isEqualTo(TableStatus.PLAYING);
+        assertThat(table.seat(joined.seat()).robot()).isTrue();
+        assertThat(table.seat(joined.seat()).left()).isTrue();
+        assertThat(table.hand().state().handSizeOf(joined.seat())).isEqualTo(handSize);
+
+        int steps = 0;
+        while (steps++ < 600 && table.status() != TableStatus.SETTLE) {
+            service.advance(1_000);
+            service.tick(service.clock());
+        }
+
+        assertThat(table.status()).isEqualTo(TableStatus.SETTLE);
+        assertThat(table.seat(joined.seat()).occupied()).isFalse();
+    }
+
+    @Test
+    @DisplayName("重连会取消离开与托管标记")
+    void reconnectCancelsLeave() {
+        TableService.JoinResult joined = service.startPractice(1800, "A", 1, BotLevel.NORMAL);
+        Table table = find(joined.view().tableId());
+        service.ready(table.id(), joined.seat(), 1800, true);
+        service.leave(table.id(), joined.seat(), 1800);
+
+        service.join(table.id(), 1800, "A", "s-new");
+
+        Seat seat = table.seat(joined.seat());
+        assertThat(seat.left()).isFalse();
+        assertThat(seat.robot()).isFalse();
+        assertThat(seat.online()).isTrue();
+    }
+
+    @Test
+    @DisplayName("结束托管后恢复手动出牌并重新计时")
+    void cancelTrusteeResumesManualPlay() {
+        TableService.JoinResult joined = service.startPractice(2000, "A", 1, BotLevel.NORMAL);
+        Table table = find(joined.view().tableId());
+        service.ready(table.id(), joined.seat(), 2000, true);
+        service.bid(table.id(), 0, 2000, 3);
+
+        Seat seat = table.seat(joined.seat());
+        seat.setRobot(true);
+        seat.increaseTimeout();
+        seat.increaseTimeout();
+        service.advance(1_000);
+
+        service.cancelTrustee(table.id(), joined.seat(), 2000);
+
+        assertThat(seat.robot()).isFalse();
+        assertThat(seat.timeoutCount()).isZero();
+        assertThat(table.hand().turnDeadline()).isGreaterThan(service.clock() + 5_000);
+    }
+
+    @Test
+    @DisplayName("未托管时不能结束托管")
+    void cancelTrusteeRejectsManualSeat() {
+        Table table = threeBots(2100);
+
+        assertThatThrownBy(() -> service.cancelTrustee(table.id(), 0, uid(table, 0)))
+                .isInstanceOf(com.wz.common.exception.BizException.class);
+    }
+
+    @Test
+    @DisplayName("真人加入等待桌时可以顶掉机器人")
+    void humanReplacesBotInWaitingTable() {
+        TableService.JoinResult first = service.quickJoin(1900, "A", 1, "s1");
+        Table table = find(first.view().tableId());
+        service.addBot(table.id(), "机器人一号");
+        service.addBot(table.id(), "机器人二号");
+        int botSeat = table.firstBotSeat().orElseThrow().no();
+
+        TableService.JoinResult joined = service.joinByCode(table.roomCode(), 1901, "C", "s3");
+
+        assertThat(joined.seat()).isEqualTo(botSeat);
+        assertThat(table.humanCount()).isEqualTo(2);
+        assertThat(table.seat(botSeat).userId()).isEqualTo(1901L);
+    }
+
+    @Test
+    @DisplayName("房号固定 6 位且存活桌内不重复")
+    void roomCodesAreSixDigitsAndUnique() {
+        for (int index = 0; index < 30; index++) {
+            Table table = service.createTable(1);
+            assertThat(table.roomCode()).matches("\\d{6}");
+        }
+
+        long distinct = service.tables().stream().map(Table::roomCode).distinct().count();
+        assertThat(distinct).isEqualTo(service.tables().size());
+    }
+
+    private Table find(long tableId) {
+        return service.tables().stream()
+                .filter(table -> table.id() == tableId)
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static final class TestableTableService extends TableService {
+
+        private long clock = 1_000_000L;
+
+        private TestableTableService(TableRegistry registry, DealPipeline pipeline) {
+            this(registry, pipeline, new RoomSettings());
+        }
+
+        private TestableTableService(TableRegistry registry, DealPipeline pipeline, RoomSettings settings) {
+            super(registry, pipeline, DealPolicyProvider.empty(), KillSwitch.alwaysOn(),
+                    GameRepository.noop(), TableBroadcaster.noop(),
+                    com.wz.score.ScoreBoard.noop(),
+                    com.wz.room.snapshot.TableSnapshotStore.noop(),
+                    com.wz.room.cluster.TableLock.none(), settings);
+        }
+
+        @Override
+        protected long now() {
+            return clock;
+        }
+
+        long clock() {
+            return clock;
+        }
+
+        void advance(long millis) {
+            clock += millis;
+        }
+    }
+}

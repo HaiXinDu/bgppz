@@ -1,0 +1,31 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+import { isLoggedIn } from './lib/auth'
+import Lobby from './views/Lobby.vue'
+import Login from './views/Login.vue'
+import Register from './views/Register.vue'
+import Forgot from './views/Forgot.vue'
+import RulesPage from './views/RulesPage.vue'
+import Join from './views/Join.vue'
+
+export const router = createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    { path: '/', name: 'lobby', component: Lobby },
+    { path: '/login', name: 'login', component: Login, meta: { guestOnly: true } },
+    { path: '/register', name: 'register', component: Register, meta: { guestOnly: true } },
+    { path: '/forgot', name: 'forgot', component: Forgot },
+    { path: '/rules', name: 'rules', component: RulesPage },
+    { path: '/join', name: 'join', component: Join },
+    { path: '/:pathMatch(.*)*', redirect: '/' }
+  ]
+})
+
+/**
+ * 已登录用户不应再看到登录/注册页，直接送回大厅。
+ */
+router.beforeEach((to) => {
+  if (to.meta.guestOnly && isLoggedIn()) {
+    return { path: '/' }
+  }
+  return true
+})

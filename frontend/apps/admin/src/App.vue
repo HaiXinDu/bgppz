@@ -1,0 +1,2945 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import {
+  api,
+  ApiError,
+  clearToken,
+  getToken,
+  setToken,
+  type AdminSession,
+  type AlertRecord,
+  type AuditPage,
+  type AuditRecord,
+  type HandPage,
+  type HandRow,
+  type OnlineTable,
+  type Policy,
+  type PreviewResult,
+  type ReplayAction,
+  type ReplayResult,
+  type RoleOption,
+  type Stats,
+  type SysUser,
+  type SystemInfo,
+  type TrendPoint,
+  type UserDetail,
+  type UserPage
+} from './api'
+import RbacPanel from './components/RbacPanel.vue'
+
+type Tab = 'overview' | 'policy' | 'preview' | 'replay' | 'alerts' | 'audit' | 'users' | 'tables' | 'system' | 'rbac'
+
+function readStringArray(key: string): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? '[]')
+    return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/* ---------------- 登录 ---------------- */
+
+const authed = ref(!!getToken())
+const role = ref(localStorage.getItem('wz_admin_role') ?? '')
+const roles = ref<string[]>(readStringArray('wz_admin_roles'))
+const permissions = ref<string[]>(readStringArray('wz_admin_permissions'))
+const adminAllowed = ref(localStorage.getItem('wz_admin') === '1')
+const roleOptions = ref<RoleOption[]>([])
+const editingRoles = ref<string[]>([])
+
+function can(permission: string): boolean {
+  return permissions.value.includes(permission)
+}
+
+function canAny(...codes: string[]): boolean {
+  return codes.some((code) => can(code))
+}
+const loginForm = reactive({ username: 'admin', password: '', captchaAnswer: '' })
+const loginError = ref('')
+const loginBusy = ref(false)
+const captchaId = ref('')
+const captchaQuestion = ref('')
+
+async function loadCaptcha() {
+  try {
+    const response = await fetch('/api/auth/captcha')
+    const payload = await response.json()
+    if (payload.code === 0) {
+      captchaId.value = payload.data.captchaId
+      captchaQuestion.value = payload.data.question
+      loginForm.captchaAnswer = ''
+    }
+  } catch {
+    captchaQuestion.value = '加载失败'
+  }
+}
+
+function applySession(session: AdminSession) {
+  if (session.token) {
+    setToken(session.token)
+  }
+  role.value = session.role || 'PLAYER'
+  roles.value = session.roles ?? []
+  permissions.value = session.permissions ?? []
+  adminAllowed.value = !!session.admin
+  localStorage.setItem('wz_admin_role', role.value)
+  localStorage.setItem('wz_admin_roles', JSON.stringify(roles.value))
+  localStorage.setItem('wz_admin_permissions', JSON.stringify(permissions.value))
+  localStorage.setItem('wz_admin', adminAllowed.value ? '1' : '0')
+  ensureDefaultTab()
+}
+
+async function doLogin() {
+  loginError.value = ''
+  loginBusy.value = true
+  try {
+    const response = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        account: loginForm.username,
+        password: loginForm.password,
+        captchaId: captchaId.value,
+        captchaAnswer: Number(loginForm.captchaAnswer)
+      })
+    })
+    const payload = await response.json()
+    if (payload.code !== 0) {
+      loginError.value = payload.message ?? '登录失败'
+      await loadCaptcha()
+      return
+    }
+    if (!payload.data.admin) {
+      loginError.value = '该账号没有后台权限'
+      return
+    }
+    applySession(payload.data as AdminSession)
+    authed.value = true
+    await loadRoleOptions()
+    await loadAll()
+    startAutoRefresh()
+  } catch (e) {
+    loginError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loginBusy.value = false
+  }
+}
+
+function logout() {
+  stopAutoRefresh()
+  clearToken()
+  localStorage.removeItem('wz_admin_role')
+  localStorage.removeItem('wz_admin_roles')
+  localStorage.removeItem('wz_admin_permissions')
+  localStorage.removeItem('wz_admin')
+  role.value = ''
+  roles.value = []
+  permissions.value = []
+  adminAllowed.value = false
+  roleOptions.value = []
+  editingRoles.value = []
+  authed.value = false
+  policies.value = []
+  alerts.value = []
+  hands.value = []
+  stats.value = null
+}
+
+function handleAuthError(text: string) {
+  if (text.includes('登录') || text.includes('过期')) {
+    clearToken()
+    authed.value = false
+  }
+}
+
+/* ---------------- 状态 ---------------- */
+
+const tab = ref<Tab>('overview')
+
+const TAB_PERMISSIONS: Record<Tab, string[]> = {
+  overview: ['stats:read', 'hand:read'],
+  policy: ['policy:read'],
+  preview: ['policy:read'],
+  replay: ['hand:read'],
+  alerts: ['alert:read'],
+  audit: ['audit:read'],
+  users: ['user:read'],
+  tables: ['table:read'],
+  system: ['system:info'],
+  rbac: ['role:manage']
+}
+
+function canTab(next: Tab): boolean {
+  return TAB_PERMISSIONS[next].some((permission) => can(permission))
+}
+
+function ensureDefaultTab() {
+  if (canTab(tab.value)) {
+    return
+  }
+  const first = (Object.keys(TAB_PERMISSIONS) as Tab[]).find(canTab)
+  tab.value = first ?? 'overview'
+}
+const loading = ref(false)
+const stats = ref<Stats | null>(null)
+const trend = ref<TrendPoint[]>([])
+const policies = ref<Policy[]>([])
+const alerts = ref<AlertRecord[]>([])
+const preview = ref<PreviewResult | null>(null)
+const replay = ref<ReplayResult | null>(null)
+
+const hands = ref<HandRow[]>([])
+const handTotal = ref(0)
+const handOffset = ref(0)
+const HAND_PAGE = 12
+const selectedHandId = ref('')
+
+const audit = reactive({
+  items: [] as AuditRecord[],
+  total: 0,
+  actions: [] as string[],
+  action: '',
+  offset: 0,
+  limit: 15
+})
+
+const toast = reactive({ text: '', kind: 'ok' as 'ok' | 'error' })
+let toastTimer: number | undefined
+
+function notify(text: string, kind: 'ok' | 'error' = 'ok') {
+  toast.text = text
+  toast.kind = kind
+  if (toastTimer) window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => (toast.text = ''), 3200)
+}
+
+const autoRefresh = ref(true)
+let refreshTimer: number | undefined
+
+function startAutoRefresh() {
+  stopAutoRefresh()
+  refreshTimer = window.setInterval(() => {
+    if (autoRefresh.value && authed.value && tab.value === 'overview') {
+      if (can('stats:read')) loadStats()
+      if (can('hand:read')) loadTrend()
+    }
+  }, 30_000)
+}
+
+function stopAutoRefresh() {
+  if (refreshTimer) {
+    window.clearInterval(refreshTimer)
+    refreshTimer = undefined
+  }
+}
+
+/* ---------------- 加载 ---------------- */
+
+async function loadStats() {
+  try {
+    stats.value = await api<Stats>('/api/admin/stats')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function loadTrend() {
+  try {
+    trend.value = await api<TrendPoint[]>('/api/admin/trend?days=7')
+  } catch {
+    trend.value = []
+  }
+}
+
+async function loadPolicies() {
+  try {
+    policies.value = await api<Policy[]>('/api/admin/policies')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function loadAlerts() {
+  try {
+    alerts.value = await api<AlertRecord[]>('/api/admin/alerts?limit=50')
+  } catch {
+    alerts.value = []
+  }
+}
+
+async function loadHands(offset = handOffset.value) {
+  try {
+    const page = await api<HandPage>(`/api/admin/hands?limit=${HAND_PAGE}&offset=${offset}`)
+    hands.value = page.items
+    handTotal.value = page.total
+    handOffset.value = offset
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function loadAudit(offset = audit.offset) {
+  try {
+    const query = new URLSearchParams({ limit: String(audit.limit), offset: String(offset) })
+    if (audit.action) {
+      query.set('action', audit.action)
+    }
+    const page = await api<AuditPage>(`/api/admin/audits?${query.toString()}`)
+    audit.items = page.items
+    audit.total = page.total
+    audit.actions = page.actions
+    audit.offset = offset
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function loadRoleOptions() {
+  if (!can('user:read')) {
+    roleOptions.value = []
+    return
+  }
+  try {
+    roleOptions.value = await api<RoleOption[]>('/api/sys/roles')
+  } catch {
+    roleOptions.value = []
+  }
+}
+
+async function loadAll() {
+  loading.value = true
+  try {
+    const tasks: Promise<unknown>[] = []
+    if (can('stats:read')) tasks.push(loadStats())
+    if (can('hand:read')) tasks.push(loadTrend(), loadHands(0))
+    if (can('policy:read')) tasks.push(loadPolicies())
+    if (can('alert:read')) tasks.push(loadAlerts())
+    if (can('audit:read')) tasks.push(loadAudit(0))
+    if (can('user:read')) tasks.push(loadRoleOptions())
+    await Promise.all(tasks)
+  } finally {
+    loading.value = false
+  }
+}
+
+/* ---------------- 概览 ---------------- */
+
+const todayHands = computed(() => trend.value[trend.value.length - 1]?.hands ?? 0)
+const yesterdayHands = computed(() => trend.value[trend.value.length - 2]?.hands ?? 0)
+const handDelta = computed(() => todayHands.value - yesterdayHands.value)
+const trendMax = computed(() => Math.max(1, ...trend.value.map((point) => point.hands)))
+const syntheticRate = computed(() => {
+  const sessions = stats.value?.sessions ?? 0
+  const synthetic = stats.value?.syntheticSessions ?? 0
+  return sessions === 0 ? 0 : (synthetic / sessions) * 100
+})
+
+function barHeight(value: number): string {
+  return `${Math.max(2, (value / trendMax.value) * 100)}%`
+}
+
+function synthHeight(point: TrendPoint): string {
+  if (!point.hands) {
+    return '0%'
+  }
+  return `${Math.min(100, (point.synthetic / point.hands) * 100)}%`
+}
+
+function shortDate(date: string): string {
+  return date.slice(5)
+}
+
+/* ---------------- 策略 ---------------- */
+
+function blankPolicy() {
+  return {
+    name: '新手保护',
+    gameCode: 'ddzz',
+    targetType: 'NEWBIE',
+    targetValue: '5',
+    winrateMin: 0.52,
+    winrateMax: 0.6,
+    maxSwaps: 4,
+    cooldownWindow: 20,
+    cooldownMax: 1,
+    dailyQuota: 500,
+    priority: 10,
+    status: 'ACTIVE'
+  }
+}
+
+const form = reactive(blankPolicy())
+const editingId = ref<number | null>(null)
+const formError = ref('')
+const policyFilter = reactive({ keyword: '', status: 'ALL' })
+
+const filteredPolicies = computed(() => {
+  const keyword = policyFilter.keyword.trim().toLowerCase()
+  return policies.value.filter((policy) => {
+    const matchKeyword = !keyword
+      || policy.name.toLowerCase().includes(keyword)
+      || String(policy.id).includes(keyword)
+      || policy.targetValue.toLowerCase().includes(keyword)
+    const matchStatus = policyFilter.status === 'ALL'
+      || (policyFilter.status === 'ACTIVE' ? policy.active : !policy.active)
+    return matchKeyword && matchStatus
+  })
+})
+
+function resetForm() {
+  Object.assign(form, blankPolicy())
+  editingId.value = null
+  formError.value = ''
+}
+
+function editPolicy(policy: Policy) {
+  Object.assign(form, {
+    name: policy.name,
+    gameCode: policy.gameCode,
+    targetType: policy.targetType,
+    targetValue: policy.targetValue,
+    winrateMin: policy.targetWinrateMin,
+    winrateMax: policy.targetWinrateMax,
+    maxSwaps: policy.maxSwaps,
+    cooldownWindow: policy.cooldownWindow,
+    cooldownMax: policy.cooldownMax,
+    dailyQuota: policy.dailyQuota,
+    priority: policy.priority,
+    status: policy.active ? 'ACTIVE' : 'PAUSED'
+  })
+  editingId.value = policy.id
+  formError.value = ''
+  tab.value = 'policy'
+}
+
+function validatePolicy(): string {
+  if (!form.name.trim()) return '策略名称不能为空'
+  if (!form.targetValue.trim()) return '目标值不能为空'
+  if (form.winrateMin < 0 || form.winrateMax > 1) return '胜率区间需在 0~1 之间'
+  if (form.winrateMin >= form.winrateMax) return '胜率下限必须小于上限'
+  if (form.maxSwaps < 0 || form.maxSwaps > 17) return '换牌次数需在 0~17 之间'
+  if (form.cooldownWindow < 0 || form.cooldownMax < 0) return '冷却参数不能为负'
+  if (form.dailyQuota < 0 || form.priority < 0) return '配额与优先级不能为负'
+  return ''
+}
+
+async function savePolicy() {
+  formError.value = validatePolicy()
+  if (formError.value) {
+    return
+  }
+  const body = { ...form, winrateMin: Number(form.winrateMin), winrateMax: Number(form.winrateMax) }
+  try {
+    if (editingId.value) {
+      await api(`/api/admin/policies/${editingId.value}`, { method: 'PUT', body: JSON.stringify(body) })
+      notify('策略已更新')
+    } else {
+      await api('/api/admin/policies', { method: 'POST', body: JSON.stringify(body) })
+      notify('策略已创建')
+    }
+    resetForm()
+    await Promise.all([loadPolicies(), loadStats()])
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+async function changeStatus(policy: Policy, status: string) {
+  try {
+    await api(`/api/admin/policies/${policy.id}/status?status=${status}`, { method: 'POST' })
+    notify(`策略 ${policy.id} 已${status === 'ACTIVE' ? '启用' : '停用'}`)
+    await loadPolicies()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+/* ---------------- 预览 ---------------- */
+
+const previewForm = reactive({ userId: 10001, totalGames: 0 })
+
+async function runPreview() {
+  try {
+    preview.value = await api<PreviewResult>(
+      `/api/admin/policies/preview?userId=${previewForm.userId}&totalGames=${previewForm.totalGames}`
+    )
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+/* ---------------- 复盘 ---------------- */
+
+async function openReplay(handId: string) {
+  if (!can('hand:replay') || !canTab('replay')) {
+    notify('没有对局复盘权限', 'error')
+    return
+  }
+  selectedHandId.value = handId
+  tab.value = 'replay'
+  try {
+    replay.value = await api<ReplayResult>(`/api/admin/hands/${handId}/replay`)
+  } catch (e) {
+    replay.value = null
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+const SUITS: Record<string, string> = { S: '♠', H: '♥', C: '♣', D: '♦' }
+
+function cardText(code: string): string {
+  if (code === 'JB') return '小王'
+  if (code === 'JR') return '大王'
+  const suit = SUITS[code[0]] ?? code[0]
+  return `${suit}${code.slice(1)}`
+}
+
+function cardRed(code: string): boolean {
+  return code.startsWith('H') || code.startsWith('D') || code === 'JR'
+}
+
+function replaySeatLabel(seatNo: number, replay: ReplayResult | null): string {
+  const player = replay?.players?.find((item) => item.seatNo === seatNo)
+  const name = player?.nickname || player?.username
+  return name || `座位 ${seatNo}`
+}
+
+function actionLabel(action: ReplayAction): string {
+  if (action.playType === 'BID') {
+    return action.bidScore && action.bidScore > 0 ? `叫 ${action.bidScore} 分` : '不叫'
+  }
+  return action.isPass ? '不出' : action.cards.map(cardText).join(' ')
+}
+
+/* ---------------- 告警与审计 ---------------- */
+
+const alertFilter = ref<'ALL' | 'PRELIMINARY' | 'CONFIRMED'>('ALL')
+const filteredAlerts = computed(() => {
+  if (alertFilter.value === 'ALL') return alerts.value
+  return alerts.value.filter((alert) =>
+    alertFilter.value === 'PRELIMINARY' ? alert.sample_count < 30 : alert.sample_count >= 30
+  )
+})
+
+async function runMonitor() {
+  try {
+    const result = await api<{ newAlerts: number; baselineSamples: number }>('/api/admin/monitor/run', {
+      method: 'POST'
+    })
+    notify(`检测完成：基线 ${result.baselineSamples} 条，新增告警 ${result.newAlerts} 条`)
+    await loadAlerts()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function toggleKillSwitch() {
+  if (!stats.value) {
+    return
+  }
+  try {
+    await api(`/api/admin/kill-switch?enabled=${!stats.value.killSwitchEnabled}`, { method: 'POST' })
+    notify(stats.value.killSwitchEnabled ? '已全局关闭发牌干预' : '已恢复发牌干预')
+    await loadStats()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+function changeAuditAction(value: string) {
+  audit.action = value
+  loadAudit(0)
+}
+
+function onAuditSelect(event: Event) {
+  const target = event.target as HTMLSelectElement
+  changeAuditAction(target.value)
+}
+
+/* ---------------- 用户管理（超级管理员） ---------------- */
+
+const users = ref<SysUser[]>([])
+const userTotal = ref(0)
+const userOffset = ref(0)
+const USER_PAGE = 12
+const userQuery = reactive({ keyword: '', role: '', status: '' })
+const userDetail = ref<UserDetail | null>(null)
+const resetNotice = ref('')
+const scoreDraft = ref(0)
+const userBusy = ref(false)
+
+async function loadUsers(offset = 0) {
+  const query = new URLSearchParams({ limit: String(USER_PAGE), offset: String(offset) })
+  if (userQuery.keyword.trim()) query.set('keyword', userQuery.keyword.trim())
+  if (userQuery.role) query.set('role', userQuery.role)
+  if (userQuery.status) query.set('status', userQuery.status)
+  try {
+    const page = await api<UserPage>(`/api/sys/users?${query.toString()}`)
+    users.value = page.items
+    userTotal.value = page.total
+    userOffset.value = offset
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function openUser(user: SysUser) {
+  resetNotice.value = ''
+  try {
+    const detail = await api<UserDetail>(`/api/sys/users/${user.id}`)
+    userDetail.value = detail
+    editingRoles.value = [...(detail.user.roles ?? [])]
+    scoreDraft.value = detail.user.score
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function refreshUserViews() {
+  await loadUsers(userOffset.value)
+  if (userDetail.value) {
+    const current = userDetail.value.user
+    await openUser(current)
+  }
+}
+
+async function toggleBan(user: SysUser) {
+  const ban = user.status !== 'BANNED'
+  if (ban && !window.confirm(`确认封禁 ${user.nickname}（${user.username}）？封禁后无法登录与进桌。`)) {
+    return
+  }
+  userBusy.value = true
+  try {
+    await api(`/api/sys/users/${user.id}/status?status=${ban ? 'BANNED' : 'ACTIVE'}`, { method: 'POST' })
+    notify(ban ? '已封禁该账号' : '已解封该账号')
+    await refreshUserViews()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    userBusy.value = false
+  }
+}
+
+async function saveUserRoles(user: SysUser) {
+  const next = editingRoles.value.length ? [...editingRoles.value] : ['PLAYER']
+  userBusy.value = true
+  try {
+    await api(`/api/sys/users/${user.id}/roles`, {
+      method: 'PUT',
+      body: JSON.stringify({ roles: next })
+    })
+    notify('角色已更新')
+    await refreshUserViews()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    userBusy.value = false
+  }
+}
+
+async function saveScore(user: SysUser) {
+  userBusy.value = true
+  try {
+    await api(`/api/sys/users/${user.id}/score?value=${Number(scoreDraft.value)}`, { method: 'POST' })
+    notify('积分已更新')
+    await refreshUserViews()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    userBusy.value = false
+  }
+}
+
+async function resetUserPassword(user: SysUser) {
+  if (!window.confirm(`确认向 ${user.nickname} 的绑定邮箱发送密码重置邮件？`)) {
+    return
+  }
+  userBusy.value = true
+  try {
+    const result = await api<{ emailSent: boolean; maskedEmail: string }>(
+      `/api/sys/users/${user.id}/reset-password`,
+      { method: 'POST' }
+    )
+    resetNotice.value = result.emailSent
+      ? `重置邮件已发送至 ${result.maskedEmail}，请让玩家查收并完成重置。`
+      : '重置邮件发送失败，请稍后重试'
+    notify('密码重置邮件已发送')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    userBusy.value = false
+  }
+}
+
+/* ---------------- 牌桌管理 ---------------- */
+
+const onlineTables = ref<OnlineTable[]>([])
+const tableQuery = reactive({ keyword: '' })
+const tableOffset = ref(0)
+const TABLE_PAGE = 20
+
+const filteredTables = computed(() => {
+  const keyword = tableQuery.keyword.trim().toLowerCase()
+  if (!keyword) return onlineTables.value
+  return onlineTables.value.filter((table) =>
+    table.roomCode.toLowerCase().includes(keyword)
+    || table.seats.some((seat) => (seat.nickname ?? '').toLowerCase().includes(keyword))
+  )
+})
+
+const pagedTables = computed(() =>
+  filteredTables.value.slice(tableOffset.value, tableOffset.value + TABLE_PAGE)
+)
+
+async function loadTables() {
+  try {
+    onlineTables.value = await api<OnlineTable[]>('/api/sys/tables')
+    tableOffset.value = 0
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function dissolveTable(table: OnlineTable) {
+  if (!window.confirm(`确认解散牌桌 ${table.roomCode}？桌内玩家会被立即请出。`)) {
+    return
+  }
+  try {
+    await api(`/api/sys/tables/${table.id}/dissolve`, { method: 'POST' })
+    notify('牌桌已解散')
+    await loadTables()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+/* ---------------- 系统状态 ---------------- */
+
+const systemInfo = ref<SystemInfo | null>(null)
+
+async function loadSystem() {
+  try {
+    systemInfo.value = await api<SystemInfo>('/api/sys/system')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+function switchTab(next: Tab) {
+  if (!canTab(next)) {
+    notify('没有该页面的访问权限', 'error')
+    return
+  }
+  tab.value = next
+  if (next === 'users') loadUsers(0)
+  if (next === 'tables') loadTables()
+  if (next === 'system') loadSystem()
+}
+
+function roleLabel(value: string): string {
+  const role = roleOptions.value.find((item) => item.code === value)
+  if (role) {
+    return role.name
+  }
+  return value === 'SUPER_ADMIN' ? '超级管理员'
+    : value === 'ADMIN' ? '运营主管'
+      : value === 'OPERATOR' ? '运营'
+        : value === 'AUDITOR' ? '审计'
+          : value === 'SUPPORT' ? '客服'
+            : value === 'PLAYER' ? '玩家' : value
+}
+
+function currentDetail(): SysUser | null {
+  return userDetail.value?.user ?? null
+}
+
+function saveRolesDetail() {
+  const user = currentDetail()
+  if (user) {
+    saveUserRoles(user)
+  }
+}
+
+function toggleBanDetail() {
+  const user = currentDetail()
+  if (user) {
+    toggleBan(user)
+  }
+}
+
+function saveScoreDetail() {
+  const user = currentDetail()
+  if (user) {
+    saveScore(user)
+  }
+}
+
+function resetPasswordDetail() {
+  const user = currentDetail()
+  if (user) {
+    resetUserPassword(user)
+  }
+}
+
+function formatUptime(seconds: number): string {
+  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`
+  return `${Math.floor(seconds / 86400)} 天 ${Math.floor((seconds % 86400) / 3600)} 小时`
+}
+
+/* ---------------- 工具 ---------------- */
+
+function percent(value: number): string {
+  return (value * 100).toFixed(1) + '%'
+}
+
+function formatTime(value?: string | null): string {
+  if (!value) return '—'
+  return value.replace('T', ' ').slice(5, 16)
+}
+
+const tabTitle = computed(() => ({
+  overview: '概览',
+  policy: '策略配置',
+  preview: '命中预览',
+  replay: '对局复盘',
+  alerts: '分布告警',
+  audit: '审计流水',
+  users: '用户管理',
+  tables: '牌桌管理',
+  system: '系统状态',
+  rbac: '角色权限'
+}[tab.value]))
+
+onMounted(async () => {
+  if (!authed.value) {
+    loadCaptcha()
+    return
+  }
+  try {
+    const me = await api<AdminSession>('/api/auth/me')
+    if (!me.admin) {
+      logout()
+      notify('该账号没有后台权限', 'error')
+      return
+    }
+    applySession(me)
+    await loadRoleOptions()
+    await loadAll()
+    startAutoRefresh()
+  } catch (e) {
+    logout()
+    notify(e instanceof Error ? e.message : '登录已过期', 'error')
+    loadCaptcha()
+  }
+})
+
+onUnmounted(() => {
+  stopAutoRefresh()
+  if (toastTimer) window.clearTimeout(toastTimer)
+})
+</script>
+
+<template>
+  <div v-if="!authed" class="login-mask">
+    <div class="login-box">
+      <div class="login-brand">
+        <span class="mark"><i class="suit-mark"></i></span>
+        <div>
+          <h2>运营后台</h2>
+          <p>发牌策略 · 审计 · 复盘</p>
+        </div>
+      </div>
+      <input v-model="loginForm.username" placeholder="管理员账号" autocomplete="username" />
+      <input v-model="loginForm.password" type="password" placeholder="密码" autocomplete="current-password" />
+      <div class="captcha-row">
+        <span class="captcha-question">{{ captchaQuestion || '加载中…' }}</span>
+        <input
+          v-model="loginForm.captchaAnswer"
+          inputmode="numeric"
+          placeholder="答案"
+          @keyup.enter="doLogin"
+        />
+        <button class="captcha-refresh" type="button" title="换一题" @click="loadCaptcha">↻</button>
+      </div>
+      <button class="btn primary block" type="button" :disabled="loginBusy" @click="doLogin">
+        {{ loginBusy ? '登录中…' : '登录' }}
+      </button>
+      <p v-if="loginError" class="alert">{{ loginError }}</p>
+      <p class="tip">仅拥有后台权限的角色可访问，具体菜单由 RBAC 权限决定。</p>
+    </div>
+  </div>
+
+  <div v-else class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="mark"><i class="suit-mark"></i></span>
+        <div>
+          <strong>运营后台</strong>
+          <span>斗地主 · 发牌管控</span>
+        </div>
+      </div>
+
+      <nav class="menu">
+        <button v-if="canAny('stats:read', 'hand:read')" :class="{ on: tab === 'overview' }" type="button" @click="switchTab('overview')">概览</button>
+        <button v-if="can('policy:read')" :class="{ on: tab === 'policy' }" type="button" @click="switchTab('policy')">策略配置</button>
+        <button v-if="can('policy:read')" :class="{ on: tab === 'preview' }" type="button" @click="switchTab('preview')">命中预览</button>
+        <button v-if="can('hand:read')" :class="{ on: tab === 'replay' }" type="button" @click="switchTab('replay')">对局复盘</button>
+        <button v-if="can('alert:read')" :class="{ on: tab === 'alerts' }" type="button" @click="switchTab('alerts')">分布告警</button>
+        <button v-if="can('audit:read')" :class="{ on: tab === 'audit' }" type="button" @click="switchTab('audit')">审计流水</button>
+        <template v-if="canAny('user:read', 'table:read', 'system:info', 'role:manage')">
+          <div class="menu-sep">管理</div>
+          <button v-if="can('user:read')" :class="{ on: tab === 'users' }" type="button" @click="switchTab('users')">用户管理</button>
+          <button v-if="can('table:read')" :class="{ on: tab === 'tables' }" type="button" @click="switchTab('tables')">牌桌管理</button>
+          <button v-if="can('system:info')" :class="{ on: tab === 'system' }" type="button" @click="switchTab('system')">系统状态</button>
+          <button v-if="can('role:manage')" :class="{ on: tab === 'rbac' }" type="button" @click="switchTab('rbac')">角色权限</button>
+        </template>
+      </nav>
+
+      <div class="side-status">
+        <div class="side-row">
+          <span>干预总开关</span>
+          <em :class="stats?.killSwitchEnabled ? 'warn' : 'ok'">
+            {{ stats?.killSwitchEnabled ? '开启' : '关闭' }}
+          </em>
+        </div>
+        <div class="side-row">
+          <span>生效策略</span>
+          <em>{{ stats?.activePolicies ?? 0 }}</em>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <button class="btn ghost block" type="button" @click="logout">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="page-head">
+        <div>
+          <h1>{{ tabTitle }}</h1>
+          <p class="sub">所有发牌干预都留痕，可回溯、可关闭</p>
+        </div>
+        <div class="head-actions">
+          <label class="switch">
+            <input v-model="autoRefresh" type="checkbox" />
+            自动刷新
+          </label>
+          <button v-if="can('system:config')" class="btn danger" type="button" @click="toggleKillSwitch">
+            {{ stats?.killSwitchEnabled ? '一键关闭干预' : '恢复发牌干预' }}
+          </button>
+        </div>
+      </header>
+
+      <div v-if="loading && !stats" class="skeleton-grid">
+        <div v-for="n in 4" :key="n" class="skeleton"></div>
+      </div>
+
+      <template v-else>
+        <template v-if="tab === 'overview'">
+          <section class="kpis">
+            <div class="kpi">
+              <span>对局总数</span>
+              <strong>{{ stats?.hands ?? '—' }}</strong>
+              <em :class="handDelta >= 0 ? 'up' : 'down'">
+                今日 {{ todayHands }} 局 {{ handDelta >= 0 ? '↑' : '↓' }}{{ Math.abs(handDelta) }}
+              </em>
+            </div>
+            <div class="kpi">
+              <span>发牌记录</span>
+              <strong>{{ stats?.sessions ?? '—' }}</strong>
+              <em>覆盖 {{ stats?.hands ?? 0 }} 局</em>
+            </div>
+            <div class="kpi">
+              <span>被干预局</span>
+              <strong>{{ stats?.syntheticSessions ?? '—' }}</strong>
+              <em>占比 {{ syntheticRate.toFixed(2) }}%</em>
+            </div>
+            <div class="kpi">
+              <span>出牌流水</span>
+              <strong>{{ stats?.plays ?? '—' }}</strong>
+              <em>生效策略 {{ stats?.activePolicies ?? 0 }} 条</em>
+            </div>
+          </section>
+
+          <section class="card">
+            <header class="card-head">
+              <h2>近 7 日趋势</h2>
+              <div class="legend">
+                <span class="dot total"></span>对局
+                <span class="dot synth"></span>被干预
+              </div>
+            </header>
+            <div class="chart">
+              <div v-for="point in trend" :key="point.date" class="chart-col">
+                <div class="chart-track">
+                  <span class="chart-value">{{ point.hands }}</span>
+                  <div v-if="point.hands > 0" class="bar" :style="{ height: barHeight(point.hands) }">
+                    <div class="bar-synth" :style="{ height: synthHeight(point) }"></div>
+                  </div>
+                  <span v-else class="bar-empty">·</span>
+                </div>
+                <span class="chart-label">{{ shortDate(point.date) }}</span>
+              </div>
+              <p v-if="!trend.length" class="empty">暂无数据</p>
+            </div>
+          </section>
+
+          <section class="split">
+            <div class="card">
+              <header class="card-head">
+                <h2>最近对局</h2>
+                <button class="btn mini" type="button" @click="tab = 'replay'">查看全部</button>
+              </header>
+              <table>
+                <thead>
+                  <tr>
+                    <th>对局</th>
+                    <th>玩家</th>
+                    <th>状态</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="hand in hands.slice(0, 6)" :key="hand.id" class="clickable" @click="openReplay(hand.id)">
+                    <td class="mono">#{{ hand.id.slice(-8) }}</td>
+                    <td>{{ hand.players ?? '—' }}</td>
+                    <td>
+                      <span :class="['tag', hand.synthetic_count > 0 ? 'warn' : 'muted']">
+                        {{ hand.status }}{{ hand.synthetic_count > 0 ? ' · 干预' : '' }}
+                      </span>
+                    </td>
+                    <td class="mono">{{ formatTime(hand.started_at) }}</td>
+                  </tr>
+                  <tr v-if="!hands.length">
+                    <td colspan="4" class="empty">还没有对局</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="card">
+              <header class="card-head">
+                <h2>最近操作</h2>
+                <button class="btn mini" type="button" @click="tab = 'audit'">查看全部</button>
+              </header>
+              <table>
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>动作</th>
+                    <th>操作人</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in audit.items.slice(0, 6)" :key="item.id">
+                    <td class="mono">{{ formatTime(item.created_at) }}</td>
+                    <td><span class="tag muted">{{ item.action }}</span></td>
+                    <td>{{ item.actor }}</td>
+                  </tr>
+                  <tr v-if="!audit.items.length">
+                    <td colspan="3" class="empty">暂无记录</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'policy'">
+          <section class="card">
+            <header class="card-head">
+              <h2>策略列表</h2>
+              <div class="filters">
+                <input v-model="policyFilter.keyword" class="search" placeholder="搜索名称 / ID / 目标值" />
+                <select v-model="policyFilter.status">
+                  <option value="ALL">全部状态</option>
+                  <option value="ACTIVE">生效中</option>
+                  <option value="PAUSED">已停用</option>
+                </select>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>名称</th>
+                  <th>目标</th>
+                  <th>胜率区间</th>
+                  <th>换牌</th>
+                  <th>配额</th>
+                  <th>优先级</th>
+                  <th>状态</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="policy in filteredPolicies" :key="policy.id">
+                  <td class="mono">{{ policy.id }}</td>
+                  <td>{{ policy.name }}</td>
+                  <td>{{ policy.targetType }} · {{ policy.targetValue }}</td>
+                  <td class="mono">{{ percent(policy.targetWinrateMin) }} ~ {{ percent(policy.targetWinrateMax) }}</td>
+                  <td class="mono">{{ policy.maxSwaps }}</td>
+                  <td class="mono">{{ policy.dailyQuota }}/日</td>
+                  <td class="mono">{{ policy.priority }}</td>
+                  <td>
+                    <span :class="['tag', policy.active ? 'on' : 'off']">
+                      {{ policy.active ? '生效中' : '已停用' }}
+                    </span>
+                  </td>
+                  <td class="right nowrap">
+                    <button v-if="can('policy:write')" class="btn mini" type="button" @click="editPolicy(policy)">编辑</button>
+                    <button
+                      v-if="can('policy:write')"
+                      class="btn mini"
+                      type="button"
+                      @click="changeStatus(policy, policy.active ? 'PAUSED' : 'ACTIVE')"
+                    >
+                      {{ policy.active ? '停用' : '启用' }}
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!filteredPolicies.length">
+                  <td colspan="9" class="empty">没有符合条件的策略</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section v-if="can('policy:write')" class="card">
+            <header class="card-head">
+              <h2>{{ editingId ? `编辑策略 #${editingId}` : '新建策略' }}</h2>
+              <span class="badge muted">同目标类型不允许重叠</span>
+            </header>
+
+            <p v-if="formError" class="alert">{{ formError }}</p>
+
+            <div class="form-grid">
+              <label>名称<input v-model="form.name" /></label>
+              <label>游戏<input v-model="form.gameCode" /></label>
+              <label>
+                目标类型
+                <select v-model="form.targetType">
+                  <option value="NEWBIE">NEWBIE（前 N 局）</option>
+                  <option value="USER">USER（指定用户）</option>
+                </select>
+              </label>
+              <label>目标值<input v-model="form.targetValue" /></label>
+              <label>胜率下限<input v-model.number="form.winrateMin" type="number" step="0.01" min="0" max="1" /></label>
+              <label>胜率上限<input v-model.number="form.winrateMax" type="number" step="0.01" min="0" max="1" /></label>
+              <label>换牌上限<input v-model.number="form.maxSwaps" type="number" min="0" max="17" /></label>
+              <label>冷却窗口（局）<input v-model.number="form.cooldownWindow" type="number" min="0" /></label>
+              <label>窗口内最多命中<input v-model.number="form.cooldownMax" type="number" min="0" /></label>
+              <label>每日配额<input v-model.number="form.dailyQuota" type="number" min="0" /></label>
+              <label>优先级<input v-model.number="form.priority" type="number" min="0" /></label>
+              <label>
+                初始状态
+                <select v-model="form.status">
+                  <option value="ACTIVE">立即生效</option>
+                  <option value="PAUSED">暂不生效</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-foot">
+              <button class="btn primary" type="button" @click="savePolicy">
+                {{ editingId ? '保存修改' : '创建策略' }}
+              </button>
+              <button v-if="editingId" class="btn" type="button" @click="resetForm">取消编辑</button>
+              <span class="tip">胜率区间越窄、换牌次数越少，越不容易被玩家察觉。</span>
+            </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'preview'">
+          <section class="card">
+            <header class="card-head">
+              <h2>命中预览</h2>
+            </header>
+            <p class="desc">给定用户与已打局数，计算当前会命中哪条策略。</p>
+            <div class="form-grid narrow">
+              <label>用户 ID<input v-model.number="previewForm.userId" type="number" /></label>
+              <label>已打局数<input v-model.number="previewForm.totalGames" type="number" min="0" /></label>
+            </div>
+            <button class="btn primary" type="button" @click="runPreview">计算</button>
+
+            <div v-if="preview" class="result-box" :class="{ hit: preview.hit }">
+              <template v-if="preview.hit">
+                <p class="result-title">
+                  命中 <strong>{{ preview.policyName }}</strong>
+                  <span class="mono">#{{ preview.policyId }}</span>
+                </p>
+                <div class="winrate-bar">
+                  <span>{{ percent(preview.targetWinrate?.[0] ?? 0) }}</span>
+                  <div class="winrate-track">
+                    <div
+                      class="winrate-fill"
+                      :style="{
+                        left: `${(preview.targetWinrate?.[0] ?? 0) * 100}%`,
+                        width: `${((preview.targetWinrate?.[1] ?? 0) - (preview.targetWinrate?.[0] ?? 0)) * 100}%`
+                      }"
+                    ></div>
+                  </div>
+                  <span>{{ percent(preview.targetWinrate?.[1] ?? 0) }}</span>
+                </div>
+                <p class="result-line">最多置换 {{ preview.maxSwaps }} 次牌</p>
+              </template>
+              <p v-else class="result-title">不会命中任何策略，本局纯随机发牌</p>
+              <p class="tip">总开关：{{ preview.killSwitchEnabled ? '开启' : '已关闭' }}</p>
+            </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'replay'">
+          <section class="split replay-split">
+            <div class="card list-card">
+              <header class="card-head">
+                <h2>对局列表</h2>
+                <span class="badge muted">{{ handTotal }} 局</span>
+              </header>
+              <ul class="hand-list">
+                <li
+                  v-for="hand in hands"
+                  :key="hand.id"
+                  :class="{ active: hand.id === selectedHandId }"
+                  @click="openReplay(hand.id)"
+                >
+                  <div class="hand-main">
+                    <span class="mono">#{{ hand.id.slice(-8) }}</span>
+                    <span class="tag" :class="hand.synthetic_count > 0 ? 'warn' : 'muted'">
+                      {{ hand.status }}
+                    </span>
+                  </div>
+                  <p class="hand-sub">{{ hand.players ?? '无玩家' }}</p>
+                  <p class="hand-sub mono">{{ formatTime(hand.started_at) }} · 第 {{ hand.round_no }} 局</p>
+                </li>
+                <li v-if="!hands.length" class="empty">还没有对局</li>
+              </ul>
+              <div class="pager">
+                <button class="btn mini" type="button" :disabled="handOffset === 0" @click="loadHands(Math.max(0, handOffset - HAND_PAGE))">
+                  上一页
+                </button>
+                <span class="mono">{{ handOffset + 1 }} - {{ Math.min(handOffset + HAND_PAGE, handTotal) }}</span>
+                <button
+                  class="btn mini"
+                  type="button"
+                  :disabled="handOffset + HAND_PAGE >= handTotal"
+                  @click="loadHands(handOffset + HAND_PAGE)"
+                >
+                  下一页
+                </button>
+              </div>
+            </div>
+
+            <div class="card">
+              <header class="card-head">
+                <h2>牌局还原</h2>
+                <span v-if="replay" class="badge muted">对局 #{{ replay.handId }}</span>
+              </header>
+
+              <div v-if="!replay" class="empty big">
+                从左侧选择一局，或用下方的对局 ID 直接打开
+              </div>
+
+              <template v-else>
+                <div class="meta-grid">
+                  <div><span>牌桌</span><em>{{ replay.tableId }}</em></div>
+                  <div><span>局号</span><em>第 {{ replay.roundNo }} 局</em></div>
+                  <div><span>置换</span><em>{{ replay.swaps.length }} 次</em></div>
+                </div>
+
+                <p class="seed-line"><span>种子</span><code>{{ replay.seed }}</code></p>
+                <p class="seed-line"><span>承诺</span><code>{{ replay.commit }}</code></p>
+
+                <div v-for="(hand, index) in replay.hands" :key="`${index}-seat`" class="hand-block">
+                  <p class="hand-title">
+                    座位 {{ index }}
+                    <span v-if="index === replay.landlordSeat" class="tag on">地主</span>
+                  </p>
+                  <div class="cards">
+                    <span
+                      v-for="(code, cardIndex) in hand"
+                      :key="`${index}-${cardIndex}-${code}`"
+                      class="mini-card"
+                      :class="{ red: cardRed(code) }"
+                    >
+                      {{ cardText(code) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div class="hand-block">
+                  <p class="hand-title">底牌</p>
+                  <div class="cards">
+                    <span
+                      v-for="(code, cardIndex) in replay.bottom"
+                      :key="`bottom-${cardIndex}-${code}`"
+                      class="mini-card"
+                      :class="{ red: cardRed(code) }"
+                    >
+                      {{ cardText(code) }}
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="replay.swaps.length" class="hand-block">
+                  <p class="hand-title">置换明细</p>
+                  <ul class="swaps">
+                    <li v-for="(swap, index) in replay.swaps" :key="index">
+                      座位 {{ swap.targetSeat }} 的 <b>{{ cardText(swap.targetOut) }}</b> ⇄
+                      {{ swap.donorSeat < 0 ? '底牌' : `座位 ${swap.donorSeat}` }} 的
+                      <b>{{ cardText(swap.donorIn) }}</b>
+                    </li>
+                  </ul>
+                </div>
+
+                <div class="hand-block">
+                  <p class="hand-title">
+                    操作流水
+                    <span class="tag muted">{{ replay.actions.length }}</span>
+                  </p>
+                  <ol v-if="replay.actions.length" class="action-timeline">
+                    <li v-for="action in replay.actions" :key="action.seq">
+                      <span class="mono seq">#{{ action.seq }}</span>
+                      <span class="seat">{{ replaySeatLabel(action.seatNo, replay) }}</span>
+                      <span class="detail">
+                        <template v-if="action.playType === 'BID'">
+                          {{ action.bidScore && action.bidScore > 0 ? `叫 ${action.bidScore} 分` : '不叫' }}
+                        </template>
+                        <template v-else-if="action.isPass">不出</template>
+                        <template v-else>
+                          <span
+                            v-for="code in action.cards"
+                            :key="`${action.seq}-${code}`"
+                            class="mini-card"
+                            :class="{ red: cardRed(code) }"
+                          >
+                            {{ cardText(code) }}
+                          </span>
+                        </template>
+                      </span>
+                      <i v-if="action.source !== 'HUMAN'" class="tag muted">
+                        {{ action.source === 'BOT' ? '托管' : '超时' }}
+                      </i>
+                      <span class="mono time">{{ formatTime(action.createdAt) }}</span>
+                    </li>
+                  </ol>
+                  <p v-else class="empty">该对局没有可展示的操作记录。</p>
+                </div>
+              </template>
+
+              <div class="manual">
+                <input v-model="selectedHandId" placeholder="输入对局 ID 直接打开" />
+                <button class="btn mini" type="button" :disabled="!selectedHandId" @click="openReplay(selectedHandId)">
+                  打开
+                </button>
+              </div>
+            </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'alerts'">
+          <section class="card">
+            <header class="card-head">
+              <h2>手牌分布告警</h2>
+              <div class="filters">
+                <select v-model="alertFilter">
+                  <option value="ALL">全部</option>
+                  <option value="PRELIMINARY">初步（不足 30 局）</option>
+                  <option value="CONFIRMED">确认（30 局以上）</option>
+                </select>
+                <button v-if="can('alert:run')" class="btn mini" type="button" @click="runMonitor">立即检测</button>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>玩家</th>
+                  <th>样本</th>
+                  <th>KS 统计量</th>
+                  <th>p 值</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="alert in filteredAlerts" :key="alert.id">
+                  <td class="mono">{{ formatTime(alert.created_at) }}</td>
+                  <td>{{ alert.nickname ?? alert.user_id }}</td>
+                  <td class="mono">{{ alert.sample_count }}</td>
+                  <td class="mono">{{ Number(alert.ks_statistic).toFixed(3) }}</td>
+                  <td class="mono">
+                    {{ Number(alert.p_value).toFixed(4) }}
+                    <span v-if="alert.sample_count < 30" class="tag off">初步</span>
+                  </td>
+                </tr>
+                <tr v-if="!filteredAlerts.length">
+                  <td colspan="5" class="empty">暂无异常，所有用户手牌分布与基线一致</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="tip">每天凌晨自动检测：样本不少于 10 局、p 值低于 0.01 时告警；少于 30 局标记为「初步」。</p>
+          </section>
+        </template>
+
+        <template v-if="tab === 'users'">
+          <section class="card">
+            <header class="card-head">
+              <h2>用户列表</h2>
+              <div class="filters">
+                <input
+                  v-model="userQuery.keyword"
+                  class="search"
+                  placeholder="搜索用户名 / 昵称 / 邮箱 / ID"
+                  @keyup.enter="loadUsers(0)"
+                />
+                <select v-model="userQuery.role" @change="loadUsers(0)">
+                  <option value="">全部角色</option>
+                  <option v-for="item in roleOptions" :key="item.code" :value="item.code">
+                    {{ item.name }}
+                  </option>
+                </select>
+                <select v-model="userQuery.status" @change="loadUsers(0)">
+                  <option value="">全部状态</option>
+                  <option value="ACTIVE">正常</option>
+                  <option value="BANNED">已封禁</option>
+                </select>
+                <button class="btn mini" type="button" @click="loadUsers(0)">查询</button>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>用户</th>
+                  <th>邮箱</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>积分</th>
+                  <th>最近登录</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="user in users" :key="user.id">
+                  <td>
+                    <div class="user-cell">
+                      <span class="mini-avatar">{{ (user.nickname || user.username).slice(0, 1) }}</span>
+                      <div class="user-meta">
+                        <b>{{ user.nickname }}</b>
+                        <em>@{{ user.username }} · {{ user.id }}</em>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="mono">{{ user.email ?? '—' }}</td>
+                  <td>
+                    <span
+                      v-for="roleCode in (user.roles?.length ? user.roles : [user.role])"
+                      :key="roleCode"
+                      class="tag"
+                      :class="roleCode === 'PLAYER' ? 'muted' : 'on'"
+                    >
+                      {{ roleLabel(roleCode) }}
+                    </span>
+                  </td>
+                  <td>
+                    <span class="tag" :class="user.status === 'BANNED' ? 'warn' : 'off'">
+                      {{ user.status === 'BANNED' ? '已封禁' : '正常' }}
+                    </span>
+                  </td>
+                  <td class="mono">{{ user.score }}</td>
+                  <td class="mono">{{ formatTime(user.lastLoginAt) }}</td>
+                  <td class="right nowrap">
+                    <button class="btn mini" type="button" @click="openUser(user)">详情</button>
+                    <button
+                      v-if="can('user:write')"
+                      class="btn mini"
+                      :class="{ danger: user.status !== 'BANNED' }"
+                      type="button"
+                      :disabled="userBusy"
+                      @click="toggleBan(user)"
+                    >
+                      {{ user.status === 'BANNED' ? '解封' : '封禁' }}
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!users.length">
+                  <td colspan="7" class="empty">没有符合条件的用户</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <button class="btn mini" type="button" :disabled="userOffset === 0" @click="loadUsers(Math.max(0, userOffset - USER_PAGE))">
+                上一页
+              </button>
+              <span class="mono">{{ userOffset + 1 }} - {{ Math.min(userOffset + USER_PAGE, userTotal) }} / {{ userTotal }}</span>
+              <button
+                class="btn mini"
+                type="button"
+                :disabled="userOffset + USER_PAGE >= userTotal"
+                @click="loadUsers(userOffset + USER_PAGE)"
+              >
+                下一页
+              </button>
+            </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'tables'">
+          <section class="card">
+            <header class="card-head">
+              <h2>在线牌桌</h2>
+              <div class="filters">
+                <input v-model="tableQuery.keyword" class="search" placeholder="搜索房间号 / 玩家" />
+                <span class="badge muted">{{ filteredTables.length }} 桌</span>
+                <button class="btn mini" type="button" @click="loadTables">刷新</button>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>房间号</th>
+                  <th>状态</th>
+                  <th>局数</th>
+                  <th>底分</th>
+                  <th>座位</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="table in pagedTables" :key="table.id">
+                  <td class="mono">{{ table.roomCode }}</td>
+                  <td><span class="tag" :class="table.status === 'WAITING' ? 'muted' : 'on'">{{ table.status }}</span></td>
+                  <td class="mono">第 {{ table.roundNo }} 局</td>
+                  <td class="mono">{{ table.baseScore }}</td>
+                  <td>
+                    <div class="seat-chips">
+                      <span v-for="seat in table.seats" :key="seat.seat" class="seat-chip" :class="{ on: seat.occupied }">
+                        {{ seat.seat + 1 }} · {{ seat.occupied ? seat.nickname : '空' }}
+                        <em v-if="seat.occupied && !seat.online">离线</em>
+                      </span>
+                    </div>
+                  </td>
+                  <td class="right nowrap">
+                    <button v-if="can('table:dissolve')" class="btn mini danger" type="button" @click="dissolveTable(table)">解散</button>
+                  </td>
+                </tr>
+                <tr v-if="!pagedTables.length">
+                  <td colspan="6" class="empty">当前没有在线牌桌</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <button
+                class="btn mini"
+                type="button"
+                :disabled="tableOffset === 0"
+                @click="tableOffset = Math.max(0, tableOffset - TABLE_PAGE)"
+              >
+                上一页
+              </button>
+              <span class="mono">
+                {{ filteredTables.length ? tableOffset + 1 : 0 }} -
+                {{ Math.min(tableOffset + TABLE_PAGE, filteredTables.length) }} / {{ filteredTables.length }}
+              </span>
+              <button
+                class="btn mini"
+                type="button"
+                :disabled="tableOffset + TABLE_PAGE >= filteredTables.length"
+                @click="tableOffset = tableOffset + TABLE_PAGE"
+              >
+                下一页
+              </button>
+            </div>
+            <p class="tip">解散会移除牌桌与快照，并通知桌内玩家；此操作不可恢复。</p>
+          </section>
+        </template>
+
+        <template v-if="tab === 'system'">
+          <section class="kpis">
+            <div class="kpi">
+              <span>运行时长</span>
+              <strong class="small">{{ systemInfo ? formatUptime(systemInfo.uptimeSeconds) : '—' }}</strong>
+            </div>
+            <div class="kpi">
+              <span>堆内存</span>
+              <strong class="small">{{ systemInfo?.heapUsedMb ?? '—' }} / {{ systemInfo?.heapMaxMb ?? '—' }} MB</strong>
+            </div>
+            <div class="kpi">
+              <span>在线牌桌</span>
+              <strong>{{ systemInfo?.tablesOnline ?? '—' }}</strong>
+            </div>
+            <div class="kpi">
+              <span>活跃线程</span>
+              <strong>{{ systemInfo?.threads ?? '—' }}</strong>
+            </div>
+          </section>
+
+          <section class="card">
+            <header class="card-head">
+              <h2>运行信息</h2>
+              <button class="btn mini" type="button" @click="loadSystem">刷新</button>
+            </header>
+            <div class="meta-grid wide">
+              <div><span>Java 版本</span><em>{{ systemInfo?.javaVersion ?? '—' }}</em></div>
+              <div><span>超级管理员</span><em>{{ systemInfo?.superAdmins ?? '—' }} 人</em></div>
+              <div><span>角色体系</span><em>RBAC 角色与权限</em></div>
+            </div>
+            <p class="tip">
+              后台接口按角色权限矩阵校验；角色、权限和封禁状态每次请求都会回查数据库，变更立即生效。
+            </p>
+          </section>
+        </template>
+
+        <template v-if="tab === 'rbac' && can('role:manage')">
+          <RbacPanel @changed="loadRoleOptions" />
+        </template>
+
+        <template v-if="tab === 'audit'">
+          <section class="card">
+            <header class="card-head">
+              <h2>审计流水</h2>
+              <div class="filters">
+                <select :value="audit.action" @change="onAuditSelect">
+                  <option value="">全部动作</option>
+                  <option v-for="action in audit.actions" :key="action" :value="action">{{ action }}</option>
+                </select>
+                <span class="badge muted">{{ audit.total }} 条</span>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>动作</th>
+                  <th>策略</th>
+                  <th>对局</th>
+                  <th>操作人</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in audit.items" :key="item.id">
+                  <td class="mono">{{ formatTime(item.created_at) }}</td>
+                  <td><span class="tag muted">{{ item.action }}</span></td>
+                  <td class="mono">{{ item.policy_id ?? '—' }}</td>
+                  <td class="mono">{{ item.hand_id ?? '—' }}</td>
+                  <td>{{ item.actor }}</td>
+                </tr>
+                <tr v-if="!audit.items.length">
+                  <td colspan="5" class="empty">暂无记录</td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="pager">
+              <button class="btn mini" type="button" :disabled="audit.offset === 0" @click="loadAudit(Math.max(0, audit.offset - audit.limit))">
+                上一页
+              </button>
+              <span class="mono">{{ audit.offset + 1 }} - {{ Math.min(audit.offset + audit.limit, audit.total) }} / {{ audit.total }}</span>
+              <button
+                class="btn mini"
+                type="button"
+                :disabled="audit.offset + audit.limit >= audit.total"
+                @click="loadAudit(audit.offset + audit.limit)"
+              >
+                下一页
+              </button>
+            </div>
+          </section>
+        </template>
+      </template>
+    </main>
+
+    <div v-if="userDetail" class="drawer-mask" @click.self="userDetail = null">
+      <aside class="drawer">
+        <header class="drawer-head">
+          <div class="user-cell">
+            <span class="mini-avatar big">{{ (userDetail.user.nickname || userDetail.user.username).slice(0, 1) }}</span>
+            <div class="user-meta">
+              <b>{{ userDetail.user.nickname }}</b>
+              <em>@{{ userDetail.user.username }} · {{ userDetail.user.id }}</em>
+            </div>
+          </div>
+          <button class="drawer-close" type="button" @click="userDetail = null">✕</button>
+        </header>
+
+        <div class="drawer-body">
+          <div class="meta-grid wide">
+            <div><span>对局数</span><em>{{ userDetail.sessions }}</em></div>
+            <div><span>分布告警</span><em>{{ userDetail.alerts }}</em></div>
+            <div><span>注册时间</span><em>{{ formatTime(userDetail.user.createdAt) }}</em></div>
+          </div>
+
+          <p class="seed-line"><span>邮箱</span><code>{{ userDetail.user.email ?? '未绑定' }}</code></p>
+          <p class="seed-line"><span>最近登录</span><code>{{ formatTime(userDetail.user.lastLoginAt) }}</code></p>
+
+          <div class="drawer-block">
+            <h3>角色</h3>
+            <div class="role-checks">
+              <label v-for="item in roleOptions" :key="item.code">
+                <input
+                  v-model="editingRoles"
+                  type="checkbox"
+                  :value="item.code"
+                  :disabled="userBusy || !can('user:role')"
+                />
+                {{ item.name }}
+              </label>
+            </div>
+            <div class="role-row">
+              <button
+                v-if="can('user:role')"
+                class="btn mini primary"
+                type="button"
+                :disabled="userBusy"
+                @click="saveRolesDetail"
+              >
+                保存角色
+              </button>
+              <button
+                v-if="can('user:write')"
+                class="btn mini"
+                :class="{ danger: userDetail.user.status !== 'BANNED' }"
+                type="button"
+                :disabled="userBusy"
+                @click="toggleBanDetail"
+              >
+                {{ userDetail.user.status === 'BANNED' ? '解除封禁' : '封禁账号' }}
+              </button>
+            </div>
+            <p class="tip">不能修改自己的角色；系统始终保留至少一名超级管理员。</p>
+          </div>
+
+          <div class="drawer-block">
+            <h3>积分</h3>
+            <div class="role-row">
+              <input v-model.number="scoreDraft" type="number" :disabled="!can('user:write')" />
+              <button v-if="can('user:write')" class="btn mini primary" type="button" :disabled="userBusy" @click="saveScoreDetail">
+                保存
+              </button>
+            </div>
+          </div>
+
+          <div class="drawer-block">
+            <h3>密码</h3>
+            <button v-if="can('user:reset')" class="btn mini" type="button" :disabled="userBusy" @click="resetPasswordDetail">
+              发送密码重置邮件
+            </button>
+            <p v-if="resetNotice" class="temp-password">
+              {{ resetNotice }}<br />旧密码在玩家完成重置前仍然有效。
+            </p>
+          </div>
+
+          <div class="drawer-block">
+            <h3>最近对局</h3>
+            <ul class="hand-list compact">
+              <li v-for="hand in userDetail.recentHands" :key="hand.id" @click="openReplay(hand.id); userDetail = null">
+                <div class="hand-main">
+                  <span class="mono">#{{ hand.id.slice(-8) }}</span>
+                  <span class="tag" :class="hand.is_synthetic ? 'warn' : 'muted'">{{ hand.status }}</span>
+                </div>
+                <p class="hand-sub mono">{{ formatTime(hand.started_at) }} · 第 {{ hand.round_no }} 局</p>
+              </li>
+              <li v-if="!userDetail.recentHands.length" class="empty">还没有对局记录</li>
+            </ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <div v-if="toast.text" class="toast" :class="toast.kind">{{ toast.text }}</div>
+  </div>
+</template>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #0a0d12;
+  color: #e9eef5;
+  font-family: 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  min-height: 100vh;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 232px 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 16px;
+  background: linear-gradient(180deg, #101620, #0b0f15);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 0 6px 20px;
+}
+
+.mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg, #f3d49a, #cf9a45);
+  color: #24170a;
+  flex: none;
+}
+
+.suit-mark {
+  width: 11px;
+  height: 11px;
+  background: currentColor;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  display: block;
+}
+
+.brand strong {
+  display: block;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+}
+
+.brand span {
+  display: block;
+  font-size: 11px;
+  color: #6f7d8c;
+  margin-top: 2px;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menu button {
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: #8f9dad;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.menu button:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: #d6dfe8;
+}
+
+.menu button.on {
+  background: linear-gradient(90deg, rgba(230, 181, 102, 0.16), rgba(230, 181, 102, 0.03));
+  color: #f3e6c9;
+  box-shadow: inset 2px 0 0 #e6b566;
+}
+
+.side-status {
+  margin-top: 18px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.side-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #6f7d8c;
+}
+
+.side-row em {
+  font-style: normal;
+  color: #cfd8e3;
+}
+
+.side-row em.ok {
+  color: #6ee7a8;
+}
+
+.side-row em.warn {
+  color: #f3d49a;
+}
+
+.side-foot {
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.main {
+  padding: 26px 32px 60px;
+  max-width: 1180px;
+  width: 100%;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  gap: 16px;
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 0.02em;
+}
+
+.sub {
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: #6f7d8c;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8f9dad;
+  cursor: pointer;
+}
+
+.switch input {
+  width: 14px;
+  height: 14px;
+  accent-color: #cf9a45;
+}
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.skeleton {
+  height: 92px;
+  border-radius: 13px;
+  background: linear-gradient(90deg, #121922 25%, #161f29 50%, #121922 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.kpi {
+  padding: 15px 18px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #131a24, #0f151d);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.kpi span {
+  font-size: 11.5px;
+  color: #6f7d8c;
+  letter-spacing: 0.06em;
+}
+
+.kpi strong {
+  display: block;
+  margin-top: 7px;
+  font-size: 25px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.kpi em {
+  display: block;
+  margin-top: 5px;
+  font-style: normal;
+  font-size: 11px;
+  color: #6f7d8c;
+}
+
+.kpi em.up {
+  color: #6ee7a8;
+}
+
+.kpi em.down {
+  color: #f0857c;
+}
+
+.card {
+  background: #101620;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-bottom: 14px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  gap: 12px;
+}
+
+.card-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: #a9b6c4;
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #6f7d8c;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.dot.total {
+  background: rgba(230, 181, 102, 0.75);
+}
+
+.dot.synth {
+  background: #e05d4f;
+  margin-left: 8px;
+}
+
+.chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  height: 150px;
+  padding-top: 8px;
+}
+
+.chart-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  gap: 6px;
+}
+
+.chart-value {
+  font-size: 10.5px;
+  color: #6f7d8c;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-track {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding-bottom: 2px;
+}
+
+.bar-empty {
+  color: #3d4854;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.bar {
+  position: relative;
+  width: 60%;
+  max-width: 44px;
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(180deg, rgba(230, 181, 102, 0.85), rgba(230, 181, 102, 0.35));
+  overflow: hidden;
+  flex: none;
+}
+
+.bar-synth {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(180deg, #e05d4f, rgba(224, 93, 79, 0.6));
+}
+
+.chart-label {
+  font-size: 10.5px;
+  color: #5f6d7c;
+  font-variant-numeric: tabular-nums;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.replay-split {
+  grid-template-columns: 340px 1fr;
+}
+
+.split > .card {
+  margin-bottom: 0;
+}
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search {
+  width: 200px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+th {
+  text-align: left;
+  font-weight: 500;
+  color: #6f7d8c;
+  padding: 7px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+td {
+  padding: 9px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: #cfd8e3;
+}
+
+tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.022);
+}
+
+tr.clickable {
+  cursor: pointer;
+}
+
+td.right {
+  text-align: right;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 11.5px;
+  color: #9fb0c2;
+  font-variant-numeric: tabular-nums;
+}
+
+.empty {
+  text-align: center;
+  color: #5f6d7c;
+  padding: 18px;
+  font-size: 12px;
+}
+
+.empty.big {
+  padding: 60px 18px;
+}
+
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.tag.on {
+  background: rgba(67, 209, 124, 0.12);
+  color: #6ee7a8;
+  border: 1px solid rgba(67, 209, 124, 0.25);
+}
+
+.tag.off {
+  background: rgba(255, 255, 255, 0.05);
+  color: #8f9dad;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tag.warn {
+  background: rgba(224, 93, 79, 0.12);
+  color: #f3d49a;
+  border: 1px solid rgba(224, 93, 79, 0.3);
+}
+
+.tag.muted {
+  background: rgba(255, 255, 255, 0.04);
+  color: #a9b6c4;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #f3d49a;
+  background: rgba(230, 181, 102, 0.12);
+  border: 1px solid rgba(230, 181, 102, 0.25);
+}
+
+.badge.muted {
+  color: #8f9dad;
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.form-grid.narrow {
+  grid-template-columns: repeat(2, minmax(0, 220px));
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #6f7d8c;
+  letter-spacing: 0.04em;
+}
+
+input,
+select {
+  background: #0b1017;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 9px 11px;
+  color: #e9eef5;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+input:focus,
+select:focus {
+  border-color: rgba(230, 181, 102, 0.5);
+  box-shadow: 0 0 0 3px rgba(230, 181, 102, 0.1);
+}
+
+.form-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.form-foot .tip {
+  margin: 0;
+}
+
+.btn {
+  padding: 8px 16px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #d6dfe8;
+  font-size: 12.5px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.14s ease;
+}
+
+.btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.btn.primary {
+  background: linear-gradient(160deg, #f3d49a, #cf9a45);
+  border-color: #d8a75a;
+  color: #2a1c08;
+  font-weight: 600;
+}
+
+.btn.danger {
+  background: rgba(190, 58, 48, 0.18);
+  border-color: rgba(229, 83, 75, 0.4);
+  color: #f0857c;
+}
+
+.btn.mini {
+  padding: 5px 12px;
+  font-size: 11.5px;
+}
+
+.btn.block {
+  width: 100%;
+}
+
+.btn.ghost {
+  background: transparent;
+}
+
+.desc {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  color: #8f9dad;
+}
+
+.result-box {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.result-box.hit {
+  border-color: rgba(230, 181, 102, 0.35);
+  background: rgba(230, 181, 102, 0.08);
+}
+
+.result-title {
+  margin: 0;
+  font-size: 13px;
+}
+
+.result-line {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #8f9dad;
+}
+
+.winrate-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 11.5px;
+  color: #8f9dad;
+  font-variant-numeric: tabular-nums;
+}
+
+.winrate-track {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.winrate-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, #cf9a45, #f3d49a);
+  border-radius: 3px;
+}
+
+.hand-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.hand-list li {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.hand-list li:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.hand-list li.active {
+  background: rgba(230, 181, 102, 0.09);
+  border-color: rgba(230, 181, 102, 0.3);
+}
+
+.hand-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hand-sub {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: #6f7d8c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.meta-grid div {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.meta-grid span {
+  display: block;
+  font-size: 11px;
+  color: #6f7d8c;
+}
+
+.meta-grid em {
+  display: block;
+  margin-top: 5px;
+  font-style: normal;
+  font-size: 13px;
+  color: #cfd8e3;
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+.seed-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  color: #6f7d8c;
+}
+
+.seed-line code {
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  color: #9fb0c2;
+  word-break: break-all;
+  font-size: 11px;
+}
+
+.hand-block {
+  margin-top: 16px;
+}
+
+.hand-title {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #a9b6c4;
+}
+
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mini-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: #f6f2e9;
+  color: #1b2028;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid #d8d2c4;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-card.red {
+  color: #c8392f;
+}
+
+.swaps {
+  margin: 0;
+  padding-left: 16px;
+  color: #a9b6c4;
+  font-size: 12px;
+  line-height: 1.9;
+}
+
+.swaps b {
+  color: #f3d49a;
+  font-weight: 500;
+}
+
+.action-timeline {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.action-timeline li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+  color: #aebdca;
+}
+
+.action-timeline .seq {
+  flex: none;
+  width: 44px;
+  color: #7d8b9a;
+}
+
+.action-timeline .seat {
+  flex: none;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e7eef5;
+}
+
+.action-timeline .detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.action-timeline .time {
+  margin-left: auto;
+  flex: none;
+  color: #7d8b9a;
+}
+
+.manual {
+  display: flex;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.manual input {
+  flex: 1;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 11.5px;
+  color: #6f7d8c;
+}
+
+.alert {
+  background: rgba(180, 35, 24, 0.16);
+  border: 1px solid rgba(229, 83, 75, 0.3);
+  color: #f0857c;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  margin: 0 0 14px;
+}
+
+.tip {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: #5f6d7c;
+}
+
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  padding: 11px 18px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  background: #16241c;
+  border: 1px solid rgba(67, 209, 124, 0.3);
+  color: #6ee7a8;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.toast.error {
+  background: #24161a;
+  border-color: rgba(229, 83, 75, 0.35);
+  color: #f0857c;
+}
+
+.login-mask {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(700px 400px at 50% 0%, rgba(230, 181, 102, 0.08), transparent 60%),
+    #0a0d12;
+}
+
+.login-box {
+  width: 330px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  background: #101620;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 26px 26px 22px;
+  box-shadow: 0 40px 80px rgba(0, 0, 0, 0.5);
+}
+
+.login-brand {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.login-brand h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.login-brand p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: #6f7d8c;
+}
+
+.menu-sep {
+  margin: 14px 12px 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: #4d5967;
+}
+
+.user-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mini-avatar {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(160deg, #2a6f52, #17452f);
+  color: #eaf6ee;
+  font-size: 12px;
+}
+
+.mini-avatar.big {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-size: 16px;
+}
+
+.user-meta b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.user-meta em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 11px;
+  color: #6f7d8c;
+  font-variant-numeric: tabular-nums;
+}
+
+.seat-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.seat-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  color: #5f6d7c;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+}
+
+.seat-chip.on {
+  color: #cfd8e3;
+  background: rgba(255, 255, 255, 0.05);
+  border-style: solid;
+}
+
+.seat-chip em {
+  font-style: normal;
+  color: #f0857c;
+  margin-left: 4px;
+}
+
+.kpi strong.small {
+  font-size: 17px;
+  letter-spacing: 0;
+}
+
+.meta-grid.wide {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.drawer-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 11, 0.6);
+  backdrop-filter: blur(3px);
+  z-index: 40;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawer {
+  width: 420px;
+  max-width: 92vw;
+  height: 100vh;
+  background: #0e141c;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: -30px 0 60px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  animation: slide-in 0.18s ease-out;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.drawer-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: #8f9dad;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.drawer-body {
+  padding: 18px 22px 40px;
+  overflow-y: auto;
+}
+
+.drawer-block {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.drawer-block h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #a9b6c4;
+  letter-spacing: 0.06em;
+}
+
+.role-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.role-row select,
+.role-row input {
+  flex: 1;
+}
+
+.role-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+
+.role-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #aebdca;
+}
+
+.role-checks input {
+  accent-color: #e6b566;
+}
+
+.temp-password {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(230, 181, 102, 0.08);
+  border: 1px dashed rgba(230, 181, 102, 0.35);
+  color: #f3d49a;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.temp-password code {
+  font-family: ui-monospace, 'SF Mono', Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+}
+
+.hand-list.compact {
+  max-height: 240px;
+}
+
+.hand-list.compact li {
+  padding: 8px 10px;
+}
+
+.captcha-row {
+  display: flex;
+  gap: 8px;
+}
+
+.captcha-question {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(230, 181, 102, 0.09);
+  border: 1px dashed rgba(230, 181, 102, 0.35);
+  color: #f3d49a;
+  font-size: 14px;
+  letter-spacing: 0.1em;
+}
+
+.captcha-row input {
+  width: 96px;
+  flex: none;
+}
+
+.captcha-refresh {
+  flex: none;
+  width: 40px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+  color: #c9d4e0;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+  }
+
+  .menu {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .kpis,
+  .form-grid,
+  .split,
+  .replay-split,
+  .skeleton-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

@@ -1,0 +1,93 @@
+package com.wz.room.service;
+
+import com.wz.ai.bot.BotLevel;
+import com.wz.room.model.Table;
+import org.springframework.stereotype.Component;
+
+import java.util.Collection;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * 内存牌桌注册表。id 使用 9 位随机数而不是自增或雪花 ID：
+ * 一是重启后不会与库里历史记录撞唯一键，二是低于 JS 的 2^53 安全整数上限。
+ * 房号使用 6 位数字，只保证存活桌内唯一，便于口头分享与输入。
+ */
+@Component
+public class TableRegistry {
+
+    private static final long MIN_ID = 100_000_000L;
+    private static final long MAX_ID = 900_000_000L;
+    private static final int MIN_ROOM_CODE = 100_000;
+    private static final int MAX_ROOM_CODE = 1_000_000;
+
+    private final Map<Long, Table> tables = new ConcurrentHashMap<>();
+
+    public synchronized Table create(int baseScore) {
+        return create(baseScore, false, BotLevel.NORMAL);
+    }
+
+    public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel) {
+        long id = nextId();
+        String roomCode = nextRoomCode();
+        Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel);
+        tables.put(id, table);
+        return table;
+    }
+
+    public Optional<Table> find(long tableId) {
+        return Optional.ofNullable(tables.get(tableId));
+    }
+
+    public Optional<Table> findByRoomCode(String roomCode) {
+        if (roomCode == null || roomCode.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = roomCode.trim();
+        return tables.values().stream()
+                .filter(table -> table.roomCode().equalsIgnoreCase(normalized))
+                .findFirst();
+    }
+
+    public Table require(long tableId) {
+        Table table = tables.get(tableId);
+        if (table == null) {
+            throw new com.wz.common.exception.BizException(
+                    com.wz.common.api.ErrorCode.NOT_FOUND, "牌桌不存在: " + tableId);
+        }
+        return table;
+    }
+
+    public Collection<Table> all() {
+        return tables.values();
+    }
+
+    public Optional<Table> remove(long tableId) {
+        return Optional.ofNullable(tables.remove(tableId));
+    }
+
+    public void register(Table table) {
+        tables.put(table.id(), table);
+    }
+
+    private long nextId() {
+        long id;
+        do {
+            id = ThreadLocalRandom.current().nextLong(MIN_ID, MAX_ID);
+        } while (tables.containsKey(id));
+        return id;
+    }
+
+    private String nextRoomCode() {
+        while (true) {
+            String code = String.valueOf(ThreadLocalRandom.current().nextInt(MIN_ROOM_CODE, MAX_ROOM_CODE));
+            boolean taken = tables.values().stream()
+                    .anyMatch(table -> table.roomCode().equalsIgnoreCase(code));
+            if (!taken) {
+                return code;
+            }
+        }
+    }
+}

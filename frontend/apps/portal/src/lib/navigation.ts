@@ -1,0 +1,49 @@
+import type { Router } from 'vue-router'
+import { http } from './http'
+
+export const TABLE_ORIGIN = (
+  (import.meta.env.VITE_TABLE_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5174'
+).replace(/\/$/, '')
+
+/**
+ * 只允许跳回站内路径或已知的牌桌地址，避免登录后被重定向到外部站点。
+ */
+export function normalizeRedirect(value: unknown): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (typeof raw !== 'string' || !raw) {
+    return '/'
+  }
+  if (raw.startsWith(TABLE_ORIGIN) || raw.startsWith('/')) {
+    return raw
+  }
+  return '/'
+}
+
+/**
+ * 登录成功后的跳转：去牌桌先换一次性交接码，否则回站内目标页。
+ */
+export async function afterLogin(router: Router, redirect: unknown): Promise<void> {
+  const target = normalizeRedirect(redirect)
+  if (target.startsWith(TABLE_ORIGIN)) {
+    const url = new URL(target)
+    const tableId = Number(url.searchParams.get('tableId') ?? 0)
+    await openTableWithHandoff(tableId > 0 ? tableId : undefined)
+    return
+  }
+  router.replace(target)
+}
+
+/**
+ * 牌桌 URL 只带 30 秒有效、只能兑换一次的 handoff code，不再携带 JWT。
+ */
+export async function openTableWithHandoff(tableId?: number): Promise<void> {
+  const data = await http<{ code: string }>('/api/auth/handoff', { method: 'POST' })
+  const url = new URL(TABLE_ORIGIN)
+  if (tableId && tableId > 0) {
+    url.searchParams.set('tableId', String(tableId))
+  }
+  url.searchParams.delete('token')
+  url.searchParams.delete('handoff')
+  url.searchParams.set('handoff', data.code)
+  window.location.href = url.toString()
+}
