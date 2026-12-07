@@ -2,11 +2,13 @@ package com.wz.auth.repo;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -16,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class UserRepository {
 
     private static final String COLUMNS =
-            "id, username, nickname, password_hash, score, role, email, status, created_at, last_login_at";
+            "id, username, nickname, password_hash, score, role, email, status, created_at, last_login_at, password_updated_at";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -47,9 +49,10 @@ public class UserRepository {
         return first("SELECT " + COLUMNS + " FROM app_user WHERE id = ?", id);
     }
 
+    @Transactional
     public long create(String username, String email, String nickname, String passwordHash, String role) {
         long id = nextId();
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
         jdbcTemplate.update(
                 "INSERT INTO app_user (id, username, email, nickname, password_hash, score, role, status, "
                         + "created_at, updated_at, password_updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, 'ACTIVE', ?, ?, ?)",
@@ -61,7 +64,7 @@ public class UserRepository {
     }
 
     public void updatePassword(long id, String passwordHash) {
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
         jdbcTemplate.update(
                 "UPDATE app_user SET password_hash = ?, password_updated_at = ?, updated_at = ? WHERE id = ?",
                 passwordHash, now, now, id);
@@ -86,6 +89,7 @@ public class UserRepository {
         }
     }
 
+    @Transactional
     public void updateRole(long id, String role) {
         jdbcTemplate.update("UPDATE app_user SET role = ?, updated_at = ? WHERE id = ?",
                 role, Timestamp.valueOf(LocalDateTime.now()), id);
@@ -110,7 +114,7 @@ public class UserRepository {
         List<Object> args = new ArrayList<>();
         String sql = "SELECT " + COLUMNS + " FROM app_user" + where(keyword, role, status, args)
                 + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
-        args.add(Math.min(limit, 100));
+        args.add(Math.max(1, Math.min(limit, 100)));
         args.add(Math.max(offset, 0));
         return jdbcTemplate.query(sql, UserRepository::map, args.toArray());
     }
@@ -125,8 +129,9 @@ public class UserRepository {
     private String where(String keyword, String role, String status, List<Object> args) {
         StringBuilder sql = new StringBuilder(" WHERE 1 = 1");
         if (keyword != null && !keyword.isBlank()) {
-            sql.append(" AND (username LIKE ? OR nickname LIKE ? OR email LIKE ? OR CAST(id AS CHAR) LIKE ?)");
-            String like = "%" + keyword.trim() + "%";
+            sql.append(" AND (username LIKE ? ESCAPE '\\\\' OR nickname LIKE ? ESCAPE '\\\\' "
+                    + "OR email LIKE ? ESCAPE '\\\\' OR CAST(id AS CHAR) LIKE ? ESCAPE '\\\\')");
+            String like = "%" + escapeLike(keyword.trim()) + "%";
             args.add(like);
             args.add(like);
             args.add(like);
@@ -142,6 +147,10 @@ public class UserRepository {
             args.add(status);
         }
         return sql.toString();
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private Optional<UserRow> first(String sql, Object... args) {
@@ -171,7 +180,8 @@ public class UserRepository {
                 rs.getString("email"),
                 rs.getString("status"),
                 toTime(rs, "created_at"),
-                toTime(rs, "last_login_at"));
+                toTime(rs, "last_login_at"),
+                toTime(rs, "password_updated_at"));
     }
 
     private static LocalDateTime toTime(ResultSet rs, String column) throws SQLException {
@@ -181,6 +191,14 @@ public class UserRepository {
 
     public record UserRow(long id, String username, String nickname, String passwordHash,
                           int score, String role, String email, String status,
-                          LocalDateTime createdAt, LocalDateTime lastLoginAt) {
+                          LocalDateTime createdAt, LocalDateTime lastLoginAt,
+                          LocalDateTime passwordUpdatedAt) {
+
+        public UserRow(long id, String username, String nickname, String passwordHash,
+                       int score, String role, String email, String status,
+                       LocalDateTime createdAt, LocalDateTime lastLoginAt) {
+            this(id, username, nickname, passwordHash, score, role, email, status,
+                    createdAt, lastLoginAt, null);
+        }
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, http } from '../lib/http'
 import { isLoggedIn } from '../lib/auth'
@@ -14,22 +14,32 @@ interface JoinResponse {
 const route = useRoute()
 const router = useRouter()
 const error = ref('')
-const code = String(Array.isArray(route.query.code) ? route.query.code[0] : route.query.code ?? '').trim()
+const code = computed(() =>
+  String(Array.isArray(route.query.code) ? route.query.code[0] : route.query.code ?? '').trim()
+)
 
-onMounted(async () => {
-  if (!/^\d{6}$/.test(code)) {
+async function tryJoin(roomCode: string) {
+  error.value = ''
+  if (!/^\d{6}$/.test(roomCode)) {
     error.value = '邀请链接无效，请向房主确认 6 位房号'
     return
   }
   if (!isLoggedIn()) {
-    await router.replace({ path: '/login', query: { redirect: `/join?code=${code}` } })
+    await router.replace({ path: '/login', query: { redirect: `/join?code=${roomCode}` } })
     return
   }
   try {
-    const joined = await http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode: code } })
+    const joined = await http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode } })
     await openTableWithHandoff(joined.tableId)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '加入牌桌失败，请稍后重试'
+  }
+}
+
+onMounted(() => void tryJoin(code.value))
+watch(code, (next, prev) => {
+  if (next !== prev) {
+    void tryJoin(next)
   }
 })
 </script>

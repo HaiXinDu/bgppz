@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.time.ZoneId;
 import java.util.Optional;
 
 /**
@@ -77,6 +78,15 @@ public class AuthFilter extends OncePerRequestFilter {
             writeError(response, HttpServletResponse.SC_FORBIDDEN, ErrorCode.FORBIDDEN,
                     "账号已被封禁");
             return;
+        }
+        if (row.passwordUpdatedAt() != null && identity.get().issuedAtMillis() > 0) {
+            long updatedAtMillis = row.passwordUpdatedAt()
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            if (identity.get().issuedAtMillis() < updatedAtMillis) {
+                writeError(response, HttpServletResponse.SC_UNAUTHORIZED, ErrorCode.UNAUTHORIZED,
+                        "密码已修改，请重新登录");
+                return;
+            }
         }
 
         if (sysPath || adminPath) {

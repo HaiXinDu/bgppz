@@ -1,7 +1,10 @@
 package com.wz.stats;
 
+import com.wz.common.id.SnowflakeIdGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -30,9 +33,20 @@ public class DistributionMonitor {
     private static final double ALERT_P = 0.01;
 
     private final JdbcTemplate jdbcTemplate;
+    private final SnowflakeIdGenerator idGenerator;
 
     public DistributionMonitor(JdbcTemplate jdbcTemplate) {
+        this(jdbcTemplate, new SnowflakeIdGenerator(1, 1));
+    }
+
+    @Autowired
+    public DistributionMonitor(JdbcTemplate jdbcTemplate, ObjectProvider<SnowflakeIdGenerator> idGenerator) {
+        this(jdbcTemplate, idGenerator.getIfAvailable(() -> new SnowflakeIdGenerator(1, 1)));
+    }
+
+    private DistributionMonitor(JdbcTemplate jdbcTemplate, SnowflakeIdGenerator idGenerator) {
         this.jdbcTemplate = jdbcTemplate;
+        this.idGenerator = idGenerator;
     }
 
     @Scheduled(cron = "0 30 3 * * *")
@@ -46,7 +60,7 @@ public class DistributionMonitor {
 
         List<Double> global = jdbcTemplate.queryForList(
                 "SELECT expected_winrate FROM game_session "
-                        + "WHERE expected_winrate IS NOT NULL AND user_id > 0 AND started_at >= ? "
+                        + "WHERE expected_winrate IS NOT NULL AND is_synthetic = 0 AND user_id > 0 AND started_at >= ? "
                         + "ORDER BY id DESC LIMIT " + GLOBAL_SAMPLE_CAP,
                 Double.class, since);
         if (global.size() < MIN_SAMPLES * 2) {
@@ -79,12 +93,11 @@ public class DistributionMonitor {
     }
 
     private void saveAlert(long userId, int samples, double d, double p, Timestamp windowStart) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         jdbcTemplate.update(
                 "INSERT INTO distribution_alert (id, user_id, sample_count, ks_statistic, p_value, "
                         + "window_start, window_end, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                System.nanoTime() % 1_000_000_000L + userId * 1000L,
-                userId, samples, d, p, windowStart, Timestamp.valueOf(LocalDateTime.now()),
-                Timestamp.valueOf(LocalDateTime.now()));
+                idGenerator.nextId(), userId, samples, d, p, windowStart, now, now);
     }
 
     public List<java.util.Map<String, Object>> recentAlerts(int limit) {
@@ -93,6 +106,14 @@ public class DistributionMonitor {
                         + "FROM distribution_alert a LEFT JOIN app_user u ON u.id = a.user_id "
                         + "ORDER BY a.created_at DESC LIMIT ?", Math.min(limit, 200));
         for (java.util.Map<String, Object> row : rows) {
+            Object id = row.get("id");
+            if (id != null) {
+                row.put("id", String.valueOf(id));
+            }
+            Object userId = row.get("user_id");
+            if (userId != null) {
+                row.put("user_id", String.valueOf(userId));
+            }
             Object samples = row.get("sample_count");
             int count = samples instanceof Number number ? number.intValue() : 0;
             row.put("preliminary", count < CONFIDENT_SAMPLES);

@@ -28,8 +28,12 @@ public record Card(int rank, char suit) implements Comparable<Card> {
         if (rank < CHAIN_MIN_RANK || rank > RANK_BIG_JOKER) {
             throw new IllegalArgumentException("点数越界: " + rank);
         }
-        if (rank >= RANK_SMALL_JOKER && suit != JOKER_SUIT) {
-            throw new IllegalArgumentException("大小王的花色必须是 J");
+        if (rank >= RANK_SMALL_JOKER) {
+            if (suit != JOKER_SUIT) {
+                throw new IllegalArgumentException("大小王的花色必须是 J");
+            }
+        } else if (suit != 'S' && suit != 'H' && suit != 'C' && suit != 'D') {
+            throw new IllegalArgumentException("非法花色: " + suit);
         }
     }
 
@@ -61,18 +65,17 @@ public record Card(int rank, char suit) implements Comparable<Card> {
             case "A" -> RANK_ACE;
             case "2" -> RANK_TWO;
             default -> {
-                int value = Integer.parseInt(rankText);
-                if (value < 3 || value > 10) {
+                if (!rankText.matches("[3-9]")) {
                     throw new IllegalArgumentException("非法牌编码: " + code);
                 }
-                yield value;
+                yield Integer.parseInt(rankText);
             }
         };
         return new Card(rank, suit);
     }
 
     public boolean joker() {
-        return suit == JOKER_SUIT;
+        return rank >= RANK_SMALL_JOKER;
     }
 
     public boolean bigJoker() {

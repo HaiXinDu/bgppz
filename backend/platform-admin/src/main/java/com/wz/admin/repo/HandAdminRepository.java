@@ -24,6 +24,8 @@ public class HandAdminRepository {
      * 最近对局列表，带上玩家昵称与是否被干预，供复盘页直接点选。
      */
     public List<Map<String, Object>> recentHands(int limit, int offset) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        int safeOffset = Math.max(offset, 0);
         return jdbcTemplate.queryForList("""
                 SELECT CAST(h.id AS CHAR)       AS id,
                        CAST(h.table_id AS CHAR) AS table_id,
@@ -37,13 +39,18 @@ public class HandAdminRepository {
                        COUNT(s.id)                    AS player_count,
                        COALESCE(SUM(s.is_synthetic), 0) AS synthetic_count,
                        GROUP_CONCAT(u.nickname ORDER BY s.seat_no SEPARATOR '、') AS players
-                FROM game_hand h
+                FROM (
+                    SELECT id, table_id, round_no, status, landlord_seat, multiplier, base_score, started_at, ended_at
+                    FROM game_hand
+                    ORDER BY started_at DESC
+                    LIMIT ? OFFSET ?
+                ) h
                          LEFT JOIN game_session s ON s.hand_id = h.id
                          LEFT JOIN app_user u ON u.id = s.user_id
-                GROUP BY h.id
+                GROUP BY h.id, h.table_id, h.round_no, h.status, h.landlord_seat, h.multiplier,
+                         h.base_score, h.started_at, h.ended_at
                 ORDER BY h.started_at DESC
-                LIMIT ? OFFSET ?
-                """, Math.min(limit, 100), Math.max(offset, 0));
+                """, safeLimit, safeOffset);
     }
 
     public long countHands() {
@@ -81,7 +88,7 @@ public class HandAdminRepository {
                 WHERE s.user_id = ?
                 ORDER BY s.started_at DESC
                 LIMIT ?
-                """, userId, Math.min(limit, 50));
+                """, userId, Math.max(1, Math.min(limit, 50)));
     }
 
     /**
@@ -89,7 +96,7 @@ public class HandAdminRepository {
      * 缺数据的日期补 0，前端画图时不用再兜底。
      */
     public List<Map<String, Object>> trend(int days) {
-        int span = Math.max(days, 1);
+        int span = Math.max(1, Math.min(days, 90));
         LocalDate from = LocalDate.now().minusDays(span - 1L);
         Timestamp since = Timestamp.valueOf(from.atStartOfDay());
 

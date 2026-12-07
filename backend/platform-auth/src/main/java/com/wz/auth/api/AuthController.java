@@ -34,6 +34,7 @@ public class AuthController {
     private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     private static final Pattern HAS_LETTER = Pattern.compile("[A-Za-z]");
     private static final Pattern HAS_DIGIT = Pattern.compile("\\d");
+    private static final String DUMMY_HASH = PasswordHasher.hash("dummy-timing-guard");
 
     private final UserRepository userRepository;
     private final JwtService jwtService;
@@ -87,20 +88,28 @@ public class AuthController {
     @PostMapping("/login")
     public ApiResult<Map<String, Object>> login(@RequestBody LoginRequest request) {
         captchaService.verify(request.captchaId(), request.captchaAnswer());
-        if (request.account() == null || request.password() == null) {
+        if (request.account() == null || request.password() == null || request.password().length() > 128) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请输入账号和密码");
         }
-        loginThrottle.check(request.account());
-
         UserRepository.UserRow row = userRepository.findByAccount(request.account()).orElse(null);
-        if (row == null || !PasswordHasher.verify(request.password(), row.passwordHash())) {
-            loginThrottle.recordFailure(request.account());
+        String throttleKey = row != null ? row.username() : request.account();
+        loginThrottle.check(throttleKey);
+
+        boolean verified = row != null
+                ? PasswordHasher.verify(request.password(), row.passwordHash())
+                : PasswordHasher.verify(request.password(), DUMMY_HASH) && false;
+        if (!verified) {
+            loginThrottle.recordFailure(throttleKey);
             throw new BizException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
         }
         if ("BANNED".equals(row.status())) {
             throw new BizException(ErrorCode.FORBIDDEN, "账号已被封禁，请联系管理员");
         }
         loginThrottle.clear(request.account());
+        loginThrottle.clear(row.username());
+        if (row.email() != null && !row.email().isBlank()) {
+            loginThrottle.clear(row.email());
+        }
         userRepository.markLogin(row.id());
         return ApiResult.ok(tokenBody(row.id(), row.nickname(), row.role(), row.email()));
     }
@@ -142,6 +151,9 @@ public class AuthController {
         passwordResetService.verify(row.username(), request.code());
         userRepository.updatePassword(row.id(), PasswordHasher.hash(request.newPassword()));
         loginThrottle.clear(row.username());
+        if (row.email() != null && !row.email().isBlank()) {
+            loginThrottle.clear(row.email());
+        }
         passwordResetService.clearCooldown(row.username());
         return ApiResult.ok();
     }

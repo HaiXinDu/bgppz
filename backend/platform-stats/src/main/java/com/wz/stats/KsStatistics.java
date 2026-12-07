@@ -15,10 +15,11 @@ public final class KsStatistics {
         if (left == null || right == null || left.length == 0 || right.length == 0) {
             return 0;
         }
-        double[] a = left.clone();
-        double[] b = right.clone();
-        Arrays.sort(a);
-        Arrays.sort(b);
+        double[] a = Arrays.stream(left).filter(Double::isFinite).sorted().toArray();
+        double[] b = Arrays.stream(right).filter(Double::isFinite).sorted().toArray();
+        if (a.length == 0 || b.length == 0) {
+            return 0;
+        }
 
         double d = 0;
         int i = 0;
@@ -40,18 +41,27 @@ public final class KsStatistics {
      * 双样本 KS 的渐近 p 值，采用 Numerical Recipes 的修正形式。
      */
     public static double pValue(double d, int n, int m) {
-        if (n <= 0 || m <= 0) {
+        if (n <= 0 || m <= 0 || !Double.isFinite(d) || d <= 0) {
             return 1;
         }
-        double en = Math.sqrt((double) n * m / (n + m));
+        double en = Math.sqrt((double) n * m / ((double) n + m));
         double lambda = (en + 0.12 + 0.11 / en) * d;
-        if (lambda <= 1e-12) {
-            return 1;
+        if (lambda < 0.27) {
+            return 1.0;
         }
+        double a2 = -2.0 * lambda * lambda;
         double sum = 0;
+        double termPrev = 0;
+        double sign = 2.0;
         for (int j = 1; j <= 100; j++) {
-            sum += Math.pow(-1, j - 1) * Math.exp(-2.0 * j * j * lambda * lambda);
+            double term = sign * Math.exp(a2 * j * j);
+            sum += term;
+            if (Math.abs(term) <= 1e-12 * Math.abs(sum) || Math.abs(term) <= 1e-16 * termPrev) {
+                return Math.min(1.0, Math.max(0.0, sum));
+            }
+            sign = -sign;
+            termPrev = Math.abs(term);
         }
-        return Math.min(1.0, Math.max(0.0, 2 * sum));
+        return 1.0;
     }
 }

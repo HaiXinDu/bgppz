@@ -6,6 +6,7 @@ import {
   canAct,
   cancelTrustee,
   connect,
+  disconnect,
   game,
   inviteLink,
   isMyTurn,
@@ -19,8 +20,24 @@ import {
   toggleCard,
   toggleReady,
   type ActionView,
-  type SeatView
+  type SeatView,
+  type SwapView
 } from './game'
+import {
+  sfxBid,
+  sfxChat,
+  sfxDeal,
+  sfxPass,
+  sfxPlay,
+  sfxSelect,
+  sfxSettle,
+  sfxSweep,
+  sfxTurn,
+  sfxUrgentTick,
+  soundMuted,
+  toggleSound
+} from './sound'
+import { verifyTableDeal, type DealVerificationReport } from './verifyDeal'
 
 const tick = ref(Date.now())
 const showCounter = ref(false)
@@ -87,7 +104,9 @@ const waitingForPlay = computed(() => phase.value === 'PLAYING' && myTurn.value)
 const lastPlay = computed(() => view.value?.lastPlay ?? [])
 const bottomCards = computed(() => view.value?.bottomCards ?? [])
 const bombCount = computed(() => view.value?.bombCount ?? 0)
-const multiplier = computed(() => view.value?.multiplier ?? 2 ** bombCount.value)
+const multiplier = computed(
+  () => view.value?.multiplier ?? Math.max(1, view.value?.highestBid || highestBid.value) * (2 ** bombCount.value)
+)
 const springTag = computed(() => view.value?.spring ?? '')
 
 const leftSeat = computed<SeatView | null>(() => {
@@ -102,7 +121,7 @@ const rightSeat = computed<SeatView | null>(() => {
 const remaining = computed(() => {
   const deadline = view.value?.deadline ?? 0
   if (!deadline) return 0
-  return Math.max(0, Math.ceil((deadline - tick.value) / 1000))
+  return Math.max(0, Math.ceil((deadline - (tick.value + game.serverOffset)) / 1000))
 })
 
 const waitingText = computed(() => {
@@ -122,11 +141,8 @@ const counterRows = computed(() => {
     const key = code === 'JB' ? 'SJ' : code === 'JR' ? 'BJ' : code.slice(1)
     if (left[key] !== undefined) left[key] = Math.max(0, left[key] - 1)
   }
-  // 用集合去重：底牌可能已经被地主打出，不能与出牌流水重复扣两次。
+  // 只扣已知手牌与已打出的牌；底牌在未打出前仍在地主手牌里，不能预先扣除。
   const known = new Set<string>(game.hand)
-  if (view.value && view.value.landlordSeat !== game.seat) {
-    bottomCards.value.forEach((code) => known.add(code))
-  }
   for (const action of view.value?.actions ?? []) {
     if (action.type === 'PLAY') action.cards.forEach((code) => known.add(code))
   }
@@ -185,8 +201,11 @@ function roleOf(seat: number | null | undefined): '地主' | '农民' | '' {
 }
 
 function isBot(seat: number | null | undefined): boolean {
-  const nickname = seat === null || seat === undefined ? '' : view.value?.seats[seat]?.nickname ?? ''
-  return nickname.startsWith('机器人')
+  if (seat === null || seat === undefined) return false
+  const info = view.value?.seats[seat]
+  if (!info) return false
+  if (typeof info.aiBot === 'boolean') return info.aiBot
+  return (info.nickname ?? '').startsWith('机器人')
 }
 
 function lastActionOf(seat: number | null | undefined): ActionView | undefined {
@@ -199,13 +218,24 @@ function bubbleOf(seat: number | null | undefined): string {
   if (seat === null || seat === undefined || seat < 0) return ''
   const chat = game.bubbles[seat]
   if (chat && chat.until > tick.value) return chat.text
+  const allActions = view.value?.actions ?? []
   const action = lastActionOf(seat)
   if (!action) return ''
   if (phase.value === 'BIDDING' && action.type === 'BID') {
     return action.score > 0 ? `叫 ${action.score} 分` : '不叫'
   }
   if (phase.value === 'PLAYING' && lastPlay.value.length && action.type === 'PASS') {
-    return '不出'
+    let lastPlayIdx = -1
+    for (let i = allActions.length - 1; i >= 0; i--) {
+      if (allActions[i].type === 'PLAY') {
+        lastPlayIdx = i
+        break
+      }
+    }
+    const passedAfterLastPlay = allActions
+      .slice(lastPlayIdx + 1)
+      .some((item) => item.seat === seat && item.type === 'PASS')
+    return passedAfterLastPlay ? '不出' : ''
   }
   return ''
 }
@@ -249,12 +279,255 @@ const settleRows = computed(() => {
 
 /** 结算弹窗默认盖住牌桌，允许收起后复盘；下一局开始时自动恢复。 */
 const resultHidden = ref(false)
+const showVerify = ref(false)
+const bombShake = ref(false)
 const showResult = computed(() => phase.value === 'SETTLE' && !resultHidden.value)
-watch(phase, (value) => {
+const lockedCommit = computed(() => {
+  const id = view.value?.handId
+  return id ? (game.lockedCommits[id] ?? null) : null
+})
+const verifyReport = computed<DealVerificationReport | null>(() => {
+  if (!showVerify.value || !view.value) return null
+  return verifyTableDeal(view.value, lockedCommit.value)
+})
+
+let shakeTimer: number | undefined
+let lastUrgentKey = ''
+let knownBubbleKeys = new Set<string>()
+let suppressNextClick = false
+
+const dragState = ref({
+  active: false,
+  pointerId: -1,
+  startIdx: -1,
+  endIdx: -1,
+  moved: false
+})
+
+function triggerBombShake() {
+  bombShake.value = true
+  window.clearTimeout(shakeTimer)
+  shakeTimer = window.setTimeout(() => {
+    bombShake.value = false
+  }, 400)
+}
+
+watch(phase, (value, oldValue) => {
   if (value !== 'SETTLE') {
     resultHidden.value = false
+    showVerify.value = false
+  }
+  if (value === 'BIDDING' && oldValue !== 'BIDDING') {
+    sfxDeal()
+  }
+  if (value === 'SETTLE' && oldValue && oldValue !== 'SETTLE') {
+    sfxSettle(didWin.value)
   }
 })
+
+watch(
+  () => ({
+    handId: view.value?.handId ?? '',
+    count: view.value?.actions?.length ?? 0
+  }),
+  (next, prev) => {
+    if (!next.handId || next.count === 0) return
+    if (next.handId !== prev.handId && next.count > 1) return
+    if (next.count > prev.count || (next.handId !== prev.handId && next.count === 1)) {
+      const latest = view.value?.actions?.[next.count - 1]
+      if (!latest) return
+      if (latest.type === 'BID') {
+        sfxBid(latest.score)
+      } else if (latest.type === 'PASS') {
+        sfxPass()
+      } else if (latest.type === 'PLAY') {
+        const playType = view.value?.lastPlayType ?? 0
+        sfxPlay(playType)
+        if (playType === 12 || playType === 13) {
+          triggerBombShake()
+        }
+      }
+    }
+  }
+)
+
+watch(myTurn, (val, prev) => {
+  if (val && !prev && (phase.value === 'BIDDING' || phase.value === 'PLAYING')) {
+    sfxTurn()
+  }
+})
+
+watch(remaining, (val) => {
+  if (!myTurn.value || (phase.value !== 'BIDDING' && phase.value !== 'PLAYING')) return
+  if (val > 0 && val <= 3) {
+    const key = `${view.value?.handId ?? ''}:${view.value?.actions?.length ?? 0}:${val}`
+    if (key !== lastUrgentKey) {
+      lastUrgentKey = key
+      sfxUrgentTick()
+    }
+  }
+})
+
+watch(
+  () => Object.entries(game.bubbles).map(([seat, item]) => `${seat}:${item.until}`),
+  (keys) => {
+    const hasNew = keys.some((k) => !knownBubbleKeys.has(k))
+    knownBubbleKeys = new Set(keys)
+    if (hasNew && keys.length > 0) {
+      sfxChat()
+    }
+  }
+)
+
+function isDragPreview(index: number): boolean {
+  if (!dragState.value.active || !dragState.value.moved) return false
+  const lo = Math.min(dragState.value.startIdx, dragState.value.endIdx)
+  const hi = Math.max(dragState.value.startIdx, dragState.value.endIdx)
+  return index >= lo && index <= hi
+}
+
+function detectSmartCombo(rangeCodes: string[]): string[] | null {
+  if (game.selected.length !== 0 || rangeCodes.length < 5) return null
+  const byRank = new Map<number, string[]>()
+  let minR = 99
+  let maxR = 0
+  for (const code of rangeCodes) {
+    const val = cardValue(code)
+    if (val < 3 || val > 14) return null
+    minR = Math.min(minR, val)
+    maxR = Math.max(maxR, val)
+    const list = byRank.get(val) ?? []
+    list.push(code)
+    byRank.set(val, list)
+  }
+  const span = maxR - minR + 1
+  if (rangeCodes.length <= span) return null
+  for (let r = minR; r <= maxR; r++) {
+    if (!byRank.has(r)) return null
+  }
+  const allAtLeastTwo = Array.from({ length: span }, (_, i) => byRank.get(minR + i)!.length >= 2).every(Boolean)
+  if (span >= 3 && allAtLeastTwo) {
+    const picked: string[] = []
+    for (let r = maxR; r >= minR; r--) {
+      picked.push(...byRank.get(r)!.slice(0, 2))
+    }
+    return picked
+  }
+  if (span >= 5) {
+    const picked: string[] = []
+    for (let r = maxR; r >= minR; r--) {
+      picked.push(byRank.get(r)![0])
+    }
+    return picked
+  }
+  return null
+}
+
+function onCardPointerDown(index: number, event: PointerEvent) {
+  if (event.button !== 0) return
+  dragState.value = {
+    active: true,
+    pointerId: event.pointerId,
+    startIdx: index,
+    endIdx: index,
+    moved: false
+  }
+}
+
+function onWindowPointerMove(event: PointerEvent) {
+  if (!dragState.value.active || event.pointerId !== dragState.value.pointerId) return
+  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-card-index]') as HTMLElement | null
+  if (!target) return
+  const idx = Number(target.dataset.cardIndex)
+  if (!Number.isInteger(idx) || idx < 0 || idx >= sortedHand.value.length) return
+  if (idx !== dragState.value.endIdx) {
+    dragState.value.endIdx = idx
+    if (idx !== dragState.value.startIdx) {
+      dragState.value.moved = true
+      sfxSweep()
+    }
+  }
+}
+
+function onWindowPointerUp(event: PointerEvent) {
+  if (!dragState.value.active || event.pointerId !== dragState.value.pointerId) return
+  const { startIdx, endIdx, moved } = dragState.value
+  dragState.value = { active: false, pointerId: -1, startIdx: -1, endIdx: -1, moved: false }
+  if (!moved) return
+
+  suppressNextClick = true
+  window.setTimeout(() => {
+    suppressNextClick = false
+  }, 0)
+
+  const lo = Math.min(startIdx, endIdx)
+  const hi = Math.max(startIdx, endIdx)
+  const rangeCodes = sortedHand.value.slice(lo, hi + 1)
+  if (!rangeCodes.length) return
+
+  const smartCombo = detectSmartCombo(rangeCodes)
+  if (smartCombo) {
+    game.selected = smartCombo
+  } else {
+    for (const code of rangeCodes) {
+      toggleCard(code)
+    }
+  }
+  sfxSelect(game.selected.length > 0)
+}
+
+function onCardClick(code: string) {
+  if (suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
+  toggleCard(code)
+  sfxSelect(game.selected.includes(code))
+}
+
+function clearSelection() {
+  if (!game.selected.length) return
+  game.selected = []
+  sfxSelect(false)
+}
+
+async function copyCommit() {
+  const commit = view.value?.seedCommit
+  if (!commit) return
+  try {
+    await navigator.clipboard.writeText(commit)
+    showMessage('发牌承诺哈希已复制，结算后可核验')
+  } catch {
+    showMessage(commit)
+  }
+}
+
+async function copyVerifyParams() {
+  const current = view.value
+  if (!current) return
+  const text = JSON.stringify(
+    {
+      tableId: current.tableId,
+      roundNo: current.roundNo ?? 1,
+      seedCommit: current.seedCommit,
+      serverSeed: current.serverSeed,
+      swaps: current.swaps ?? []
+    },
+    null,
+    2
+  )
+  try {
+    await navigator.clipboard.writeText(text)
+    showMessage('验牌参数已复制')
+  } catch {
+    showMessage('请手动复制上方验牌参数')
+  }
+}
+
+function swapLabel(swap: SwapView): string {
+  const donor = swap.donorSeat >= 0 ? `座位 ${swap.donorSeat + 1}` : '底牌'
+  return `座位 ${swap.targetSeat + 1} ${swap.targetOut} ⇄ ${donor} ${swap.donorIn}`
+}
 
 /** 结算后公开的对手余牌，自己的一手仍由底部手牌区展示。 */
 const revealRows = computed(() => {
@@ -302,14 +575,20 @@ function askTrustee() {
 }
 
 function leave() {
-  if (game.view?.status === 'PLAYING' && !window.confirm('对局中离开将进入托管，确定离开？')) {
+  if (
+    ['PLAYING', 'BIDDING'].includes(game.view?.status ?? '')
+    && !window.confirm('对局中离开将进入托管，确定离开？')
+  ) {
     return
   }
   leaveTable()
 }
 
 onMounted(async () => {
-  timer = window.setInterval(() => (tick.value = Date.now()), 250)
+  timer = window.setInterval(() => (tick.value = Date.now()), 500)
+  window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerup', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerUp)
   if (!game.authenticated) return
   try {
     await connect()
@@ -320,6 +599,11 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (timer) window.clearInterval(timer)
+  window.clearTimeout(shakeTimer)
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerUp)
+  disconnect()
 })
 </script>
 
@@ -353,6 +637,15 @@ onUnmounted(() => {
         >
           查看结算
         </button>
+        <button
+          v-if="phase === 'SETTLE' && view?.serverSeed"
+          class="hud-btn accent"
+          type="button"
+          @click="showVerify = true"
+        >
+          一键验牌
+        </button>
+        <button class="hud-btn" type="button" @click="toggleSound">{{ soundMuted ? '静音' : '音效' }}</button>
         <button class="hud-btn" type="button" @click="showCounter = !showCounter">记牌器</button>
         <button class="hud-btn danger" type="button" @click="leave">离开</button>
       </div>
@@ -360,7 +653,7 @@ onUnmounted(() => {
 
     <div v-if="game.reconnecting" class="banner">连接已断开，正在自动重连…</div>
 
-    <section class="arena">
+    <section class="arena" :class="{ 'bomb-shake': bombShake }">
       <div class="arena-glow"></div>
       <div class="table-emblem" aria-hidden="true"></div>
       <div class="arena-watermark">♠</div>
@@ -382,7 +675,26 @@ onUnmounted(() => {
           <em v-if="bombCount" class="bomb-chip">炸弹 ×{{ bombCount }}</em>
           <em v-if="springTag" class="bomb-chip spring">{{ springTag }}</em>
         </div>
-        <div class="phase-chip">{{ phase === 'BIDDING' ? '叫地主' : phase === 'PLAYING' ? '对局中' : phase === 'SETTLE' ? '已结算' : '等待开局' }}</div>
+        <div class="topline-right">
+          <button
+            v-if="view?.seedCommit && phase === 'SETTLE' && view?.serverSeed"
+            class="commit-chip verified"
+            type="button"
+            @click="showVerify = true"
+          >
+            ✓ 一键验牌
+          </button>
+          <button
+            v-else-if="view?.seedCommit"
+            class="commit-chip"
+            type="button"
+            :title="view.seedCommit"
+            @click="copyCommit"
+          >
+            承诺已锁定 · {{ view.seedCommit.slice(0, 8) }}…
+          </button>
+          <div class="phase-chip">{{ phase === 'BIDDING' ? '叫地主' : phase === 'PLAYING' ? '对局中' : phase === 'SETTLE' ? '已结算' : '等待开局' }}</div>
+        </div>
       </div>
 
       <div class="player seat opponent left" :class="{ acting: isActing(leftSeat?.seat) }">
@@ -501,7 +813,7 @@ onUnmounted(() => {
           </svg>
           <span class="avatar">{{ (me?.nickname ?? '我').slice(0, 1) }}</span>
           <span v-if="isLandlord" class="role landlord">地主</span>
-          <span v-else-if="me?.occupied" class="role">农民</span>
+          <span v-else-if="me?.occupied && (view?.landlordSeat ?? -1) >= 0" class="role">农民</span>
         </div>
         <div class="p-meta">
           <p class="p-name name">
@@ -516,15 +828,18 @@ onUnmounted(() => {
         </transition>
       </div>
 
-      <div class="hand-area">
+      <div class="hand-area" @click.self="clearSelection" @contextmenu.prevent="clearSelection">
         <div v-if="sortedHand.length" class="hand">
           <PlayingCard
             v-for="(code, index) in sortedHand"
             :key="code"
+            :data-card-index="index"
             :code="code"
             :selected="game.selected.includes(code)"
+            :preview="isDragPreview(index)"
             :style="cardStyle(index, sortedHand.length)"
-            @click="toggleCard(code)"
+            @pointerdown="onCardPointerDown(index, $event)"
+            @click="onCardClick(code)"
           />
         </div>
         <div v-else class="hand-empty">
@@ -559,6 +874,7 @@ onUnmounted(() => {
             </template>
 
             <template v-else-if="canAct()">
+              <button v-if="game.selected.length" class="btn ghost" type="button" @click="clearSelection">重选</button>
               <button class="btn ghost" type="button" @click="requestHint">提示</button>
               <button class="btn ghost" type="button" :disabled="!lastPlay.length" @click="pass">不要</button>
               <button class="btn primary" type="button" :disabled="!game.selected.length" @click="playSelected">
@@ -589,7 +905,7 @@ onUnmounted(() => {
               <b>{{ row.left }}</b>
             </div>
           </div>
-          <p class="counter-note">按我的手牌、已亮底牌与出牌流水计算剩余张数</p>
+          <p class="counter-note">按我的手牌与全部出牌流水计算剩余张数</p>
         </aside>
       </transition>
 
@@ -666,8 +982,98 @@ onUnmounted(() => {
         </ul>
 
         <button class="btn primary wide" type="button" @click="toggleReady">再来一局</button>
+        <button
+          v-if="view?.serverSeed"
+          class="btn ghost wide"
+          type="button"
+          @click="showVerify = true"
+        >
+          一键验牌
+        </button>
         <button class="btn ghost wide" type="button" @click="resultHidden = true">查看牌桌</button>
         <button class="btn ghost wide" type="button" @click="leave">返回大厅</button>
+      </div>
+    </div>
+
+    <div v-if="showVerify && verifyReport" class="overlay verify-overlay" @click.self="showVerify = false">
+      <div class="result verify-modal">
+        <p class="eyebrow">PROVABLY FAIR · DEAL VERIFICATION</p>
+        <h2>本局发牌验证</h2>
+        <div class="verify-banner" :class="{ ok: verifyReport.ok, fail: !verifyReport.ok }">
+          <span class="verify-dot"></span>
+          <b>
+            {{
+              verifyReport.ok
+                ? '验证通过 · 发牌承诺与整局牌面 100% 吻合'
+                : verifyReport.error || '核验存在差异，请检查下方明细'
+            }}
+          </b>
+        </div>
+
+        <ul class="verify-checks">
+          <li :class="{ pass: verifyReport.commitValid }">
+            <span>SHA-256 种子承诺校验</span>
+            <em>
+              {{ verifyReport.commitValid ? '通过' : '失败' }}
+              <template v-if="verifyReport.preLockedMatch === true"> · 开局事前锁定一致</template>
+              <template v-else-if="verifyReport.preLockedMatch === false"> · 与开局锁定不一致</template>
+            </em>
+          </li>
+          <li :class="{ pass: verifyReport.bottomMatch }">
+            <span>底牌 3 张一致性核对</span>
+            <em>{{ verifyReport.bottomMatch ? '完全一致' : '不一致' }}</em>
+          </li>
+          <li :class="{ pass: verifyReport.allSeatsMatch }">
+            <span>三家 54 张发牌与出牌流水核对</span>
+            <em>{{ verifyReport.allSeatsMatch ? '全部吻合' : '存在差异' }}</em>
+          </li>
+          <li class="pass">
+            <span>置换日志透明度</span>
+            <em>
+              {{
+                verifyReport.swaps.length === 0
+                  ? '纯随机发牌（0 次策略换牌）'
+                  : `共 ${verifyReport.swaps.length} 次置换`
+              }}
+            </em>
+          </li>
+        </ul>
+
+        <div v-if="verifyReport.swaps.length" class="verify-swaps">
+          <p class="verify-sub">置换记录明细</p>
+          <div class="swap-tags">
+            <span v-for="(swap, idx) in verifyReport.swaps" :key="idx">{{ swapLabel(swap) }}</span>
+          </div>
+        </div>
+
+        <div class="verify-replay">
+          <p class="verify-sub">客户端本地重算初始牌面（第 {{ verifyReport.roundNo }} 局 · 桌号 {{ verifyReport.tableId }}）</p>
+          <div v-for="(cards, sIdx) in verifyReport.recomputedHands" :key="sIdx" class="verify-hand-row">
+            <span class="verify-seat">
+              {{ view?.seats[sIdx]?.nickname ?? `座位 ${sIdx + 1}` }}
+              <em v-if="sIdx === view?.landlordSeat">地主</em>
+            </span>
+            <div class="verify-cards">
+              <PlayingCard v-for="code in cards" :key="code" :code="code" small />
+            </div>
+          </div>
+          <div class="verify-hand-row">
+            <span class="verify-seat">底牌</span>
+            <div class="verify-cards">
+              <PlayingCard v-for="code in verifyReport.recomputedBottom" :key="code" :code="code" small />
+            </div>
+          </div>
+        </div>
+
+        <div class="verify-params">
+          <div><span>Commit</span><code>{{ verifyReport.seedCommit }}</code></div>
+          <div><span>ServerSeed</span><code>{{ verifyReport.serverSeed }}</code></div>
+        </div>
+
+        <div class="verify-actions">
+          <button class="btn ghost" type="button" @click="copyVerifyParams">复制验牌参数</button>
+          <button class="btn primary" type="button" @click="showVerify = false">关闭</button>
+        </div>
       </div>
     </div>
   </main>
@@ -1475,6 +1881,8 @@ body::before {
   justify-content: center;
   padding-top: 8px;
   max-width: 100%;
+  touch-action: none;
+  user-select: none;
 }
 
 .hand .card {
@@ -2192,6 +2600,252 @@ body::before {
   .counter-grid {
     grid-template-columns: repeat(5, 1fr);
   }
+}
+
+/* ---------- 承诺徽章、一键验牌与炸弹震动 ---------- */
+.topline-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.commit-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: inherit;
+  color: rgba(207, 230, 218, 0.78);
+  background: rgba(4, 20, 14, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.commit-chip:hover {
+  border-color: rgba(232, 185, 105, 0.45);
+  color: #f4d58d;
+}
+
+.commit-chip.verified {
+  color: #82e6b0;
+  border-color: rgba(67, 209, 124, 0.42);
+  background: rgba(67, 209, 124, 0.12);
+  font-weight: 600;
+}
+
+.arena.bomb-shake {
+  animation: bomb-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes bomb-shake {
+  0%, 100% { transform: translate(0, 0); }
+  15% { transform: translate(-5px, 3px); }
+  30% { transform: translate(5px, -3px); }
+  45% { transform: translate(-4px, -2px); }
+  60% { transform: translate(4px, 2px); }
+  75% { transform: translate(-2px, 1px); }
+}
+
+.verify-overlay {
+  z-index: 25;
+}
+
+.verify-modal {
+  width: min(640px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  text-align: left;
+  padding: 24px;
+}
+
+.verify-modal .eyebrow,
+.verify-modal h2 {
+  text-align: center;
+}
+
+.verify-modal h2 {
+  font-size: 24px;
+  margin-bottom: 14px;
+}
+
+.verify-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+
+.verify-banner.ok {
+  color: #a9f5cb;
+  background: rgba(67, 209, 124, 0.12);
+  border: 1px solid rgba(67, 209, 124, 0.35);
+}
+
+.verify-banner.fail {
+  color: #ffb4a8;
+  background: rgba(229, 83, 75, 0.14);
+  border: 1px solid rgba(229, 83, 75, 0.35);
+}
+
+.verify-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.verify-checks {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.verify-checks li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.verify-checks li.pass em {
+  color: #6ee7a8;
+}
+
+.verify-checks li:not(.pass) em {
+  color: #f0857c;
+}
+
+.verify-checks em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.verify-sub {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: rgba(207, 230, 218, 0.65);
+}
+
+.verify-swaps {
+  margin-bottom: 14px;
+}
+
+.swap-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swap-tags span {
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: #f4d58d;
+  background: rgba(232, 185, 105, 0.12);
+  border: 1px solid rgba(232, 185, 105, 0.28);
+}
+
+.verify-replay {
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(4, 18, 12, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  margin-bottom: 12px;
+}
+
+.verify-hand-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.verify-seat {
+  flex: none;
+  width: 78px;
+  font-size: 11.5px;
+  color: #d7e8dd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.verify-seat em {
+  display: inline-block;
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 10px;
+  color: #f4d58d;
+}
+
+.verify-cards {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.verify-cards .card {
+  margin-left: -24px;
+}
+
+.verify-cards .card:first-child {
+  margin-left: 0;
+}
+
+.verify-params {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+  font-size: 11px;
+}
+
+.verify-params > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.verify-params span {
+  flex: none;
+  width: 74px;
+  color: rgba(207, 230, 218, 0.6);
+}
+
+.verify-params code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #9ee7c0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.verify-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 @media (prefers-reduced-motion: reduce) {

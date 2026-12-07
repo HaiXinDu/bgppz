@@ -150,10 +150,28 @@ class HandStateTest {
         assertThat(state.status()).isEqualTo(HandStatus.SETTLE);
         Settlement settlement = state.settlement();
         assertThat(settlement.landlordWin()).isTrue();
-        assertThat(settlement.multiplier()).isEqualTo(2);
-        assertThat(settlement.deltaOf(0)).isEqualTo(4);
-        assertThat(settlement.deltaOf(1)).isEqualTo(-2);
-        assertThat(settlement.deltaOf(2)).isEqualTo(-2);
+        assertThat(settlement.multiplier()).isEqualTo(6);
+        assertThat(settlement.deltaOf(0)).isEqualTo(12);
+        assertThat(settlement.deltaOf(1)).isEqualTo(-6);
+        assertThat(settlement.deltaOf(2)).isEqualTo(-6);
         assertThat(settlement.deltas().stream().mapToInt(Integer::intValue).sum()).isZero();
+    }
+
+    @Test
+    @DisplayName("叫分倍数（1分 vs 3分）准确反映在结算分值上")
+    void bidScoreMultipliesSettlement() {
+        HandState bidOne = threeSeats(cards("H3"));
+        bidOne.bid(0, 1);
+        bidOne.bid(1, 0);
+        bidOne.bid(2, 0);
+        bidOne.play(0, cards("S3", "H3"));
+
+        HandState bidThree = threeSeats(cards("H3"));
+        bidThree.bid(0, 3);
+        bidThree.play(0, cards("S3", "H3"));
+
+        assertThat(bidOne.settlement().multiplier()).isEqualTo(2);
+        assertThat(bidThree.settlement().multiplier()).isEqualTo(6);
+        assertThat(bidThree.settlement().deltaOf(0)).isEqualTo(bidOne.settlement().deltaOf(0) * 3);
     }
 }

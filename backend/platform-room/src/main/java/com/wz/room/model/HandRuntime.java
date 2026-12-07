@@ -17,7 +17,7 @@ public final class HandRuntime {
     private final HandState state;
     private final DealResult deal;
     private final List<TableSnapshot.ActionRecord> actions = new ArrayList<>();
-    private long turnDeadline;
+    private volatile long turnDeadline;
     private int playSeq;
 
     public HandRuntime(long handId, HandState state, DealResult deal, long turnDeadline) {

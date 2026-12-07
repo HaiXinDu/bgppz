@@ -11,16 +11,18 @@
  * 请把最后一个参数换成远端地址并在不同网络环境下运行：
  *   node scripts/ws-load.mjs <token> 300 ws://<公网IP>:8081/ws
  */
-const token = process.argv[2]
-const count = Number(process.argv[3] ?? 100)
-const holdArg = process.argv.find((arg) => arg.startsWith('--hold='))
+const args = process.argv.slice(2)
+const token = args.find((arg) => !arg.startsWith('--') && !arg.startsWith('ws://') && !arg.startsWith('wss://'))
+const positional = args.filter((arg) => !arg.startsWith('--') && !arg.startsWith('ws://') && !arg.startsWith('wss://'))
+const count = positional[1] !== undefined ? Number(positional[1]) : 100
+const holdArg = args.find((arg) => arg.startsWith('--hold='))
 const holdSeconds = holdArg ? Number(holdArg.split('=')[1]) : 0
-const joinArg = process.argv.find((arg) => arg.startsWith('--join='))
+const joinArg = args.find((arg) => arg.startsWith('--join='))
 const joinTableId = joinArg ? Number(joinArg.split('=')[1]) : 0
-const url = process.argv.find((arg) => arg.startsWith('ws://') || arg.startsWith('wss://'))
+const url = args.find((arg) => arg.startsWith('ws://') || arg.startsWith('wss://'))
   ?? 'ws://127.0.0.1:8081/ws'
 
-if (!token) {
+if (!token || !Number.isFinite(count) || count <= 0) {
   console.error('用法: node scripts/ws-load.mjs <token> [连接数] [--hold=30] [--join=表ID] [ws地址]')
   process.exit(1)
 }
@@ -31,6 +33,7 @@ const sockets = []
 let connected = 0
 let joined = 0
 let failed = 0
+let actionErrors = 0
 const started = Date.now()
 
 function percentile(values, p) {
@@ -43,6 +46,7 @@ for (let index = 0; index < count; index++) {
   const begin = Date.now()
   let settled = false
   let joinSentAt = 0
+  let joinDone = false
   const ws = new WebSocket(url)
   sockets.push(ws)
 
@@ -77,19 +81,32 @@ for (let index = 0; index < count; index++) {
       }
     }
 
-    if (joinSentAt > 0 && (frame.includes('"JOINED"') || frame.includes('"TABLE"'))) {
-      if (actionLatencies.length < count) {
-        actionLatencies.push(Date.now() - joinSentAt)
-        joined++
+    if (joinSentAt > 0 && !joinDone && (frame.includes('"JOINED"') || frame.includes('"TABLE"'))) {
+      joinDone = true
+      actionLatencies.push(Date.now() - joinSentAt)
+      joined++
+    } else if (frame.startsWith('ERROR')) {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        failed++
+        ws.close()
+      } else {
+        actionErrors++
       }
-    } else if (frame.startsWith('ERROR') && !settled) {
-      settled = true
-      clearTimeout(timer)
-      failed++
-      ws.close()
+    } else if (frame.includes('"ERROR"') && joinSentAt > 0 && !joinDone) {
+      joinDone = true
+      actionErrors++
     }
   }
   ws.onerror = () => {
+    if (!settled) {
+      settled = true
+      clearTimeout(timer)
+      failed++
+    }
+  }
+  ws.onclose = () => {
     if (!settled) {
       settled = true
       clearTimeout(timer)
@@ -101,13 +118,13 @@ for (let index = 0; index < count; index++) {
 function report() {
   const elapsed = Date.now() - started
   const mode = joinTableId > 0 ? `入桌 ${joinTableId}` : holdSeconds > 0 ? `保持 ${holdSeconds}s` : '握手'
-  console.log(`模式=${mode} 连接数=${count} 成功=${connected} 失败=${failed} 对外动作完成=${joined}`)
+  console.log(`模式=${mode} 连接数=${count} 成功=${connected} 失败=${failed} 对外动作完成=${joined} 动作错误=${actionErrors}`)
   console.log(`握手延迟 p50=${percentile(handshakeLatencies, 50)}ms p95=${percentile(handshakeLatencies, 95)}ms p99=${percentile(handshakeLatencies, 99)}ms`)
   if (actionLatencies.length) {
     console.log(`入桌往返 p50=${percentile(actionLatencies, 50)}ms p95=${percentile(actionLatencies, 95)}ms p99=${percentile(actionLatencies, 99)}ms`)
   }
   console.log(`总耗时=${elapsed}ms 成功率=${((connected / count) * 100).toFixed(1)}%`)
-  process.exit(failed === 0 ? 0 : 1)
+  process.exit(failed === 0 && actionErrors === 0 ? 0 : 1)
 }
 
 if (holdSeconds > 0) {
@@ -125,10 +142,14 @@ if (holdSeconds > 0) {
     }, holdSeconds * 1000)
   }, 200)
 } else if (joinTableId > 0) {
+  let joinBegin = 0
   const watchdog = setInterval(() => {
     if (connected + failed < count) return
+    if (joinBegin === 0) joinBegin = Date.now()
+    const done = joined + actionErrors
+    if (done < connected && Date.now() - joinBegin < 10000) return
     clearInterval(watchdog)
-    setTimeout(report, 1500)
+    report()
   }, 200)
 } else {
   const watchdog = setInterval(() => {

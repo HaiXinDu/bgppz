@@ -9,6 +9,9 @@ public interface ScoreBoard {
 
     void addScore(String gameCode, long userId, int delta);
 
+    default void setScore(String gameCode, long userId, int score) {
+    }
+
     List<Entry> top(String gameCode, int limit);
 
     Long rank(String gameCode, long userId);

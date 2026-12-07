@@ -34,6 +34,10 @@ interface JoinResponse {
   seat: number
 }
 
+const ADMIN_ORIGIN = (
+  (import.meta.env.VITE_ADMIN_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5175'
+).replace(/\/$/, '')
+
 const router = useRouter()
 const health = ref<HealthBody | null>(null)
 const ranks = ref<RankRow[]>([])
@@ -45,6 +49,7 @@ const roomCodeInput = ref('')
 const baseScore = ref(1)
 const waitingTables = ref<WaitingTable[]>([])
 let tableTimer: number | undefined
+let unmounted = false
 
 const loggedIn = computed(() => isLoggedIn() && !!authState.user)
 const isUp = computed(() => health.value?.status === 'UP')
@@ -126,12 +131,15 @@ onMounted(async () => {
     } catch {
       myRank.value = -1
     }
+    if (unmounted) return
     await loadWaitingTables()
+    if (unmounted) return
     tableTimer = window.setInterval(loadWaitingTables, 5000)
   }
 })
 
 onUnmounted(() => {
+  unmounted = true
   if (tableTimer) {
     window.clearInterval(tableTimer)
   }
@@ -229,7 +237,7 @@ onUnmounted(() => {
 
       <nav class="reference-links" aria-label="平台信息">
         <router-link class="reference-link" to="/rules">查看发牌规则与验证方式 <span aria-hidden="true">↗</span></router-link>
-        <a class="reference-link" href="http://127.0.0.1:5175">运营后台 <span aria-hidden="true">↗</span></a>
+        <a class="reference-link" :href="ADMIN_ORIGIN">运营后台 <span aria-hidden="true">↗</span></a>
       </nav>
 
       <div class="proof-row" aria-label="平台特点">

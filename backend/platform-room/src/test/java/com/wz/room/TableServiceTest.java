@@ -375,6 +375,97 @@ class TableServiceTest {
         assertThat(distinct).isEqualTo(service.tables().size());
     }
 
+    @Test
+    @DisplayName("二次快照恢复保留先前动作流水")
+    void restorePreservesActionsAcrossRestores() {
+        Table table = threeBots(2300);
+        service.bid(table.id(), 0, uid(table, 0), 3);
+        String firstCard = table.hand().state().handOf(0).get(0).code();
+        service.play(table.id(), 0, uid(table, 0), List.of(firstCard));
+
+        com.wz.room.snapshot.TableSnapshot snap1 = com.wz.room.snapshot.TableSnapshot.of(table);
+        TestableTableService second = new TestableTableService(new TableRegistry(),
+                new DealPipeline(WinRateTable.empty()));
+        second.restore(snap1);
+
+        Table restored1 = second.tables().get(0);
+        assertThat(restored1.hand().actions()).hasSize(2);
+        second.pass(restored1.id(), 1, restored1.seat(1).userId());
+
+        com.wz.room.snapshot.TableSnapshot snap2 = com.wz.room.snapshot.TableSnapshot.of(restored1);
+        TestableTableService third = new TestableTableService(new TableRegistry(),
+                new DealPipeline(WinRateTable.empty()));
+        third.restore(snap2);
+
+        assertThat(third.tables().get(0).hand().actions()).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("练习桌结算不写入正式积分榜且快捷语有冷却限制")
+    void practiceSkipsScoreBoardAndChatThrottled() {
+        java.util.concurrent.atomic.AtomicInteger recorded = new java.util.concurrent.atomic.AtomicInteger();
+        com.wz.score.ScoreBoard spyBoard = new com.wz.score.ScoreBoard() {
+            @Override
+            public void addScore(String gameCode, long userId, int delta) {
+                recorded.incrementAndGet();
+            }
+
+            @Override
+            public List<Entry> top(String gameCode, int limit) {
+                return List.of();
+            }
+
+            @Override
+            public Long rank(String gameCode, long userId) {
+                return null;
+            }
+        };
+        TableService custom = new TableService(new TableRegistry(), new DealPipeline(WinRateTable.empty()),
+                DealPolicyProvider.empty(), KillSwitch.alwaysOn(),
+                GameRepository.noop(), TableBroadcaster.noop(), spyBoard,
+                com.wz.room.snapshot.TableSnapshotStore.noop(),
+                com.wz.room.cluster.TableLock.none(), new RoomSettings());
+        TableService.JoinResult joined = custom.startPractice(2400, "P", 1, BotLevel.NORMAL);
+        Table table = custom.tables().get(0);
+        custom.chat(table.id(), joined.seat(), 2400, "倒茶");
+        assertThatThrownBy(() -> custom.chat(table.id(), joined.seat(), 2400, "倒茶"))
+                .isInstanceOf(com.wz.common.exception.BizException.class);
+
+        custom.ready(table.id(), joined.seat(), 2400, true);
+        custom.bid(table.id(), 0, table.seat(0).userId(), 3);
+        int steps = 0;
+        while (steps++ < 600 && table.status() != TableStatus.SETTLE) {
+            custom.tick(System.currentTimeMillis() + steps * 25_000L);
+        }
+        assertThat(table.status()).isEqualTo(TableStatus.SETTLE);
+        assertThat(recorded.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("对局中仅公开 seedCommit，结算后才揭示 serverSeed 且可通过承诺校验")
+    void exposesSeedCommitDuringPlayAndRevealsSeedOnlyAtSettle() {
+        Table table = threeBots(2500);
+        TableView bidding = service.view(table.id());
+        assertThat(bidding.roundNo()).isEqualTo(1);
+        assertThat(bidding.seedCommit()).hasSize(64);
+        assertThat(bidding.serverSeed()).isNull();
+        assertThat(bidding.swaps()).isEmpty();
+
+        service.bid(table.id(), 0, uid(table, 0), 3);
+        TableView playing = service.view(table.id());
+        assertThat(playing.seedCommit()).isEqualTo(bidding.seedCommit());
+        assertThat(playing.serverSeed()).isNull();
+        assertThat(playing.swaps()).isEmpty();
+
+        playToSettle(table);
+
+        TableView settled = service.view(table.id());
+        assertThat(settled.status()).isEqualTo("SETTLE");
+        assertThat(settled.seedCommit()).isEqualTo(bidding.seedCommit());
+        assertThat(settled.serverSeed()).hasSize(64);
+        assertThat(com.wz.deal.CommitReveal.verify(settled.serverSeed(), settled.seedCommit())).isTrue();
+    }
+
     private Table find(long tableId) {
         return service.tables().stream()
                 .filter(table -> table.id() == tableId)

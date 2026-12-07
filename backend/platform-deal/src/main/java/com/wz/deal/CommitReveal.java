@@ -37,7 +37,18 @@ public final class CommitReveal {
     }
 
     public static boolean verify(String serverSeedHex, String commitHex) {
-        return commit(serverSeedHex).equalsIgnoreCase(commitHex);
+        if (serverSeedHex == null || commitHex == null) {
+            return false;
+        }
+        try {
+            byte[] expected = commit(serverSeedHex).toLowerCase(java.util.Locale.ROOT)
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] actual = commitHex.trim().toLowerCase(java.util.Locale.ROOT)
+                    .getBytes(StandardCharsets.UTF_8);
+            return MessageDigest.isEqual(expected, actual);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**

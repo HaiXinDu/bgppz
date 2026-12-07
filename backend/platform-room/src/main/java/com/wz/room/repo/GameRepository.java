@@ -17,6 +17,9 @@ public interface GameRepository {
 
     void settleHand(long handId, int landlordSeat, int winnerSeat, int multiplier, int[] deltas);
 
+    default void markHandStatus(long handId, String status) {
+    }
+
     void addUserScore(long userId, int delta);
 
     static GameRepository noop() {

@@ -6,12 +6,15 @@ import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
+import java.security.Principal;
+
 /**
- * 连通性探针：客户端发 /app/ping，服务端广播 /topic/pong。
- * M0 用它验证 STOMP 通路，后续牌桌消息沿用同一套通道约定。
+ * 连通性探针：客户端发 /app/ping，服务端点对点回复 /user/queue/pong。
  */
 @Controller
 public class PingController {
+
+    private static final int MAX_ECHO_LEN = 128;
 
     private final SimpMessagingTemplate messagingTemplate;
 
@@ -21,14 +24,19 @@ public class PingController {
 
     @MessageMapping("/ping")
     public void ping(@Payload(required = false) PingRequest request, SimpMessageHeaderAccessor accessor) {
-        String echo = request == null || request.content() == null ? "" : request.content();
-        messagingTemplate.convertAndSend("/topic/pong",
-                new PongPayload(echo, accessor.getSessionId(), System.currentTimeMillis()));
+        Principal principal = accessor.getUser();
+        if (principal == null) {
+            return;
+        }
+        String raw = request == null || request.content() == null ? "" : request.content();
+        String echo = raw.length() > MAX_ECHO_LEN ? raw.substring(0, MAX_ECHO_LEN) : raw;
+        messagingTemplate.convertAndSendToUser(principal.getName(), "/queue/pong",
+                new PongPayload(echo, System.currentTimeMillis()));
     }
 
     public record PingRequest(String content) {
     }
 
-    public record PongPayload(String echo, String sessionId, long serverTime) {
+    public record PongPayload(String echo, long serverTime) {
     }
 }

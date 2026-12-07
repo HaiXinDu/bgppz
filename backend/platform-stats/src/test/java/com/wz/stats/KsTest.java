@@ -52,4 +52,15 @@ class KsTest {
         assertThat(KsStatistics.statistic(new double[0], new double[]{0.5})).isZero();
         assertThat(KsStatistics.pValue(0.3, 0, 10)).isEqualTo(1.0);
     }
+
+    @Test
+    @DisplayName("NaN 样本不死循环且极小统计量不会误报")
+    void nanSafeAndSmallLambdaDoesNotFalsePositive() {
+        double[] withNan = {0.5, Double.NaN, 0.6};
+        double[] normal = {0.4, 0.5, 0.7};
+        assertThat(KsStatistics.statistic(withNan, normal)).isBetween(0.0, 1.0);
+        assertThat(KsStatistics.pValue(Double.NaN, 100, 100)).isEqualTo(1.0);
+        assertThat(KsStatistics.pValue(0.0001, 50, 5000)).isEqualTo(1.0);
+        assertThat(KsStatistics.pValue(0.001, 50, 5000)).isEqualTo(1.0);
+    }
 }

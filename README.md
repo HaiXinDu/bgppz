@@ -68,17 +68,14 @@ platform.mail.resend-api-key=re_xxx
 - 启动时设置 `SPRING_PROFILES_ACTIVE=prod`（或任何非 `dev/test/local` 的 profile），否则会沿用开发默认值。
 - 必须设置 `JWT_SECRET`，否则后端拒绝启动；长度不足 32 字符也会拒绝启动。
 - 必须覆盖 `ADMIN_PASSWORD`，默认密码在非 dev profile 下会被拒绝。
-- 必须配置 `platform.mail.resend-api-key`，否则非 dev profile 会拒绝启动，避免重置验证码被写入日志。
+- 必须配置 `RESEND_API_KEY`（映射 `platform.mail.resend-api-key`），否则非 dev profile 会拒绝启动，避免重置验证码被写入日志。
 - 必须把 `WS_ALLOWED_ORIGINS` 改成实际前端域名。
 - `application-dev.yml` 中的数据库地址仅用于本地开发，生产请通过环境变量或外部配置覆盖。
 
 ## 启动
 
 ```bash
-# 后端（在 backend 目录）
-./mvnw -pl platform-boot -am spring-boot:run
-
-# 或者打包后运行
+# 后端（在 backend 目录打包后启动）
 ./mvnw -pl platform-boot -am -DskipTests package
 java -jar platform-boot/target/platform-boot-1.0.0-SNAPSHOT.jar
 ```
@@ -105,6 +102,7 @@ npm run dev:admin    # http://127.0.0.1:5175
 # 前端类型检查与构建
 npm run -w @wz/portal typecheck
 npm run -w @wz/table typecheck
+npm run -w @wz/admin typecheck
 npm run build
 
 # 端到端（需要后端已在 8081 启动）
@@ -125,7 +123,7 @@ npm run e2e
 - 顶部实时显示底分、倍数与炸弹数，结算面板按身份列出本局增减分。
 - “提示”：服务端按当前牌局计算可出牌方案，同一回合内可连续点击轮换。
 - “托管”：对局中可随时交给机器人策略，随时结束托管收回操作权。
-- “记牌器”：根据手牌、已亮底牌与全部出牌流水计算各点数剩余张数。
+- “记牌器”：根据我的手牌与全部出牌流水计算各点数剩余张数。
 - 对局流水：叫分、出牌、不出均写入 `play_record`，并记录来源（玩家/托管/超时）和时间；后台复盘可逐步查看。
 - “快捷语”：仅开放预设短语与表情，服务端白名单校验后广播到同桌。
 

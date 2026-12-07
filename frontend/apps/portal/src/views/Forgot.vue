@@ -20,6 +20,9 @@ const submitting = ref(false)
 const { captchaId, question, answer, refresh } = useCaptcha()
 
 async function sendCode() {
+  if (sending.value) {
+    return
+  }
   serverError.value = ''
   notice.value = ''
   errors.account = form.account.trim() ? '' : '请输入用户名或邮箱'
@@ -105,7 +108,7 @@ refresh()
         <p v-if="serverError" class="form-alert">{{ serverError }}</p>
         <p v-if="notice" class="form-ok">{{ notice }}</p>
 
-        <div v-if="step === 1">
+        <form v-if="step === 1" novalidate @submit.prevent="sendCode">
           <div class="field" :class="{ invalid: errors.account }">
             <label for="account">账号</label>
             <input
@@ -114,7 +117,6 @@ refresh()
               placeholder="用户名或邮箱"
               autocomplete="username"
               autofocus
-              @keyup.enter="sendCode"
             />
             <p v-if="errors.account" class="error">{{ errors.account }}</p>
           </div>
@@ -135,10 +137,10 @@ refresh()
             <p v-if="errors.captcha" class="error">{{ errors.captcha }}</p>
           </div>
 
-          <button class="submit" type="button" :disabled="sending" @click="sendCode">
+          <button class="submit" type="submit" :disabled="sending">
             {{ sending ? '发送中…' : '发送验证码' }}
           </button>
-        </div>
+        </form>
 
         <form v-else novalidate @submit.prevent="submit">
           <div class="field">
@@ -193,7 +195,7 @@ refresh()
         </form>
       </template>
 
-      <p class="auth-foot">
+      <p v-if="!done" class="auth-foot">
         想起密码了？
         <router-link class="link" :to="{ path: '/login', query: { redirect } }">返回登录</router-link>
       </p>

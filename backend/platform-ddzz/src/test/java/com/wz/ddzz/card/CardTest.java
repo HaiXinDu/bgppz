@@ -44,7 +44,13 @@ class CardTest {
         assertThatThrownBy(() -> Card.parse("S1")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Card.parse("S11")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Card.parse("S")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Card.parse("X5")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Card.parse("J3")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Card.parse("S03")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Card.parse("S+3")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Card(Card.RANK_BIG_JOKER, 'S'))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Card(Card.CHAIN_MIN_RANK, 'X'))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

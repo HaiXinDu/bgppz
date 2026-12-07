@@ -11,6 +11,7 @@ export interface SeatView {
   score: number
   handSize: number
   cards: string[]
+  aiBot?: boolean
 }
 
 export interface ActionView {
@@ -18,6 +19,13 @@ export interface ActionView {
   seat: number
   score: number
   cards: string[]
+}
+
+export interface SwapView {
+  targetSeat: number
+  targetOut: string
+  donorSeat: number
+  donorIn: string
 }
 
 export interface TableView {
@@ -40,6 +48,12 @@ export interface TableView {
   spring: string | null
   deltas: number[]
   actions: ActionView[]
+  serverTime?: number
+  highestBid?: number
+  roundNo?: number
+  seedCommit?: string | null
+  serverSeed?: string | null
+  swaps?: SwapView[]
 }
 
 interface StompPayload {
@@ -143,7 +157,9 @@ export const game = reactive({
   hintOptions: [] as string[][],
   hintIndex: 0,
   hintKey: '',
-  bubbles: {} as Record<number, { text: string; until: number }>
+  bubbles: {} as Record<number, { text: string; until: number }>,
+  lockedCommits: {} as Record<string, string>,
+  serverOffset: 0
 })
 
 function applyToken(incoming: string) {
@@ -225,11 +241,22 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-function send(destination: string, body: unknown) {
+function setError(message: string) {
+  game.error = message
+  window.setTimeout(() => {
+    if (game.error === message) {
+      game.error = ''
+    }
+  }, 2500)
+}
+
+function send(destination: string, body: unknown): boolean {
   if (!client || !client.connected) {
-    return
+    setError('连接已断开，请稍候重试')
+    return false
   }
   client.publish({ destination, body: JSON.stringify(body) })
+  return true
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
@@ -238,7 +265,12 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body)
   })
-  const payload = await response.json()
+  let payload: { code?: number; message?: string; data?: T }
+  try {
+    payload = (await response.json()) as { code?: number; message?: string; data?: T }
+  } catch {
+    throw new Error('服务暂时不可用，请稍后重试')
+  }
   if (payload.code !== 0) {
     throw new Error(payload.message ?? '请求失败')
   }
@@ -269,15 +301,24 @@ function applyJoin(joined: JoinResponse): number {
   return joined.tableId
 }
 
+function clearBubbleTimers() {
+  for (const key of Object.keys(bubbleTimers)) {
+    window.clearTimeout(bubbleTimers[Number(key)])
+    delete bubbleTimers[Number(key)]
+  }
+}
+
 function clearTable() {
   game.tableId = 0
   game.seat = -1
+  game.status = 'IDLE'
   game.view = null
   game.hand = []
   game.selected = []
   game.message = ''
   game.dissolved = false
   game.bubbles = {}
+  clearBubbleTimers()
   resetHint()
   lastTableFingerprint = ''
   localStorage.removeItem(LAST_TABLE_KEY)
@@ -318,7 +359,12 @@ function subscribeTable(tableId: number) {
   tableSubscription?.unsubscribe()
   lastTableFingerprint = ''
   tableSubscription = client.subscribe(`/topic/table/${tableId}`, (frame) => {
-    const event = JSON.parse(frame.body) as StompPayload
+    let event: StompPayload
+    try {
+      event = JSON.parse(frame.body) as StompPayload
+    } catch {
+      return
+    }
     if (event.type === 'DISSOLVED') {
       game.dissolved = true
       game.error = '牌桌已被管理员解散'
@@ -346,7 +392,18 @@ function subscribeTable(tableId: number) {
       lastTableFingerprint = fingerprint
       const previous = game.view
       game.view = event.payload as TableView
+      if (typeof game.view.serverTime === 'number' && game.view.serverTime > 0) {
+        game.serverOffset = game.view.serverTime - Date.now()
+      }
       game.status = game.view.status
+      if (
+        game.view.handId
+        && game.view.seedCommit
+        && game.view.status !== 'SETTLE'
+        && !game.lockedCommits[game.view.handId]
+      ) {
+        game.lockedCommits[game.view.handId] = game.view.seedCommit
+      }
       if (previous?.currentSeat !== game.view.currentSeat || previous?.handId !== game.view.handId) {
         game.selected = []
         resetHint()
@@ -391,7 +448,12 @@ export async function connect(): Promise<void> {
 
       handSubscription?.unsubscribe()
       handSubscription = client!.subscribe('/user/queue/hand', (frame) => {
-        const event = JSON.parse(frame.body) as StompPayload
+        let event: StompPayload
+        try {
+          event = JSON.parse(frame.body) as StompPayload
+        } catch {
+          return
+        }
         if (event.type === 'HAND') {
           const payload = event.payload as { seat: number; cards: string[] }
           game.hand = payload.cards
@@ -423,7 +485,21 @@ export async function connect(): Promise<void> {
         }
       })
 
-      void enterTable()
+      if (!game.dissolved) {
+        void enterTable()
+      }
+    },
+    onStompError: (frame) => {
+      const msg = frame.headers?.message ?? frame.body ?? '鉴权已失效，请重新登录'
+      game.connected = false
+      game.reconnecting = false
+      if (msg.includes('令牌') || msg.includes('封禁') || msg.includes('过期') || msg.includes('登录')) {
+        game.authenticated = false
+        game.error = msg
+        void client?.deactivate()
+      } else {
+        setError(msg)
+      }
     },
     onDisconnect: () => {
       game.connected = false
@@ -452,17 +528,26 @@ function isJoinFailure(message: string): boolean {
 /**
  * 牌桌已不存在 / 已开局 / 已满时自动换一张桌，避免玩家卡死在空页面。
  */
+export function disconnect(): void {
+  tableSubscription?.unsubscribe()
+  tableSubscription = null
+  handSubscription?.unsubscribe()
+  handSubscription = null
+  clearBubbleTimers()
+  if (client) {
+    void client.deactivate()
+    client = null
+  }
+  game.connected = false
+  game.reconnecting = false
+}
+
 function handleError(message: string) {
-  game.error = message
+  setError(message)
   if (retryJoin && game.seat < 0 && isJoinFailure(message)) {
     clearTable()
     void enterTable()
   }
-  window.setTimeout(() => {
-    if (game.error === message) {
-      game.error = ''
-    }
-  }, 2500)
 }
 
 export function toggleReady(): void {
@@ -486,18 +571,17 @@ export function toggleCard(code: string): void {
 
 export function playSelected(): void {
   if (!game.selected.length) {
-    game.error = '请先选牌'
+    setError('请先选牌')
     return
   }
   send('/app/table/play', { tableId: game.tableId, seat: game.seat, cards: [...game.selected] })
-  game.selected = []
-  resetHint()
 }
 
 export function pass(): void {
-  game.selected = []
-  resetHint()
-  send('/app/table/pass', { tableId: game.tableId, seat: game.seat })
+  if (send('/app/table/pass', { tableId: game.tableId, seat: game.seat })) {
+    game.selected = []
+    resetHint()
+  }
 }
 
 function resetHint() {
@@ -541,8 +625,9 @@ export function leaveTable(): void {
   }
   clearTable()
   window.setTimeout(() => {
+    disconnect()
     window.location.href = PORTAL_ORIGIN
-  }, 250)
+  }, 150)
 }
 
 export function inviteLink(): string {

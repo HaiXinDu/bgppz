@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -19,6 +20,7 @@ public class RedisTableSnapshotStore implements TableSnapshotStore {
     private static final Logger log = LoggerFactory.getLogger(RedisTableSnapshotStore.class);
     private static final String INDEX_KEY = "wz:table:index";
     private static final String KEY_PREFIX = "wz:table:snapshot:";
+    private static final Duration SNAPSHOT_TTL = Duration.ofHours(25);
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -31,7 +33,7 @@ public class RedisTableSnapshotStore implements TableSnapshotStore {
     public void save(TableSnapshot snapshot) {
         try {
             redisTemplate.opsForValue().set(key(snapshot.tableId()),
-                    objectMapper.writeValueAsString(snapshot));
+                    objectMapper.writeValueAsString(snapshot), SNAPSHOT_TTL);
             redisTemplate.opsForSet().add(INDEX_KEY, String.valueOf(snapshot.tableId()));
         } catch (Exception e) {
             log.warn("保存牌桌快照失败 table={}: {}", snapshot.tableId(), e.getMessage());

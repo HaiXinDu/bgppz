@@ -7,7 +7,9 @@ import com.wz.ddzz.card.Card;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 牌型识别。输入一组牌，输出对应的 Play；不是合法牌型则抛 ILLEGAL_PLAY。
@@ -30,6 +32,15 @@ public final class PlayParser {
     public static Play parse(List<Card> cards) {
         if (cards == null || cards.isEmpty()) {
             throw illegal("出牌不能为空");
+        }
+        Set<Card> seen = new HashSet<>(cards.size() * 2);
+        for (Card card : cards) {
+            if (card == null) {
+                throw illegal("出牌不能包含空牌");
+            }
+            if (!seen.add(card)) {
+                throw illegal("不能包含重复的牌: " + card.code());
+            }
         }
         List<Card> sorted = new ArrayList<>(cards);
         sorted.sort(Comparator.naturalOrder());
@@ -160,7 +171,7 @@ public final class PlayParser {
             return null;
         }
 
-        for (int start = 0; start < triples.size(); start++) {
+        for (int start = triples.size() - 2; start >= 0; start--) {
             for (int end = triples.size() - 1; end > start; end--) {
                 int bodySize = end - start + 1;
                 if (bodySize < MIN_PLANE) {

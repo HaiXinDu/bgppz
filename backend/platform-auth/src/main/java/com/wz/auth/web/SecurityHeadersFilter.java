@@ -28,6 +28,10 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
         if (request.isSecure()) {
             response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
         }
+        String uri = request.getRequestURI();
+        if (uri != null && (uri.startsWith("/api/auth") || uri.startsWith("/api/admin") || uri.startsWith("/api/sys"))) {
+            response.setHeader("Cache-Control", "no-store");
+        }
         chain.doFilter(request, response);
     }
 }

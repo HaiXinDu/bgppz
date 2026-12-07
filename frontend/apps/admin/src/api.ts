@@ -7,13 +7,19 @@ export interface ApiEnvelope<T> {
 export class ApiError extends Error {
   constructor(
     public readonly code: number,
-    message: string
+    message: string,
+    public readonly status?: number
   ) {
     super(message)
   }
 }
 
 const TOKEN_KEY = 'wz_admin_token'
+let onUnauthorized: ((message: string) => void) | null = null
+
+export function setUnauthorizedHandler(handler: ((message: string) => void) | null): void {
+  onUnauthorized = handler
+}
 
 export function getToken(): string {
   return localStorage.getItem(TOKEN_KEY) ?? ''
@@ -37,9 +43,20 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       ...((init?.headers as Record<string, string>) ?? {})
     }
   })
-  const payload = (await response.json()) as ApiEnvelope<T>
+  let payload: ApiEnvelope<T>
+  try {
+    payload = (await response.json()) as ApiEnvelope<T>
+  } catch {
+    if (response.status === 401) {
+      onUnauthorized?.('登录已过期，请重新登录')
+    }
+    throw new ApiError(-1, '服务暂时不可用，请稍后重试', response.status)
+  }
+  if (response.status === 401 || payload.code === 40100) {
+    onUnauthorized?.(payload.message || '登录已过期，请重新登录')
+  }
   if (payload.code !== 0) {
-    throw new ApiError(payload.code, payload.message || '请求失败')
+    throw new ApiError(payload.code, payload.message || '请求失败', response.status)
   }
   return payload.data
 }
@@ -52,12 +69,21 @@ export interface Policy {
   targetValue: string
   targetWinrateMin: number
   targetWinrateMax: number
+  hitRate?: number
   maxSwaps: number
   cooldownWindow: number
   cooldownMax: number
   dailyQuota: number
   priority: number
   active: boolean
+}
+
+export interface PolicyPlayerOption {
+  id: string
+  username: string
+  nickname: string
+  status: string
+  score: number
 }
 
 export interface Stats {
@@ -77,6 +103,7 @@ export interface PreviewResult {
   policyId?: number
   policyName?: string
   targetWinrate?: number[]
+  hitRate?: number
   maxSwaps?: number
 }
 
@@ -99,7 +126,7 @@ export interface ReplayAction {
 }
 
 export interface ReplayResult {
-  handId: number
+  handId: string
   tableId: number
   roundNo: number
   status: string
@@ -114,10 +141,10 @@ export interface ReplayResult {
 }
 
 export interface AuditRecord {
-  id: number
+  id: string
   action: string
   policy_id: number | null
-  hand_id: number | null
+  hand_id: string | null
   user_id: number | null
   actor: string
   detail: string | null
@@ -131,8 +158,8 @@ export interface AuditPage {
 }
 
 export interface AlertRecord {
-  id: number
-  user_id: number
+  id: string
+  user_id: string
   nickname: string | null
   sample_count: number
   ks_statistic: number

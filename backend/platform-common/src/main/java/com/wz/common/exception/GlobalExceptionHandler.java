@@ -4,9 +4,12 @@ import com.wz.common.api.ApiResult;
 import com.wz.common.api.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.stream.Collectors;
 
@@ -29,6 +32,16 @@ public class GlobalExceptionHandler {
         return ApiResult.fail(ErrorCode.BAD_REQUEST, detail);
     }
 
+    @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MissingServletRequestParameterException.class,
+            MethodArgumentTypeMismatchException.class
+    })
+    public ApiResult<Void> handleBadRequest(Exception e) {
+        log.warn("请求格式错误: {}", e.getMessage());
+        return ApiResult.fail(ErrorCode.BAD_REQUEST, "请求参数格式不正确");
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ApiResult<Void> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("参数异常: {}", e.getMessage());
@@ -37,6 +50,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ApiResult<Void> handleUnexpected(Exception e) {
+        if ("org.springframework.dao.DataIntegrityViolationException".equals(e.getClass().getName())) {
+            log.warn("数据冲突: {}", e.getMessage());
+            return ApiResult.fail(ErrorCode.CONFLICT, "数据冲突，请检查输入");
+        }
         log.error("未处理异常", e);
         return ApiResult.fail(ErrorCode.INTERNAL);
     }

@@ -18,10 +18,10 @@ spring:
 
 platform:
   node:
-    worker-id: 1
-    datacenter-id: 1
+    worker-id: ${NODE_WORKER_ID:1}
+    datacenter-id: ${NODE_DATACENTER_ID:1}
   deal:
-    kill-switch: false
+    kill-switch: ${DEAL_POLICY_ENABLED:true}
   room:
     bot-fill-enabled: true
     bot-fill-seconds: 15

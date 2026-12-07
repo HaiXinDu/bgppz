@@ -22,17 +22,26 @@ public class TableRegistry {
     private static final long MAX_ID = 900_000_000L;
     private static final int MIN_ROOM_CODE = 100_000;
     private static final int MAX_ROOM_CODE = 1_000_000;
+    private static final int MAX_ACTIVE_TABLES = 500;
 
     private final Map<Long, Table> tables = new ConcurrentHashMap<>();
 
     public synchronized Table create(int baseScore) {
-        return create(baseScore, false, BotLevel.NORMAL);
+        return create(baseScore, false, BotLevel.NORMAL, false);
     }
 
     public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel) {
+        return create(baseScore, matchable, botLevel, false);
+    }
+
+    public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel, boolean practice) {
+        if (tables.size() >= MAX_ACTIVE_TABLES) {
+            throw new com.wz.common.exception.BizException(
+                    com.wz.common.api.ErrorCode.ILLEGAL_STATE, "当前在线牌桌数量已达上限，请稍后再试");
+        }
         long id = nextId();
         String roomCode = nextRoomCode();
-        Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel);
+        Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel, practice);
         tables.put(id, table);
         return table;
     }

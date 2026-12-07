@@ -41,23 +41,29 @@ public class RbacService {
     }
 
     public Set<String> permissionsOf(long userId) {
-        Set<String> roles = rolesOf(userId);
-        Set<String> permissions = repository.permissionsOf(userId);
-        if (permissions.isEmpty()) {
+        Set<String> rbacRoles = repository.rolesOf(userId);
+        if (rbacRoles.isEmpty()) {
             String legacy = repository.legacyRole(userId);
             if (legacy != null && !legacy.isBlank()) {
-                permissions = repository.permissionsOfRole(legacy);
+                Set<String> legacyPerms = repository.permissionsOfRole(legacy);
+                if (RbacRoles.SUPER_ADMIN.equals(legacy)) {
+                    return new LinkedHashSet<>(allPermissionCodes());
+                }
+                return legacyPerms;
             }
+            return Set.of();
         }
-        if (roles.contains(RbacRoles.SUPER_ADMIN) || roles.contains("SUPER_ADMIN")) {
+        Set<String> permissions = repository.permissionsOf(userId);
+        if (rbacRoles.contains(RbacRoles.SUPER_ADMIN)) {
             permissions = new LinkedHashSet<>(allPermissionCodes());
         }
         return permissions;
     }
 
     public boolean isAdminUser(long userId) {
-        if (repository.isAdminUser(userId)) {
-            return true;
+        Set<String> rbacRoles = repository.rolesOf(userId);
+        if (!rbacRoles.isEmpty()) {
+            return repository.isAdminUser(userId);
         }
         String legacy = repository.legacyRole(userId);
         return legacy != null && repository.findRole(legacy).map(RbacRepository.RoleRow::adminRole).orElse(false);
@@ -102,11 +108,12 @@ public class RbacService {
             throw new BizException(ErrorCode.CONFLICT, "角色编码已存在: " + roleCode);
         }
         String roleName = requireName(name);
+        String roleDesc = validateDescription(description);
         Set<String> granted = normalizePermissions(roleCode, permissions);
         if (granted.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "自定义角色至少需要一个权限");
         }
-        repository.createRole(roleCode, roleName, trim(description), true);
+        repository.createRole(roleCode, roleName, roleDesc, true);
         repository.replaceRolePermissions(roleCode, granted);
         repository.audit(actor, "ROLE_CREATE", roleCode + " " + String.join(",", granted));
         return findRoleView(roleCode);
@@ -119,11 +126,12 @@ public class RbacService {
         RbacRepository.RoleRow role = repository.findRole(roleCode)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "角色不存在: " + roleCode));
         String roleName = requireName(name);
+        String roleDesc = validateDescription(description);
         Set<String> granted = normalizePermissions(roleCode, permissions);
         if (role.builtIn() && RbacRoles.SUPER_ADMIN.equals(roleCode)) {
             granted = allPermissionCodes();
         }
-        repository.updateRole(roleCode, roleName, trim(description));
+        repository.updateRole(roleCode, roleName, roleDesc);
         repository.replaceRolePermissions(roleCode, granted);
         repository.audit(actor, "ROLE_UPDATE", roleCode + " " + String.join(",", granted));
         return findRoleView(roleCode);
@@ -245,6 +253,14 @@ public class RbacService {
         String value = trim(name);
         if (value == null || value.isBlank() || value.length() > 64) {
             throw new BizException(ErrorCode.BAD_REQUEST, "角色名称不能为空且不超过 64 字符");
+        }
+        return value;
+    }
+
+    private String validateDescription(String description) {
+        String value = trim(description);
+        if (value != null && value.length() > 255) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "角色说明不能超过 255 字符");
         }
         return value;
     }

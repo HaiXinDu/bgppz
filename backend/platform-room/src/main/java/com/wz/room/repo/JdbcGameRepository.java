@@ -100,6 +100,13 @@ public class JdbcGameRepository implements GameRepository {
     }
 
     @Override
+    public void markHandStatus(long handId, String status) {
+        jdbcTemplate.update(
+                "UPDATE game_hand SET status = ?, ended_at = ? WHERE id = ?",
+                status, Timestamp.valueOf(LocalDateTime.now()), handId);
+    }
+
+    @Override
     public void addUserScore(long userId, int delta) {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         jdbcTemplate.update(

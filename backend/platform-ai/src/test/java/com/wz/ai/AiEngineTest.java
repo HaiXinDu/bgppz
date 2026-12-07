@@ -49,6 +49,11 @@ class AiEngineTest {
             int total = split.plays().stream().mapToInt(play -> play.length()).sum();
             assertThat(total).isEqualTo(hand.size());
             assertThat(split.rounds()).isPositive();
+
+            SplitResult playSplit = HandSplitter.splitForPlay(hand);
+            int playTotal = playSplit.plays().stream().mapToInt(play -> play.length()).sum();
+            assertThat(playTotal).isEqualTo(hand.size());
+            assertThat(playSplit.rounds()).isPositive();
         }
     }
 
@@ -151,5 +156,162 @@ class AiEngineTest {
         List<Card> hand = sampleHand(7);
         HandFeatures features = HandFeatureExtractor.extract(hand);
         assertThat(features.rounds()).isEqualTo(HandSplitter.split(hand).rounds());
+    }
+
+    @Test
+    @DisplayName("PlayGenerator 支持 222 带牌与拆对带单")
+    void generatorSupportsTwosAndSplittingPairs() {
+        List<Card> hand = java.util.Arrays.asList(
+                Card.parse("S2"), Card.parse("H2"), Card.parse("C2"), Card.parse("S4"), Card.parse("H4"));
+        Play lastSingle = PlayParser.parse("SA", "HA", "CA", "S3");
+        List<Play> beatSingle = PlayGenerator.beating(hand, lastSingle);
+        assertThat(beatSingle).anyMatch(p -> p.mainRank() == Card.RANK_TWO && p.length() == 4);
+
+        Play lastPair = PlayParser.parse("S5", "H5", "C5", "S3", "H3");
+        List<Card> sevenHand = java.util.Arrays.asList(
+                Card.parse("S7"), Card.parse("H7"), Card.parse("C7"),
+                Card.parse("S4"), Card.parse("H4"), Card.parse("C4"));
+        List<Play> beatPair = PlayGenerator.beating(sevenHand, lastPair);
+        assertThat(beatPair).anyMatch(p -> p.mainRank() == 7 && p.length() == 5);
+    }
+
+    @Test
+    @DisplayName("HandSplitter 保留三节及以上飞机")
+    void splitterPreservesLongPlane() {
+        List<Card> hand = java.util.Arrays.asList(
+                Card.parse("S3"), Card.parse("H3"), Card.parse("C3"),
+                Card.parse("S4"), Card.parse("H4"), Card.parse("C4"),
+                Card.parse("S5"), Card.parse("H5"), Card.parse("C5"));
+        SplitResult split = HandSplitter.split(hand);
+        assertThat(split.rounds()).isEqualTo(1);
+        assertThat(split.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.PLANE);
+
+        SplitResult playSplit = HandSplitter.splitForPlay(hand);
+        assertThat(playSplit.rounds()).isEqualTo(1);
+        assertThat(playSplit.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.PLANE);
+    }
+
+    @Test
+    @DisplayName("机器人剩四张炸弹可直接赢牌，地主在农民报单时可用炸弹拦截")
+    void botUsesBombToWinOrBlock() {
+        BotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 1L);
+        List<Card> bombHand = java.util.Arrays.asList(
+                Card.parse("S7"), Card.parse("H7"), Card.parse("C7"), Card.parse("D7"));
+        Play winPlay = bot.choose(new BotContext(1, bombHand, PlayParser.parse("SA"), 0, 0, new int[]{5, 4, 5}));
+        assertThat(winPlay.type()).isEqualTo(com.wz.ddzz.play.PlayType.BOMB);
+
+        List<Card> landlordHand = java.util.Arrays.asList(
+                Card.parse("S8"), Card.parse("H8"), Card.parse("C8"), Card.parse("D8"), Card.parse("S3"));
+        Play blockPlay = bot.choose(new BotContext(0, landlordHand, PlayParser.parse("SK"), 1, 0, new int[]{5, 1, 5}));
+        assertThat(blockPlay.type()).isEqualTo(com.wz.ddzz.play.PlayType.BOMB);
+    }
+
+    @Test
+    @DisplayName("AI 按牌力叫分且末家兜底防流局，简易与普通难度均能完成叫分+出牌对局")
+    void botBidsByHandStrengthAndPreventsAllPass() {
+        BotStrategy normal = new RuleBotStrategy(BotLevel.NORMAL, 7L);
+        List<Card> strong = List.of(
+                Card.parse("JB"), Card.parse("JR"),
+                Card.parse("S2"), Card.parse("H2"), Card.parse("C2"), Card.parse("D2"),
+                Card.parse("SA"), Card.parse("HA"), Card.parse("CA"),
+                Card.parse("SK"), Card.parse("HK"), Card.parse("CK"),
+                Card.parse("S3"), Card.parse("S4"), Card.parse("S5"), Card.parse("S6"), Card.parse("S7"));
+        assertThat(normal.chooseBid(strong, 0, 0)).isEqualTo(3);
+
+        List<Card> weak = List.of(
+                Card.parse("S3"), Card.parse("H3"), Card.parse("C4"), Card.parse("D4"),
+                Card.parse("S5"), Card.parse("H6"), Card.parse("C6"),
+                Card.parse("D8"), Card.parse("S8"), Card.parse("H9"), Card.parse("C9"),
+                Card.parse("D10"), Card.parse("SJ"), Card.parse("HJ"),
+                Card.parse("CK"), Card.parse("DK"), Card.parse("SA"));
+        assertThat(normal.chooseBid(weak, 0, 0)).isZero();
+        assertThat(normal.chooseBid(weak, 0, 2)).isEqualTo(1);
+
+        for (BotLevel level : List.of(BotLevel.EASY, BotLevel.NORMAL)) {
+            for (long seed = 1; seed <= 20; seed++) {
+                List<Card> deck = new ArrayList<>(Deck.full());
+                Collections.shuffle(deck, new Random(seed));
+                List<List<Card>> hands = List.of(
+                        new ArrayList<>(deck.subList(0, 17)),
+                        new ArrayList<>(deck.subList(17, 34)),
+                        new ArrayList<>(deck.subList(34, 51))
+                );
+                List<Card> bottom = new ArrayList<>(deck.subList(51, 54));
+                HandState state = new HandState(hands, bottom, (int) (seed % 3), 1);
+                BotStrategy strategy = new RuleBotStrategy(level, seed * 17);
+
+                int steps = 0;
+                while ((state.status() == HandStatus.BIDDING || state.status() == HandStatus.PLAYING)
+                        && steps++ < 500) {
+                    int seat = state.currentSeat();
+                    if (state.status() == HandStatus.BIDDING) {
+                        int bid = strategy.chooseBid(state.handOf(seat), state.highestBid(), state.bidsMade());
+                        state.bid(seat, bid);
+                    } else {
+                        int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+                        Play choice = strategy.choose(new BotContext(
+                                seat, state.handOf(seat), state.lastPlay(), state.lastPlaySeat(),
+                                state.landlordSeat(), sizes));
+                        if (choice.isPass()) {
+                            state.pass(seat);
+                        } else {
+                            state.play(seat, choice.cards());
+                        }
+                    }
+                }
+                assertThat(state.status()).isEqualTo(HandStatus.SETTLE);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("HandSplitter.splitForPlay 为飞机和三张合理挂翅膀")
+    void splitterAttachesWingsToPlanesAndTriples() {
+        List<Card> planeSingles = List.of(
+                Card.parse("S3"), Card.parse("H3"), Card.parse("C3"),
+                Card.parse("S4"), Card.parse("H4"), Card.parse("C4"),
+                Card.parse("S7"), Card.parse("H9"));
+        SplitResult r1 = HandSplitter.splitForPlay(planeSingles);
+        assertThat(r1.rounds()).isEqualTo(1);
+        assertThat(r1.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.PLANE_WITH_SINGLES);
+
+        List<Card> planePairs = List.of(
+                Card.parse("S3"), Card.parse("H3"), Card.parse("C3"),
+                Card.parse("S4"), Card.parse("H4"), Card.parse("C4"),
+                Card.parse("S7"), Card.parse("H7"),
+                Card.parse("S9"), Card.parse("H9"));
+        SplitResult r2 = HandSplitter.splitForPlay(planePairs);
+        assertThat(r2.rounds()).isEqualTo(1);
+        assertThat(r2.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.PLANE_WITH_PAIRS);
+
+        List<Card> triplePair = List.of(
+                Card.parse("S6"), Card.parse("H6"), Card.parse("C6"),
+                Card.parse("S7"), Card.parse("H7"));
+        SplitResult r3 = HandSplitter.splitForPlay(triplePair);
+        assertThat(r3.rounds()).isEqualTo(1);
+        assertThat(r3.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.TRIPLE_WITH_PAIR);
+    }
+
+    @Test
+    @DisplayName("敌方报单时防守顶大牌，队友小单牌面对下家报单地主时主动顶牌")
+    void botDefendsAgainstOneCardOpponentAndCooperates() {
+        BotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 9L);
+
+        List<Card> leadHand = List.of(Card.parse("S3"), Card.parse("H8"), Card.parse("CA"));
+        Play leadChoice = bot.choose(new BotContext(1, leadHand, null, -1, 0, new int[]{1, 3, 5}));
+        assertThat(leadChoice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
+        assertThat(leadChoice.mainRank()).isEqualTo(Card.RANK_ACE);
+
+        List<Card> followHand = List.of(Card.parse("S6"), Card.parse("HJ"), Card.parse("CA"));
+        Play followChoice = bot.choose(new BotContext(
+                1, followHand, PlayParser.parse("S5"), 0, 0, new int[]{1, 3, 5}));
+        assertThat(followChoice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
+        assertThat(followChoice.mainRank()).isEqualTo(Card.RANK_ACE);
+
+        List<Card> interceptHand = List.of(Card.parse("S5"), Card.parse("HK"), Card.parse("S9"));
+        Play interceptChoice = bot.choose(new BotContext(
+                1, interceptHand, PlayParser.parse("S4"), 0, 2, new int[]{4, 3, 1}));
+        assertThat(interceptChoice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
+        assertThat(interceptChoice.mainRank()).isEqualTo(Card.RANK_KING);
     }
 }

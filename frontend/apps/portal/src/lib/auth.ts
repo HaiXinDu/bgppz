@@ -47,6 +47,10 @@ export const authState = reactive<{ token: string; user: AuthUser | null }>({
   user: readUser()
 })
 
+if (authState.token && isExpired(authState.token)) {
+  clearSession()
+}
+
 export function currentToken(): string {
   return authState.token
 }
@@ -71,7 +75,7 @@ export function decodeExpiry(token: string): number | null {
 
 export function isExpired(token: string): boolean {
   const expiry = decodeExpiry(token)
-  return expiry !== null && expiry < Date.now()
+  return expiry === null || expiry < Date.now()
 }
 
 export function isLoggedIn(): boolean {

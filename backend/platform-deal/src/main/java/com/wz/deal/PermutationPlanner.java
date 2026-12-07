@@ -18,6 +18,7 @@ import java.util.Map;
 public final class PermutationPlanner {
 
     private static final double EPSILON = 1e-9;
+    private static final int TOP_DONOR_CANDIDATES = 8;
 
     private final WinRateTable winRateTable;
 
@@ -40,24 +41,43 @@ public final class PermutationPlanner {
             }
             boolean needStronger = current < minWinrate;
 
-            Card out = pickTargetOut(hands.get(targetSeat), needStronger);
-            if (out == null) {
+            List<Card> outs = pickTargetOuts(hands.get(targetSeat), needStronger);
+            if (outs.isEmpty()) {
                 break;
             }
-            Donor donor = pickDonor(hands, bottom, targetSeat, needStronger, out);
-            if (donor == null) {
+            List<Donor> donors = pickDonors(hands, bottom, targetSeat, needStronger);
+            if (donors.isEmpty()) {
                 break;
             }
 
-            apply(hands, bottom, targetSeat, out, donor);
-            double next = expectedWinrate(hands.get(targetSeat));
-            boolean improved = needStronger ? next > current + EPSILON : next < current - EPSILON;
-            if (!improved) {
-                revert(hands, bottom, targetSeat, out, donor);
+            Card bestOut = null;
+            Donor bestDonor = null;
+            double bestWinrate = current;
+            for (Card out : outs) {
+                for (Donor donor : donors) {
+                    if (wouldCreateOpponentBomb(hands, bottom, donor.seat(), out)) {
+                        continue;
+                    }
+                    apply(hands, bottom, targetSeat, out, donor);
+                    double next = expectedWinrate(hands.get(targetSeat));
+                    revert(hands, bottom, targetSeat, out, donor);
+                    boolean better = needStronger
+                            ? next > bestWinrate + EPSILON
+                            : next < bestWinrate - EPSILON;
+                    if (better) {
+                        bestWinrate = next;
+                        bestOut = out;
+                        bestDonor = donor;
+                    }
+                }
+            }
+            if (bestOut == null || bestDonor == null) {
                 break;
             }
-            swaps.add(new Swap(targetSeat, out, donor.seat, donor.card));
-            current = next;
+
+            apply(hands, bottom, targetSeat, bestOut, bestDonor);
+            swaps.add(new Swap(targetSeat, bestOut, bestDonor.seat(), bestDonor.card()));
+            current = bestWinrate;
         }
         return swaps;
     }
@@ -70,55 +90,72 @@ public final class PermutationPlanner {
     }
 
     /**
-     * 只从目标手牌里挑「孤张」换出，避免拆掉对子、三张、炸弹与火箭。
+     * 优先从目标手牌里挑「孤张」换出；若无孤张，再从对子中挑可拆单张，避免拆掉三张、炸弹与火箭。
      */
-    private Card pickTargetOut(List<Card> hand, boolean needStronger) {
+    private List<Card> pickTargetOuts(List<Card> hand, boolean needStronger) {
         Map<Integer, Integer> rankCounts = new HashMap<>();
         for (Card card : hand) {
             rankCounts.merge(card.rank(), 1, Integer::sum);
         }
-        List<Card> candidates = new ArrayList<>();
+        List<Card> singles = new ArrayList<>();
+        List<Card> pairCards = new ArrayList<>();
         for (Card card : hand) {
-            if (rankCounts.get(card.rank()) == 1) {
-                candidates.add(card);
+            int count = rankCounts.get(card.rank());
+            if (count == 1) {
+                singles.add(card);
+            } else if (count == 2) {
+                pairCards.add(card);
             }
         }
-        if (candidates.isEmpty()) {
-            return null;
+        List<Card> pool = !singles.isEmpty() ? singles : pairCards;
+        if (pool.isEmpty()) {
+            return List.of();
         }
-        candidates.sort(needStronger
+        pool.sort(needStronger
                 ? Comparator.comparingInt(Card::rank)
                 : Comparator.comparingInt(Card::rank).reversed());
-        return candidates.get(0);
+        return pool.size() > 2 ? pool.subList(0, 2) : pool;
     }
 
-    private Donor pickDonor(List<List<Card>> hands, List<Card> bottom, int targetSeat,
-                            boolean needStronger, Card out) {
+    private List<Donor> pickDonors(List<List<Card>> hands, List<Card> bottom, int targetSeat,
+                                   boolean needStronger) {
         List<Donor> donors = new ArrayList<>();
         for (int seat = 0; seat < hands.size(); seat++) {
             if (seat == targetSeat) {
                 continue;
             }
-            collectDonors(donors, hands.get(seat), seat, out);
+            collectDonors(donors, hands.get(seat), seat);
         }
-        collectDonors(donors, bottom, -1, out);
+        collectDonors(donors, bottom, -1);
         if (donors.isEmpty()) {
-            return null;
+            return List.of();
+        }
+        Map<Integer, Integer> targetRanks = new HashMap<>();
+        for (Card card : hands.get(targetSeat)) {
+            targetRanks.merge(card.rank(), 1, Integer::sum);
         }
         donors.sort(needStronger
-                ? Comparator.comparingInt((Donor donor) -> -donor.card.rank())
-                : Comparator.comparingInt(donor -> donor.card.rank()));
-        return donors.get(0);
+                ? Comparator.comparingInt((Donor d) -> targetRanks.getOrDefault(d.card().rank(), 0) >= 2 ? 0 : 1)
+                        .thenComparingInt(d -> -d.card().rank())
+                : Comparator.comparingInt(d -> d.card().rank()));
+        return donors.size() > TOP_DONOR_CANDIDATES ? donors.subList(0, TOP_DONOR_CANDIDATES) : donors;
     }
 
-    private void collectDonors(List<Donor> donors, List<Card> pool, int seat, Card out) {
+    private boolean wouldCreateOpponentBomb(List<List<Card>> hands, List<Card> bottom, int donorSeat, Card out) {
+        List<Card> pool = donorSeat >= 0 ? hands.get(donorSeat) : bottom;
+        int sameRank = 0;
+        for (Card card : pool) {
+            if (card.rank() == out.rank()) {
+                sameRank++;
+            }
+        }
+        return sameRank >= 3;
+    }
+
+    private void collectDonors(List<Donor> donors, List<Card> pool, int seat) {
         Map<Integer, Integer> rankCounts = new HashMap<>();
         for (Card card : pool) {
             rankCounts.merge(card.rank(), 1, Integer::sum);
-        }
-        // 换出去会凑成对面炸弹的，跳过
-        if (rankCounts.getOrDefault(out.rank(), 0) >= 3) {
-            return;
         }
         for (Card card : pool) {
             // 不拆对方的炸弹

@@ -1,5 +1,6 @@
 package com.wz.admin.repo;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.deal.policy.DealPolicy;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,13 +19,14 @@ import java.util.concurrent.ThreadLocalRandom;
 public class PolicyRepository {
 
     private static final String COLUMNS = "id, name, game_code, target_type, target_value, "
-            + "target_winrate_min, target_winrate_max, max_swaps, cooldown_window, cooldown_max, "
+            + "target_winrate_min, target_winrate_max, hit_rate, max_swaps, cooldown_window, cooldown_max, "
             + "daily_quota, priority, status";
 
     private static final RowMapper<DealPolicy> MAPPER = PolicyRepository::map;
 
     private final JdbcTemplate jdbcTemplate;
     private final SnowflakeIdGenerator idGenerator;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public PolicyRepository(JdbcTemplate jdbcTemplate, SnowflakeIdGenerator idGenerator) {
         this.jdbcTemplate = jdbcTemplate;
@@ -51,25 +53,25 @@ public class PolicyRepository {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         jdbcTemplate.update(
                 "INSERT INTO deal_policy (id, name, game_code, target_type, target_value, objective, "
-                        + "target_winrate_min, target_winrate_max, max_swaps, cooldown_window, cooldown_max, "
+                        + "target_winrate_min, target_winrate_max, hit_rate, max_swaps, cooldown_window, cooldown_max, "
                         + "daily_quota, priority, status, created_by, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, 'TARGET_WINRATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "VALUES (?, ?, ?, ?, ?, 'TARGET_WINRATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 id, draft.name(), draft.gameCode(), draft.targetType(), draft.targetValue(),
-                draft.targetWinrateMin(), draft.targetWinrateMax(), draft.maxSwaps(),
+                draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
-                draft.active() ? "ACTIVE" : "DRAFT", actor, now, now);
+                draft.active() ? "ACTIVE" : "PAUSED", actor, now, now);
         return id;
     }
 
     public void update(long id, DealPolicy draft, String actor) {
         jdbcTemplate.update(
                 "UPDATE deal_policy SET name = ?, game_code = ?, target_type = ?, target_value = ?, "
-                        + "target_winrate_min = ?, target_winrate_max = ?, max_swaps = ?, cooldown_window = ?, "
-                        + "cooldown_max = ?, daily_quota = ?, priority = ?, updated_at = ? WHERE id = ?",
+                        + "target_winrate_min = ?, target_winrate_max = ?, hit_rate = ?, max_swaps = ?, cooldown_window = ?, "
+                        + "cooldown_max = ?, daily_quota = ?, priority = ?, status = ?, updated_at = ? WHERE id = ?",
                 draft.name(), draft.gameCode(), draft.targetType(), draft.targetValue(),
-                draft.targetWinrateMin(), draft.targetWinrateMax(), draft.maxSwaps(),
+                draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
-                Timestamp.valueOf(LocalDateTime.now()), id);
+                draft.active() ? "ACTIVE" : "PAUSED", Timestamp.valueOf(LocalDateTime.now()), id);
     }
 
     public void setStatus(long id, String status, String actor) {
@@ -90,12 +92,23 @@ public class PolicyRepository {
     }
 
     private boolean targetsOverlap(DealPolicy left, DealPolicy right) {
+        if ("ALL".equals(left.targetType()) && "ALL".equals(right.targetType())) {
+            return true;
+        }
         if ("NEWBIE".equals(left.targetType()) && "NEWBIE".equals(right.targetType())) {
             return true;
         }
         if ("USER".equals(left.targetType()) && "USER".equals(right.targetType())) {
-            java.util.Set<String> leftIds = new java.util.HashSet<>(java.util.List.of(left.targetValue().split(",")));
-            java.util.Set<String> rightIds = new java.util.HashSet<>(java.util.List.of(right.targetValue().split(",")));
+            java.util.Set<String> leftIds = java.util.Arrays.stream(
+                            (left.targetValue() == null ? "" : left.targetValue()).split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .collect(java.util.stream.Collectors.toSet());
+            java.util.Set<String> rightIds = java.util.Arrays.stream(
+                            (right.targetValue() == null ? "" : right.targetValue()).split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .collect(java.util.stream.Collectors.toSet());
             leftIds.retainAll(rightIds);
             return !leftIds.isEmpty();
         }
@@ -122,20 +135,25 @@ public class PolicyRepository {
                 Timestamp.valueOf(LocalDateTime.now()));
     }
 
-    private static String jsonNote(String note) {
-        String safe = note == null ? "" : note.replace("\\", "\\\\").replace("\"", "\\\"");
-        return "{\"note\":\"" + safe + "\"}";
+    private String jsonNote(String note) {
+        try {
+            return objectMapper.writeValueAsString(java.util.Map.of("note", note == null ? "" : note));
+        } catch (Exception e) {
+            return "{\"note\":\"\"}";
+        }
     }
 
     public List<java.util.Map<String, Object>> recentAudits(int limit, int offset, String action) {
-        String sql = "SELECT id, action, policy_id, hand_id, user_id, actor, detail, created_at "
-                + "FROM control_audit ";
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int safeOffset = Math.max(offset, 0);
+        String sql = "SELECT CAST(id AS CHAR) AS id, action, policy_id, CAST(hand_id AS CHAR) AS hand_id, "
+                + "user_id, actor, detail, created_at FROM control_audit ";
         if (action == null || action.isBlank()) {
             return jdbcTemplate.queryForList(sql + "ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                    Math.min(limit, 200), Math.max(offset, 0));
+                    safeLimit, safeOffset);
         }
         return jdbcTemplate.queryForList(sql + "WHERE action = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                action, Math.min(limit, 200), Math.max(offset, 0));
+                action, safeLimit, safeOffset);
     }
 
     public long countAudits(String action) {
@@ -162,7 +180,8 @@ public class PolicyRepository {
         return id;
     }
 
-    private static DealPolicy map(ResultSet rs, int rowNum) throws SQLException {        return new DealPolicy(
+    private static DealPolicy map(ResultSet rs, int rowNum) throws SQLException {
+        return new DealPolicy(
                 rs.getLong("id"),
                 rs.getString("name"),
                 rs.getString("game_code"),
@@ -170,6 +189,7 @@ public class PolicyRepository {
                 rs.getString("target_value"),
                 rs.getDouble("target_winrate_min"),
                 rs.getDouble("target_winrate_max"),
+                rs.getDouble("hit_rate"),
                 rs.getInt("max_swaps"),
                 rs.getInt("cooldown_window"),
                 rs.getInt("cooldown_max"),

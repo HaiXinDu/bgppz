@@ -1,12 +1,12 @@
 <script setup lang="ts">
 const steps = [
   {
-    title: '生成并公布承诺',
-    text: '牌桌创建时服务器用密码学安全随机源生成 32 字节 serverSeed，立即公布 commit = SHA-256(serverSeed)。'
+    title: '按局生成并记录承诺',
+    text: '每局开始发牌时服务器用密码学安全随机源生成 32 字节 serverSeed，并记录 commit = SHA-256(serverSeed)。'
   },
   {
-    title: '按局派生牌堆种子',
-    text: '每局用 HMAC-SHA256(serverSeed, tableId + ":" + roundNo) 派生该局种子，不同局之间无法互相推算。'
+    title: '派生牌堆种子',
+    text: '同时用 HMAC-SHA256(serverSeed, tableId + ":" + roundNo) 派生该局牌堆种子，不同局之间无法互相推算。'
   },
   {
     title: '确定性洗牌',
@@ -14,19 +14,18 @@ const steps = [
   },
   {
     title: '发牌',
-    text: '洗好后按顺序发出：三家各 17 张，最后 3 张为底牌。底牌在叫地主结束前不下发。'
+    text: '洗好后按顺序发出：三家各 17 张，最后 3 张为底牌。底牌在叫地主结束前不会下发给任何玩家。'
   },
   {
-    title: '结算后公布种子',
-    text: '结算后公布 serverSeed，任何人都能重算整局牌，并核对 SHA-256(serverSeed) 是否等于开局的 commit。'
+    title: '全量留痕与后台复盘',
+    text: 'serverSeed 与置换记录 swaps 会完整落库，在后台复盘工具中可按算法重算整桌牌面并核对 commit。'
   }
 ]
 
 const neverHappens = [
-  '针对单个老玩家的长期定向放水',
-  '让某个人必赢——目标只是一个胜率区间',
-  '事后改分——分数由服务端按规则计算，原始分与对外分分开留存',
-  '暗中改牌——任何置换都会出现在公开的置换记录里'
+  '让某个人必赢——发牌优化只设定期望胜率区间与概率，受出牌策略与底牌随机性约束',
+  '修改整副牌构成——有几个炸弹、几张王在洗牌时即已确定',
+  '暗中改牌——任何置换都会完整写入 deal_swap_log 并可在复盘中核对'
 ]
 </script>
 
@@ -53,8 +52,8 @@ const neverHappens = [
     <section>
       <h2>二、如何自己验证</h2>
       <p>
-        结算后对局记录会给出 <code>tableId</code>、<code>roundNo</code>、<code>serverSeed</code>、
-        <code>commit</code> 与 <code>swaps</code>。用下面的步骤即可完整复现：
+        对局落库的 <code>tableId</code>、<code>roundNo</code>、<code>serverSeed</code>、
+        <code>commit</code> 与 <code>swaps</code> 可按下面步骤完整复现整局初始牌面：
       </p>
       <pre class="code"><code>// 1. 校验承诺未被篡改
 sha256(serverSeed) === commit
@@ -73,15 +72,15 @@ deckSeed = HMAC-SHA256(serverSeed, `${tableId}:${roundNo}`)
     </section>
 
     <section>
-      <h2>三、新手体验优化说明</h2>
+      <h2>三、发牌体验优化说明</h2>
       <p>
-        平台会对新手账号的前 5 局做体验优化：在不改变整副牌构成的前提下交换少量牌，
-        使这手牌的期望胜率落在 52%~60% 区间。
+        平台可通过发牌策略对新手前 N 局或指定场景做体验优化：在不改变整副牌构成的前提下，
+        按设定的触发概率交换少量牌，使目标座位的期望胜率落在设定区间。
       </p>
       <ul>
         <li><strong>只换牌，不换牌堆。</strong>这局有几个炸弹、几张王与纯随机完全一致，改变的只是谁拿到。</li>
-        <li><strong>置换是公开的。</strong>每局都会给出 swaps 列表，例如「座位 0 的 C3 ⇄ 底牌的 JR」。</li>
-        <li><strong>有硬性上限。</strong>单个用户 20 局内最多命中 1 次；平台级干预局不超过总局数 3%；后台有全局开关可随时关闭。</li>
+        <li><strong>置换完整留痕。</strong>所有换牌均记入 <code>swaps</code>（如「座位 0 的 C3 ⇄ 底牌的 JR」）供后台复盘核对。</li>
+        <li><strong>频控与总开关保护。</strong>每条策略均受冷却窗口与单玩家每日配额约束，并有全局开关可一键切回纯随机发牌。</li>
       </ul>
     </section>
 

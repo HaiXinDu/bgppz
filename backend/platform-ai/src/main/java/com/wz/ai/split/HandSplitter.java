@@ -20,7 +20,21 @@ public final class HandSplitter {
     private HandSplitter() {
     }
 
+    /**
+     * 标准特征拆牌：保持与 winrate-table.csv 标定口径一致的贪心拆牌规则。
+     */
     public static SplitResult split(List<Card> hand) {
+        return splitInternal(hand, false);
+    }
+
+    /**
+     * 实战出牌拆牌：为飞机与三张合理挂带单张/对子翅膀，用于 AI 出牌与提示推荐。
+     */
+    public static SplitResult splitForPlay(List<Card> hand) {
+        return splitInternal(hand, true);
+    }
+
+    private static SplitResult splitInternal(List<Card> hand, boolean attachWings) {
         List<Card> sorted = new ArrayList<>(hand);
         sorted.sort(null);
 
@@ -47,9 +61,18 @@ public final class HandSplitter {
         }
 
         extractStraights(pool, counts, plays);
+        List<PlaneBody> planeBodies = extractPlaneBodies(pool, counts);
         extractConsecutivePairs(pool, counts, plays);
-        extractPlanes(pool, counts, plays);
-        extractTriples(pool, counts, plays);
+        List<TripleBody> tripleBodies = extractTripleBodies(pool, counts);
+        if (attachWings) {
+            attachPlaneWings(pool, counts, planeBodies, plays);
+            attachTripleKickers(pool, counts, tripleBodies, plays, true);
+        } else {
+            for (PlaneBody body : planeBodies) {
+                plays.add(PlayParser.parse(body.cards()));
+            }
+            attachTripleKickers(pool, counts, tripleBodies, plays, false);
+        }
         extractPairs(pool, counts, plays);
         extractSingles(pool, counts, plays);
 
@@ -120,7 +143,8 @@ public final class HandSplitter {
         }
     }
 
-    private static void extractPlanes(Map<Integer, Deque<Card>> pool, int[] counts, List<Play> plays) {
+    private static List<PlaneBody> extractPlaneBodies(Map<Integer, Deque<Card>> pool, int[] counts) {
+        List<PlaneBody> bodies = new ArrayList<>();
         while (true) {
             int bestStart = 0;
             int bestLength = 0;
@@ -142,28 +166,96 @@ public final class HandSplitter {
                 }
             }
             if (bestLength < 2) {
-                return;
+                return bodies;
             }
-            List<Card> group = new ArrayList<>();
+            List<Card> group = new ArrayList<>(bestLength * 3);
             for (int rank = bestStart; rank < bestStart + bestLength; rank++) {
                 group.addAll(take(pool, counts, rank, 3));
+            }
+            bodies.add(new PlaneBody(bestStart, bestLength, group));
+        }
+    }
+
+    private static List<TripleBody> extractTripleBodies(Map<Integer, Deque<Card>> pool, int[] counts) {
+        List<TripleBody> bodies = new ArrayList<>();
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
+            if (counts[rank] == 3) {
+                bodies.add(new TripleBody(rank, take(pool, counts, rank, 3)));
+            }
+        }
+        return bodies;
+    }
+
+    private static void attachPlaneWings(Map<Integer, Deque<Card>> pool, int[] counts,
+                                         List<PlaneBody> bodies, List<Play> plays) {
+        for (PlaneBody body : bodies) {
+            List<Card> group = new ArrayList<>(body.cards());
+            List<Integer> singleRanks = collectWingRanks(counts, body.startRank(), body.bodySize(), 1, Card.RANK_ACE);
+            if (singleRanks.size() >= body.bodySize()) {
+                for (int i = 0; i < body.bodySize(); i++) {
+                    group.addAll(take(pool, counts, singleRanks.get(i), 1));
+                }
+                plays.add(PlayParser.parse(group));
+                continue;
+            }
+            List<Integer> pairRanks = collectWingRanks(counts, body.startRank(), body.bodySize(), 2, Card.RANK_ACE);
+            if (pairRanks.size() >= body.bodySize()) {
+                for (int i = 0; i < body.bodySize(); i++) {
+                    group.addAll(take(pool, counts, pairRanks.get(i), 2));
+                }
+                plays.add(PlayParser.parse(group));
+                continue;
             }
             plays.add(PlayParser.parse(group));
         }
     }
 
-    private static void extractTriples(Map<Integer, Deque<Card>> pool, int[] counts, List<Play> plays) {
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
-            if (counts[rank] != 3) {
+    private static List<Integer> collectWingRanks(int[] counts, int bodyStart, int bodySize,
+                                                  int requiredCount, int maxRank) {
+        List<Integer> ranks = new ArrayList<>();
+        int bodyEnd = bodyStart + bodySize - 1;
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= maxRank; rank++) {
+            if (rank >= bodyStart && rank <= bodyEnd) {
                 continue;
             }
-            List<Card> group = new ArrayList<>(take(pool, counts, rank, 3));
-            int kicker = smallestSingle(counts);
-            if (kicker > 0) {
-                group.addAll(take(pool, counts, kicker, 1));
+            if (counts[rank] == requiredCount) {
+                ranks.add(rank);
+            }
+        }
+        return ranks;
+    }
+
+    private static void attachTripleKickers(Map<Integer, Deque<Card>> pool, int[] counts,
+                                            List<TripleBody> bodies, List<Play> plays,
+                                            boolean allowPairKicker) {
+        for (TripleBody body : bodies) {
+            List<Card> group = new ArrayList<>(body.cards());
+            int single = smallestKicker(counts, body.rank(), 1, Card.RANK_TWO);
+            if (single > 0) {
+                group.addAll(take(pool, counts, single, 1));
+            } else if (allowPairKicker) {
+                int pair = smallestKicker(counts, body.rank(), 2, Card.RANK_KING);
+                if (pair > 0) {
+                    group.addAll(take(pool, counts, pair, 2));
+                }
             }
             plays.add(PlayParser.parse(group));
         }
+    }
+
+    private static int smallestKicker(int[] counts, int excludeRank, int requiredCount, int maxRank) {
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= maxRank; rank++) {
+            if (rank != excludeRank && counts[rank] == requiredCount) {
+                return rank;
+            }
+        }
+        return -1;
+    }
+
+    private record PlaneBody(int startRank, int bodySize, List<Card> cards) {
+    }
+
+    private record TripleBody(int rank, List<Card> cards) {
     }
 
     private static void extractPairs(Map<Integer, Deque<Card>> pool, int[] counts, List<Play> plays) {
@@ -180,15 +272,6 @@ public final class HandSplitter {
                 plays.add(PlayParser.parse(take(pool, counts, rank, 1)));
             }
         }
-    }
-
-    private static int smallestSingle(int[] counts) {
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
-            if (counts[rank] == 1) {
-                return rank;
-            }
-        }
-        return -1;
     }
 
     private static List<Card> take(Map<Integer, Deque<Card>> pool, int[] counts, int rank, int amount) {

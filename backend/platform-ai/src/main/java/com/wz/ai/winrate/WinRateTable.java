@@ -7,38 +7,49 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 手牌特征到期望胜率的查表。样本少的桶用先验做平滑，完全没样本的桶走线性启发式兜底。
+ * 手牌特征到期望胜率的查表。样本少的桶用启发式先验做平滑，完全没样本的桶走线性启发式兜底。
  */
 public final class WinRateTable {
 
     private static final double PRIOR_WEIGHT = 5.0;
-    private static final double PRIOR_WINRATE = 0.5;
 
-    private final Map<String, double[]> stats = new HashMap<>();
+    private final Map<String, double[]> stats = new ConcurrentHashMap<>();
+    private volatile boolean frozen;
 
     public static WinRateTable empty() {
         return new WinRateTable();
     }
 
+    public WinRateTable freeze() {
+        this.frozen = true;
+        return this;
+    }
+
     public void record(HandRole role, HandFeatures features, boolean win) {
+        if (frozen) {
+            throw new IllegalStateException("胜率表已冻结，不能继续写入");
+        }
         double[] cell = stats.computeIfAbsent(key(role, features), ignored -> new double[2]);
-        cell[1] += 1;
-        if (win) {
-            cell[0] += 1;
+        synchronized (cell) {
+            cell[1] += 1;
+            if (win) {
+                cell[0] += 1;
+            }
         }
     }
 
     public double lookup(HandFeatures features, HandRole role) {
+        double prior = heuristic(features, role);
         double[] cell = stats.get(key(role, features));
         if (cell == null) {
-            return heuristic(features, role);
+            return prior;
         }
-        return (cell[0] + PRIOR_WINRATE * PRIOR_WEIGHT) / (cell[1] + PRIOR_WEIGHT);
+        return (cell[0] + prior * PRIOR_WEIGHT) / (cell[1] + PRIOR_WEIGHT);
     }
 
     public int bucketCount() {
@@ -79,10 +90,15 @@ public final class WinRateTable {
                 continue;
             }
             String[] parts = line.split(",");
-            double[] cell = new double[2];
-            cell[0] = Double.parseDouble(parts[2]);
-            cell[1] = Double.parseDouble(parts[3]);
-            table.stats.put(parts[0] + "|" + parts[1], cell);
+            if (parts.length < 4) {
+                throw new IllegalArgumentException("胜率表行格式非法: " + line);
+            }
+            double wins = Double.parseDouble(parts[2].trim());
+            double total = Double.parseDouble(parts[3].trim());
+            if (!Double.isFinite(wins) || !Double.isFinite(total) || wins < 0 || total < 0 || wins > total) {
+                throw new IllegalArgumentException("胜率表数值非法: " + line);
+            }
+            table.stats.put(parts[0].trim() + "|" + parts[1].trim(), new double[]{wins, total});
         }
         return table;
     }

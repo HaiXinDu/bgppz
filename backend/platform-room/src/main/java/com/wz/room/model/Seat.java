@@ -25,6 +25,7 @@ public final class Seat {
     private int score;
     private int timeoutCount;
     private int totalGames;
+    private long lastChatAt;
     private final Deque<Long> recentPolicyHits = new ArrayDeque<>();
     private final Map<Long, Integer> todayPolicyHits = new HashMap<>();
     private LocalDate policyHitDate = utcDate();
@@ -53,6 +54,7 @@ public final class Seat {
         this.robot = false;
         this.left = false;
         this.timeoutCount = 0;
+        this.lastChatAt = 0;
         clearPolicyState();
     }
 
@@ -138,6 +140,14 @@ public final class Seat {
 
     public void increaseGames() {
         this.totalGames++;
+    }
+
+    public long lastChatAt() {
+        return lastChatAt;
+    }
+
+    public void setLastChatAt(long lastChatAt) {
+        this.lastChatAt = lastChatAt;
     }
 
     /**

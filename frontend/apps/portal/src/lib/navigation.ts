@@ -5,6 +5,18 @@ export const TABLE_ORIGIN = (
   (import.meta.env.VITE_TABLE_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5174'
 ).replace(/\/$/, '')
 
+function isAllowedTableUrl(url: URL): boolean {
+  const configured = new URL(TABLE_ORIGIN)
+  if (url.origin === configured.origin) {
+    return true
+  }
+  const loopbackHosts = new Set(['127.0.0.1', 'localhost'])
+  return url.protocol === configured.protocol
+    && url.port === configured.port
+    && loopbackHosts.has(url.hostname)
+    && loopbackHosts.has(configured.hostname)
+}
+
 /**
  * 只允许跳回站内路径或已知的牌桌地址，避免登录后被重定向到外部站点。
  */
@@ -13,8 +25,16 @@ export function normalizeRedirect(value: unknown): string {
   if (typeof raw !== 'string' || !raw) {
     return '/'
   }
-  if (raw.startsWith(TABLE_ORIGIN) || raw.startsWith('/')) {
+  if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) {
     return raw
+  }
+  try {
+    const targetUrl = new URL(raw)
+    if (isAllowedTableUrl(targetUrl)) {
+      return targetUrl.toString()
+    }
+  } catch {
+    // ignore malformed URL
   }
   return '/'
 }
@@ -24,13 +44,20 @@ export function normalizeRedirect(value: unknown): string {
  */
 export async function afterLogin(router: Router, redirect: unknown): Promise<void> {
   const target = normalizeRedirect(redirect)
-  if (target.startsWith(TABLE_ORIGIN)) {
-    const url = new URL(target)
-    const tableId = Number(url.searchParams.get('tableId') ?? 0)
-    await openTableWithHandoff(tableId > 0 ? tableId : undefined)
+  try {
+    if (target.startsWith('http')) {
+      const url = new URL(target)
+      if (isAllowedTableUrl(url)) {
+        const tableId = Number(url.searchParams.get('tableId') ?? 0)
+        await openTableWithHandoff(tableId > 0 ? tableId : undefined)
+        return
+      }
+    }
+  } catch {
+    await router.replace('/')
     return
   }
-  router.replace(target)
+  await router.replace(target)
 }
 
 /**

@@ -193,7 +193,8 @@ public final class HandState {
     private void settle(int winner) {
         winnerSeat = winner;
         boolean landlordWin = winner == landlordSeat;
-        int multiplier = 1 << bombCount;
+        int bidFactor = Math.max(1, highestBid);
+        int multiplier = bidFactor * (1 << bombCount);
         if (landlordWin && farmerPlayCount == 0) {
             multiplier *= 2;
         }
@@ -257,6 +258,10 @@ public final class HandState {
 
     public int highestBid() {
         return highestBid;
+    }
+
+    public int bidsMade() {
+        return bidsMade;
     }
 
     public int bombCount() {

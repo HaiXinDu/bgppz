@@ -102,4 +102,29 @@ class PlayParserTest {
         assertThatThrownBy(() -> PlayParser.parse(new java.util.ArrayList<com.wz.ddzz.card.Card>()))
                 .isInstanceOf(BizException.class);
     }
+
+    @Test
+    @DisplayName("重复牌与包含 null 的出牌直接拒绝")
+    void duplicateAndNullRejected() {
+        assertThatThrownBy(() -> PlayParser.parse("JB", "JB")).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> PlayParser.parse("S3", "S3", "S3", "S3")).isInstanceOf(BizException.class);
+        java.util.List<Card> withNull = new java.util.ArrayList<>();
+        withNull.add(Card.parse("S3"));
+        withNull.add(null);
+        assertThatThrownBy(() -> PlayParser.parse(withNull)).isInstanceOf(BizException.class);
+    }
+
+    @Test
+    @DisplayName("多连三张配翅膀时优先取最大主点数飞机")
+    void planePrefersHighestMainRank() {
+        Play plane = PlayParser.parse(
+                "S3", "H3", "C3",
+                "S4", "H4", "C4",
+                "S5", "H5", "C5",
+                "S6", "H6", "C6",
+                "S7", "H7", "C7",
+                "S8");
+        assertThat(plane.type()).isEqualTo(PlayType.PLANE_WITH_SINGLES);
+        assertThat(plane.mainRank()).isEqualTo(7);
+    }
 }

@@ -65,7 +65,8 @@ public class RbacAdminController {
         Object nickname = request.getAttribute("nickname");
         Object userId = request.getAttribute("userId");
         String name = nickname == null ? "admin" : String.valueOf(nickname);
-        return userId instanceof Long id ? name + "#" + id : name;
+        String actor = userId instanceof Long id ? name + "#" + id : name;
+        return actor.length() > 64 ? actor.substring(0, 64) : actor;
     }
 
     public record RoleCommand(String code, String name, String description, List<String> permissions) {

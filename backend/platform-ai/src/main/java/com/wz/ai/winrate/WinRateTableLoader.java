@@ -35,7 +35,7 @@ public final class WinRateTableLoader {
                     lines.add(line);
                 }
             }
-            WinRateTable table = WinRateTable.fromLines(lines);
+            WinRateTable table = WinRateTable.fromLines(lines).freeze();
             log.info("胜率标定表已加载：{} 个桶，{} 条样本", table.bucketCount(), table.sampleCount());
             return table;
         } catch (Exception e) {

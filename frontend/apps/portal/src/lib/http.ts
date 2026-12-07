@@ -1,4 +1,4 @@
-import { currentToken } from './auth'
+import { clearSession, currentToken } from './auth'
 
 export class ApiError extends Error {
   constructor(
@@ -10,8 +10,8 @@ export class ApiError extends Error {
 }
 
 interface Envelope<T> {
-  code: number
-  message: string
+  code?: number
+  message?: string
   data: T
 }
 
@@ -29,14 +29,21 @@ export async function http<T>(
     body: options.body === undefined ? undefined : JSON.stringify(options.body)
   })
 
+  if (response.status === 401) {
+    clearSession()
+  }
+
   let payload: Envelope<T>
   try {
     payload = (await response.json()) as Envelope<T>
   } catch {
     throw new ApiError(-1, '服务暂时不可用，请稍后重试')
   }
-  if (payload.code !== 0) {
-    throw new ApiError(payload.code, payload.message || '请求失败')
+  if (typeof payload.code !== 'number' || payload.code !== 0) {
+    if (payload.code === 40100) {
+      clearSession()
+    }
+    throw new ApiError(typeof payload.code === 'number' ? payload.code : -1, payload.message || '请求失败')
   }
   return payload.data
 }

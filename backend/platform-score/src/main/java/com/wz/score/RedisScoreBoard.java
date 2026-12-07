@@ -33,6 +33,11 @@ public class RedisScoreBoard implements ScoreBoard {
     }
 
     @Override
+    public void setScore(String gameCode, long userId, int score) {
+        redisTemplate.opsForZSet().add(totalKey(gameCode), String.valueOf(userId), score);
+    }
+
+    @Override
     public List<Entry> top(String gameCode, int limit) {
         Set<ZSetOperations.TypedTuple<String>> tuples =
                 redisTemplate.opsForZSet().reverseRangeWithScores(totalKey(gameCode), 0, limit - 1L);

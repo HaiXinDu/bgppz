@@ -30,9 +30,10 @@ public class LeaderboardController {
     public ApiResult<List<Map<String, Object>>> top(@RequestParam(defaultValue = "ddzz") String gameCode,
                                                     @RequestParam(defaultValue = "20") int limit,
                                                     @RequestParam(defaultValue = "total") String period) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
         List<ScoreBoard.Entry> entries = "daily".equals(period)
-                ? scoreBoard.dailyTop(gameCode, Math.min(limit, 100))
-                : scoreBoard.top(gameCode, Math.min(limit, 100));
+                ? scoreBoard.dailyTop(gameCode, safeLimit)
+                : scoreBoard.top(gameCode, safeLimit);
         return ApiResult.ok(decorate(entries));
     }
 

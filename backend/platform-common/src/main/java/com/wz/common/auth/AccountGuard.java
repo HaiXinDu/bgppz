@@ -6,4 +6,8 @@ package com.wz.common.auth;
 public interface AccountGuard {
 
     boolean isActive(long userId);
+
+    default boolean isTokenValid(long userId, long issuedAtMillis) {
+        return isActive(userId);
+    }
 }

@@ -29,9 +29,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 运营后台接口：策略配置、命中预览、审计、复盘、监控、总开关。
@@ -61,6 +63,39 @@ public class AdminController {
     @RequirePermission(RbacPermissions.POLICY_READ)
     public ApiResult<List<DealPolicy>> policies() {
         return ApiResult.ok(policyRepository.findAll());
+    }
+
+    @GetMapping("/players")
+    @RequirePermission(RbacPermissions.POLICY_READ)
+    public ApiResult<List<Map<String, Object>>> players(@RequestParam(required = false) String keyword,
+                                                        @RequestParam(defaultValue = "50") int limit) {
+        int clampedLimit = Math.max(1, Math.min(limit, 100));
+        List<Object> args = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT id, username, nickname, status, score FROM app_user WHERE 1 = 1");
+        if (keyword != null && !keyword.isBlank()) {
+            String escaped = keyword.trim()
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_");
+            String like = "%" + escaped + "%";
+            sql.append(" AND (username LIKE ? ESCAPE '\\\\' OR nickname LIKE ? ESCAPE '\\\\' "
+                    + "OR CAST(id AS CHAR) LIKE ? ESCAPE '\\\\')");
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ?");
+        args.add(clampedLimit);
+        List<Map<String, Object>> items = jdbcTemplate.query(sql.toString(), (rs, rowNum) -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", String.valueOf(rs.getLong("id")));
+            item.put("username", rs.getString("username"));
+            item.put("nickname", rs.getString("nickname"));
+            item.put("status", rs.getString("status"));
+            item.put("score", rs.getInt("score"));
+            return item;
+        }, args.toArray());
+        return ApiResult.ok(items);
     }
 
     @PostMapping("/policies")
@@ -108,6 +143,19 @@ public class AdminController {
         if (!List.of("ACTIVE", "PAUSED", "DRAFT", "ARCHIVED").contains(status)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法的状态: " + status);
         }
+        DealPolicy existing = policyRepository.find(id)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "策略不存在"));
+        if ("ACTIVE".equals(status)) {
+            DealPolicy activating = new DealPolicy(existing.id(), existing.name(), existing.gameCode(),
+                    existing.targetType(), existing.targetValue(),
+                    existing.targetWinrateMin(), existing.targetWinrateMax(), existing.hitRate(),
+                    existing.maxSwaps(), existing.cooldownWindow(), existing.cooldownMax(),
+                    existing.dailyQuota(), existing.priority(), true);
+            policyRepository.findConflict(activating).ifPresent(conflict -> {
+                throw new BizException(ErrorCode.POLICY_CONFLICT,
+                        "与策略 " + conflict.id() + "（" + conflict.name() + "）目标重叠");
+            });
+        }
         String actor = actorName(request);
         policyRepository.setStatus(id, status, actor);
         policyRepository.audit(id, 0, 0, actor, status, "{}");
@@ -128,11 +176,12 @@ public class AdminController {
         body.put("userId", userId);
         body.put("totalGames", totalGames);
 
-        resolver.resolve(userId, PolicyContext.of(totalGames)).ifPresentOrElse(policy -> {
+        resolver.preview(userId, PolicyContext.of(totalGames)).ifPresentOrElse(policy -> {
             body.put("hit", true);
             body.put("policyId", policy.id());
             body.put("policyName", policy.name());
             body.put("targetWinrate", List.of(policy.targetWinrateMin(), policy.targetWinrateMax()));
+            body.put("hitRate", policy.hitRate());
             body.put("maxSwaps", policy.maxSwaps());
         }, () -> body.put("hit", false));
         return ApiResult.ok(body);
@@ -215,14 +264,14 @@ public class AdminController {
 
         DealResult result = dealPipeline.replay(tableId, roundNo, seed, swaps);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("handId", handId);
+        body.put("handId", String.valueOf(handId));
         body.put("landlordSeat", landlordValue == null ? -1 : ((Number) landlordValue).intValue());
         body.put("tableId", tableId);
         body.put("roundNo", roundNo);
         body.put("status", handStatus);
         body.put("seed", seed);
         body.put("commit", result.serverSeedCommit());
-        body.put("swaps", swaps);
+        body.put("swaps", swaps.stream().map(AdminController::swapView).toList());
         body.put("hands", result.hands().stream()
                 .map(hand -> hand.stream().map(Card::code).toList())
                 .toList());
@@ -301,7 +350,8 @@ public class AdminController {
         Object userId = request.getAttribute("userId");
         String name = nickname == null || String.valueOf(nickname).isBlank()
                 ? "admin" : String.valueOf(nickname);
-        return userId instanceof Long id ? name + "#" + id : name;
+        String actor = userId instanceof Long id ? name + "#" + id : name;
+        return actor.length() > 64 ? actor.substring(0, 64) : actor;
     }
 
     private long count(String sql) {
@@ -319,10 +369,11 @@ public class AdminController {
         if (command.gameCode() == null || command.gameCode().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "游戏编码不能为空");
         }
-        if (!List.of("USER", "NEWBIE", "USER_GROUP").contains(command.targetType())) {
+        if (!List.of("USER", "NEWBIE", "ALL").contains(command.targetType())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法的目标类型");
         }
-        if (command.targetValue() == null || command.targetValue().isBlank()) {
+        if (!"ALL".equals(command.targetType())
+                && (command.targetValue() == null || command.targetValue().isBlank())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "目标值不能为空");
         }
         if ("NEWBIE".equals(command.targetType())) {
@@ -350,6 +401,10 @@ public class AdminController {
                 || command.winrateMin() >= command.winrateMax()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "目标胜率必须在 0~1 之间且下限小于上限");
         }
+        double rate = command.hitRate() == null ? 1.0 : command.hitRate();
+        if (!Double.isFinite(rate) || rate <= 0 || rate > 1) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "触发概率必须在 (0, 1] 之间");
+        }
         if (command.maxSwaps() < 0 || command.maxSwaps() > 17) {
             throw new BizException(ErrorCode.BAD_REQUEST, "换牌次数需在 0~17 之间");
         }
@@ -374,6 +429,7 @@ public class AdminController {
                     "targetType", policy.targetType(),
                     "targetValue", policy.targetValue(),
                     "winrate", List.of(policy.targetWinrateMin(), policy.targetWinrateMax()),
+                    "hitRate", policy.hitRate(),
                     "maxSwaps", policy.maxSwaps(),
                     "active", policy.active()));
         } catch (Exception e) {
@@ -381,16 +437,38 @@ public class AdminController {
         }
     }
 
+    private static Map<String, Object> swapView(Swap swap) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("targetSeat", swap.targetSeat());
+        view.put("targetOut", swap.targetOut().code());
+        view.put("donorSeat", swap.donorSeat());
+        view.put("donorIn", swap.donorIn().code());
+        return view;
+    }
+
     public record PolicyCommand(String name, String gameCode, String targetType, String targetValue,
-                                double winrateMin, double winrateMax, int maxSwaps,
+                                double winrateMin, double winrateMax, Double hitRate, int maxSwaps,
                                 int cooldownWindow, int cooldownMax, int dailyQuota, int priority,
                                 String status) {
 
         DealPolicy toPolicy(long id) {
+            String type = targetType == null ? "NEWBIE" : targetType;
+            String value;
+            if ("ALL".equals(type)) {
+                value = "*";
+            } else if ("USER".equals(type) && targetValue != null) {
+                value = Arrays.stream(targetValue.split(","))
+                        .map(String::trim)
+                        .filter(item -> !item.isEmpty())
+                        .distinct()
+                        .collect(Collectors.joining(","));
+            } else {
+                value = targetValue == null ? "5" : targetValue.trim();
+            }
+            double rate = hitRate == null ? 1.0 : hitRate;
             return new DealPolicy(id, name, gameCode == null ? "ddzz" : gameCode,
-                    targetType == null ? "NEWBIE" : targetType,
-                    targetValue == null ? "5" : targetValue,
-                    winrateMin, winrateMax,
+                    type, value,
+                    winrateMin, winrateMax, rate,
                     maxSwaps, cooldownWindow, cooldownMax, dailyQuota, priority,
                     "ACTIVE".equals(status));
         }

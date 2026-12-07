@@ -41,6 +41,10 @@ class JwtServiceTest {
         String token = service.issue(42, "测试", "PLAYER");
 
         assertThat(service.verify(token))
-                .hasValueSatisfying(identity -> assertThat(identity.userId()).isEqualTo(42L));
+                .hasValueSatisfying(identity -> {
+                    assertThat(identity.userId()).isEqualTo(42L);
+                    assertThat(identity.issuedAtMillis()).isPositive();
+                });
+        assertThat(service.verify(token + ".")).isEmpty();
     }
 }

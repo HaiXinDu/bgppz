@@ -53,13 +53,16 @@ public class JwtService implements TokenService {
     @Override
     public String issue(long userId, String nickname, String role) {
         try {
+            long nowMillis = System.currentTimeMillis();
             String header = ENCODER.encodeToString(
                     objectMapper.writeValueAsBytes(Map.of("alg", "HS256", "typ", "JWT")));
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("sub", String.valueOf(userId));
             claims.put("nick", nickname == null ? "" : nickname);
             claims.put("role", role == null ? "PLAYER" : role);
-            claims.put("exp", (System.currentTimeMillis() + ttlMillis) / 1000);
+            claims.put("iat", nowMillis / 1000);
+            claims.put("iatMs", nowMillis);
+            claims.put("exp", (nowMillis + ttlMillis) / 1000);
             String payload = ENCODER.encodeToString(objectMapper.writeValueAsBytes(claims));
             String signingInput = header + "." + payload;
             return signingInput + "." + ENCODER.encodeToString(sign(signingInput));
@@ -73,8 +76,8 @@ public class JwtService implements TokenService {
         if (token == null) {
             return Optional.empty();
         }
-        String[] parts = token.split("\\.");
-        if (parts.length != 3) {
+        String[] parts = token.split("\\.", -1);
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
             return Optional.empty();
         }
         byte[] expected = sign(parts[0] + "." + parts[1]);
@@ -89,16 +92,34 @@ public class JwtService implements TokenService {
         }
         try {
             @SuppressWarnings("unchecked")
+            Map<String, Object> header = objectMapper.readValue(
+                    Base64.getUrlDecoder().decode(parts[0]), Map.class);
+            if (!"HS256".equals(header.get("alg"))) {
+                return Optional.empty();
+            }
+            @SuppressWarnings("unchecked")
             Map<String, Object> claims = objectMapper.readValue(
                     Base64.getUrlDecoder().decode(parts[1]), Map.class);
-            long exp = ((Number) claims.get("exp")).longValue();
+            Object expObj = claims.get("exp");
+            if (!(expObj instanceof Number expNum)) {
+                return Optional.empty();
+            }
+            long exp = expNum.longValue();
             if (exp * 1000 < System.currentTimeMillis()) {
                 return Optional.empty();
             }
             long userId = Long.parseLong(String.valueOf(claims.get("sub")));
-            String nickname = String.valueOf(claims.getOrDefault("nick", ""));
-            String role = String.valueOf(claims.getOrDefault("role", "PLAYER"));
-            return Optional.of(new Identity(userId, nickname, role));
+            Object nickObj = claims.get("nick");
+            String nickname = nickObj == null ? "" : String.valueOf(nickObj);
+            Object roleObj = claims.get("role");
+            String role = roleObj == null ? "PLAYER" : String.valueOf(roleObj);
+            long issuedAtMillis = 0L;
+            if (claims.get("iatMs") instanceof Number iatMs) {
+                issuedAtMillis = iatMs.longValue();
+            } else if (claims.get("iat") instanceof Number iatSec) {
+                issuedAtMillis = iatSec.longValue() * 1000L;
+            }
+            return Optional.of(new Identity(userId, nickname, role, issuedAtMillis));
         } catch (Exception e) {
             return Optional.empty();
         }

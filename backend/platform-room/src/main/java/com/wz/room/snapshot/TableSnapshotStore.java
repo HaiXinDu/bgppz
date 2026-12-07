@@ -13,6 +13,10 @@ public interface TableSnapshotStore {
 
     void delete(long tableId);
 
+    default boolean isPersistent() {
+        return true;
+    }
+
     static TableSnapshotStore noop() {
         return new TableSnapshotStore() {
             @Override
@@ -31,6 +35,11 @@ public interface TableSnapshotStore {
 
             @Override
             public void delete(long tableId) {
+            }
+
+            @Override
+            public boolean isPersistent() {
+                return false;
             }
         };
     }

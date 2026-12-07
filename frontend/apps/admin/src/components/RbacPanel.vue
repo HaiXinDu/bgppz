@@ -151,9 +151,9 @@ async function remove() {
   error.value = ''
   try {
     await api(`/api/sys/rbac/roles/${selected.value.code}`, { method: 'DELETE' })
-    message.value = '角色已删除'
     selectedCode.value = ''
     await load()
+    message.value = '角色已删除'
     emit('changed')
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)

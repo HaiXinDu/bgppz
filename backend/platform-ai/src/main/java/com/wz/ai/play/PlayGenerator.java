@@ -34,13 +34,13 @@ public final class PlayGenerator {
         int[] counts = counts(byRank);
 
         switch (last.type()) {
-            case SINGLE -> sameRank(byRank, counts, last, 1, PlayType.SINGLE, candidates);
-            case PAIR -> sameRank(byRank, counts, last, 2, PlayType.PAIR, candidates);
-            case TRIPLE -> sameRank(byRank, counts, last, 3, PlayType.TRIPLE, candidates);
+            case SINGLE -> sameRank(byRank, counts, last, 1, candidates);
+            case PAIR -> sameRank(byRank, counts, last, 2, candidates);
+            case TRIPLE -> sameRank(byRank, counts, last, 3, candidates);
             case TRIPLE_WITH_SINGLE -> tripleWithKicker(byRank, counts, last, false, candidates);
             case TRIPLE_WITH_PAIR -> tripleWithKicker(byRank, counts, last, true, candidates);
-            case STRAIGHT -> chains(byRank, counts, last, 1, PlayType.STRAIGHT, candidates);
-            case CONSECUTIVE_PAIRS -> chains(byRank, counts, last, 2, PlayType.CONSECUTIVE_PAIRS, candidates);
+            case STRAIGHT -> chains(byRank, counts, last, 1, candidates);
+            case CONSECUTIVE_PAIRS -> chains(byRank, counts, last, 2, candidates);
             case PLANE -> plane(byRank, counts, last, 0, candidates);
             case PLANE_WITH_SINGLES -> plane(byRank, counts, last, 1, candidates);
             case PLANE_WITH_PAIRS -> plane(byRank, counts, last, 2, candidates);
@@ -71,7 +71,7 @@ public final class PlayGenerator {
     }
 
     private static void sameRank(Map<Integer, List<Card>> byRank, int[] counts, Play last,
-                                 int size, PlayType type, List<Play> out) {
+                                 int size, List<Play> out) {
         for (int rank = last.mainRank() + 1; rank <= Card.RANK_BIG_JOKER; rank++) {
             if (counts[rank] < size) {
                 continue;
@@ -82,13 +82,15 @@ public final class PlayGenerator {
 
     private static void tripleWithKicker(Map<Integer, List<Card>> byRank, int[] counts, Play last,
                                          boolean withPair, List<Play> out) {
-        for (int rank = last.mainRank() + 1; rank <= Card.CHAIN_MAX_RANK; rank++) {
+        for (int rank = last.mainRank() + 1; rank <= Card.RANK_TWO; rank++) {
             if (counts[rank] < 3) {
                 continue;
             }
             List<Card> group = new ArrayList<>(byRank.get(rank).subList(0, 3));
             int kickerSize = withPair ? 2 : 1;
-            int kicker = pickKicker(counts, List.of(rank), kickerSize);
+            boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
+            excluded[rank] = true;
+            int kicker = pickKicker(counts, excluded, kickerSize);
             if (kicker <= 0) {
                 continue;
             }
@@ -98,7 +100,7 @@ public final class PlayGenerator {
     }
 
     private static void chains(Map<Integer, List<Card>> byRank, int[] counts, Play last,
-                               int perRank, PlayType type, List<Play> out) {
+                               int perRank, List<Play> out) {
         int span = last.length() / perRank;
         for (int start = Card.CHAIN_MIN_RANK; start + span - 1 <= Card.CHAIN_MAX_RANK; start++) {
             if (start + span - 1 <= last.mainRank()) {
@@ -127,29 +129,36 @@ public final class PlayGenerator {
                 continue;
             }
             List<Card> group = new ArrayList<>();
-            List<Integer> used = new ArrayList<>();
+            boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
+            int[] avail = counts.clone();
+            int[] taken = new int[Card.RANK_BIG_JOKER + 1];
             boolean ok = true;
             for (int rank = start; rank < start + bodySize; rank++) {
-                if (counts[rank] < 3) {
+                if (avail[rank] < 3) {
                     ok = false;
                     break;
                 }
                 group.addAll(byRank.get(rank).subList(0, 3));
-                used.add(rank);
+                avail[rank] -= 3;
+                taken[rank] = 3;
+                excluded[rank] = true;
             }
             if (!ok) {
                 continue;
             }
             if (wingSize > 0) {
-                int need = bodySize;
-                for (int index = 0; index < need; index++) {
-                    int kicker = pickKicker(counts, used, wingSize);
+                for (int index = 0; index < bodySize; index++) {
+                    int kicker = pickKicker(avail, excluded, wingSize);
                     if (kicker <= 0) {
                         ok = false;
                         break;
                     }
-                    group.addAll(byRank.get(kicker).subList(0, wingSize));
-                    used.add(kicker);
+                    group.addAll(byRank.get(kicker).subList(taken[kicker], taken[kicker] + wingSize));
+                    taken[kicker] += wingSize;
+                    avail[kicker] -= wingSize;
+                    if (wingSize == 2) {
+                        excluded[kicker] = true;
+                    }
                 }
             }
             if (ok) {
@@ -160,22 +169,30 @@ public final class PlayGenerator {
 
     private static void fourWithKickers(Map<Integer, List<Card>> byRank, int[] counts, Play last,
                                         boolean withPairs, List<Play> out) {
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.CHAIN_MAX_RANK; rank++) {
-            if (counts[rank] != 4 || rank <= last.mainRank()) {
+        int kickerSize = withPairs ? 2 : 1;
+        for (int rank = last.mainRank() + 1; rank <= Card.RANK_TWO; rank++) {
+            if (counts[rank] != 4) {
                 continue;
             }
             List<Card> group = new ArrayList<>(byRank.get(rank));
-            List<Integer> used = new ArrayList<>(List.of(rank));
-            int need = withPairs ? 2 : 2;
+            boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
+            excluded[rank] = true;
+            int[] avail = counts.clone();
+            avail[rank] = 0;
+            int[] taken = new int[Card.RANK_BIG_JOKER + 1];
             boolean ok = true;
-            for (int index = 0; index < need; index++) {
-                int kicker = pickKicker(counts, used, withPairs ? 2 : 1);
+            for (int index = 0; index < 2; index++) {
+                int kicker = pickKicker(avail, excluded, kickerSize);
                 if (kicker <= 0) {
                     ok = false;
                     break;
                 }
-                group.addAll(byRank.get(kicker).subList(0, withPairs ? 2 : 1));
-                used.add(kicker);
+                group.addAll(byRank.get(kicker).subList(taken[kicker], taken[kicker] + kickerSize));
+                taken[kicker] += kickerSize;
+                avail[kicker] -= kickerSize;
+                if (withPairs) {
+                    excluded[kicker] = true;
+                }
             }
             if (ok) {
                 out.add(PlayParser.parse(group));
@@ -183,12 +200,29 @@ public final class PlayGenerator {
         }
     }
 
-    private static int pickKicker(int[] counts, List<Integer> excluded, int size) {
+    private static int pickKicker(int[] avail, boolean[] excluded, int size) {
+        boolean hasRocket = avail[Card.RANK_SMALL_JOKER] > 0 && avail[Card.RANK_BIG_JOKER] > 0;
         for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
-            if (excluded.contains(rank)) {
+            if (excluded[rank] || (hasRocket && rank >= Card.RANK_SMALL_JOKER)) {
                 continue;
             }
-            if (counts[rank] == size) {
+            if (avail[rank] == size) {
+                return rank;
+            }
+        }
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
+            if (excluded[rank] || (hasRocket && rank >= Card.RANK_SMALL_JOKER)) {
+                continue;
+            }
+            if (avail[rank] >= size && avail[rank] < 4) {
+                return rank;
+            }
+        }
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
+            if (excluded[rank]) {
+                continue;
+            }
+            if (avail[rank] >= size) {
                 return rank;
             }
         }

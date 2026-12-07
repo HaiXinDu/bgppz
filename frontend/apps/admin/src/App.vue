@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   api,
-  ApiError,
   clearToken,
   getToken,
   setToken,
+  setUnauthorizedHandler,
   type AdminSession,
   type AlertRecord,
   type AuditPage,
@@ -14,6 +14,7 @@ import {
   type HandRow,
   type OnlineTable,
   type Policy,
+  type PolicyPlayerOption,
   type PreviewResult,
   type ReplayAction,
   type ReplayResult,
@@ -91,6 +92,9 @@ function applySession(session: AdminSession) {
 }
 
 async function doLogin() {
+  if (loginBusy.value) {
+    return
+  }
   loginError.value = ''
   loginBusy.value = true
   try {
@@ -112,6 +116,7 @@ async function doLogin() {
     }
     if (!payload.data.admin) {
       loginError.value = '该账号没有后台权限'
+      await loadCaptcha()
       return
     }
     applySession(payload.data as AdminSession)
@@ -121,12 +126,13 @@ async function doLogin() {
     startAutoRefresh()
   } catch (e) {
     loginError.value = e instanceof Error ? e.message : String(e)
+    await loadCaptcha()
   } finally {
     loginBusy.value = false
   }
 }
 
-function logout() {
+function logout(refreshCaptcha = true) {
   stopAutoRefresh()
   clearToken()
   localStorage.removeItem('wz_admin_role')
@@ -141,17 +147,46 @@ function logout() {
   editingRoles.value = []
   authed.value = false
   policies.value = []
+  policyPlayers.value = []
+  policyPlayersLoaded.value = false
+  policyPlayerKeyword.value = ''
+  selectedPlayerIds.value = []
   alerts.value = []
   hands.value = []
+  handTotal.value = 0
+  handOffset.value = 0
+  selectedHandId.value = ''
+  replay.value = null
+  preview.value = null
   stats.value = null
+  trend.value = []
+  audit.items = []
+  audit.total = 0
+  audit.actions = []
+  audit.action = ''
+  audit.offset = 0
+  users.value = []
+  userTotal.value = 0
+  userOffset.value = 0
+  userDetail.value = null
+  onlineTables.value = []
+  tableOffset.value = 0
+  systemInfo.value = null
+  editingId.value = null
+  loginForm.password = ''
+  loginForm.captchaAnswer = ''
+  if (refreshCaptcha) {
+    void loadCaptcha()
+  }
 }
 
 function handleAuthError(text: string) {
-  if (text.includes('登录') || text.includes('过期')) {
-    clearToken()
-    authed.value = false
-  }
+  if (!authed.value) return
+  logout(true)
+  notify(text || '登录已过期，请重新登录', 'error')
 }
+
+setUnauthorizedHandler(handleAuthError)
 
 /* ---------------- 状态 ---------------- */
 
@@ -263,8 +298,9 @@ async function loadPolicies() {
 async function loadAlerts() {
   try {
     alerts.value = await api<AlertRecord[]>('/api/admin/alerts?limit=50')
-  } catch {
+  } catch (e) {
     alerts.value = []
+    notify(e instanceof Error ? e.message : String(e), 'error')
   }
 }
 
@@ -313,7 +349,7 @@ async function loadAll() {
     const tasks: Promise<unknown>[] = []
     if (can('stats:read')) tasks.push(loadStats())
     if (can('hand:read')) tasks.push(loadTrend(), loadHands(0))
-    if (can('policy:read')) tasks.push(loadPolicies())
+    if (can('policy:read')) tasks.push(loadPolicies(), loadPolicyPlayers(''))
     if (can('alert:read')) tasks.push(loadAlerts())
     if (can('audit:read')) tasks.push(loadAudit(0))
     if (can('user:read')) tasks.push(loadRoleOptions())
@@ -340,10 +376,10 @@ function barHeight(value: number): string {
 }
 
 function synthHeight(point: TrendPoint): string {
-  if (!point.hands) {
+  if (!point.sessions) {
     return '0%'
   }
-  return `${Math.min(100, (point.synthetic / point.hands) * 100)}%`
+  return `${Math.min(100, (point.synthetic / point.sessions) * 100)}%`
 }
 
 function shortDate(date: string): string {
@@ -354,25 +390,337 @@ function shortDate(date: string): string {
 
 function blankPolicy() {
   return {
-    name: '新手保护',
+    name: '',
     gameCode: 'ddzz',
     targetType: 'NEWBIE',
     targetValue: '5',
-    winrateMin: 0.52,
-    winrateMax: 0.6,
+    winrateMinPct: 58,
+    winrateMaxPct: 68,
+    hitRatePct: 50,
     maxSwaps: 4,
-    cooldownWindow: 20,
-    cooldownMax: 1,
+    cooldownWindow: 10,
+    cooldownMax: 10,
     dailyQuota: 500,
     priority: 10,
     status: 'ACTIVE'
   }
 }
 
+interface StrengthTier {
+  key: 'mild' | 'strong' | 'super'
+  label: string
+  badge: string
+  desc: string
+  winrateMinPct: number
+  winrateMaxPct: number
+  maxSwaps: number
+}
+
+const strengthTiers: StrengthTier[] = [
+  {
+    key: 'mild',
+    label: '小幅好牌',
+    badge: '很自然',
+    desc: '手牌更顺，玩家几乎察觉不到',
+    winrateMinPct: 52,
+    winrateMaxPct: 58,
+    maxSwaps: 2
+  },
+  {
+    key: 'strong',
+    label: '明显好牌',
+    badge: '推荐',
+    desc: '常拿大牌/顺子，胜率明显更高',
+    winrateMinPct: 58,
+    winrateMaxPct: 68,
+    maxSwaps: 4
+  },
+  {
+    key: 'super',
+    label: '超强王炸牌',
+    badge: '强压制',
+    desc: '更容易拿王、2 或炸弹，牌力很强',
+    winrateMinPct: 68,
+    winrateMaxPct: 80,
+    maxSwaps: 6
+  }
+]
+
+interface FreqPreset {
+  key: 'free' | 'balanced' | 'strict'
+  label: string
+  cooldownWindow: number
+  cooldownMax: number
+  dailyQuota: number
+}
+
+const freqPresets: FreqPreset[] = [
+  {
+    key: 'free',
+    label: '不限连发（按概率出）',
+    cooldownWindow: 10,
+    cooldownMax: 10,
+    dailyQuota: 500
+  },
+  {
+    key: 'balanced',
+    label: '适度防连刷（每5局限2次）',
+    cooldownWindow: 5,
+    cooldownMax: 2,
+    dailyQuota: 50
+  },
+  {
+    key: 'strict',
+    label: '严格防察觉（每20局限1次）',
+    cooldownWindow: 20,
+    cooldownMax: 1,
+    dailyQuota: 20
+  }
+]
+
+const probQuickOptions = [
+  { label: '偶尔 20%', value: 20 },
+  { label: '适中 30%', value: 30 },
+  { label: '一半 50%', value: 50 },
+  { label: '很高 80%', value: 80 },
+  { label: '必出 100%', value: 100 }
+]
+
+const newbieQuickGames = [3, 5, 10]
+
 const form = reactive(blankPolicy())
 const editingId = ref<number | null>(null)
 const formError = ref('')
+const showAdvancedPolicy = ref(false)
+const policyFormCardRef = ref<HTMLElement | null>(null)
 const policyFilter = reactive({ keyword: '', status: 'ALL' })
+
+const policyPlayers = ref<PolicyPlayerOption[]>([])
+const policyPlayerCache = reactive<Record<string, PolicyPlayerOption>>({})
+const policyPlayerKeyword = ref('')
+const policyPlayersLoading = ref(false)
+const policyPlayersLoaded = ref(false)
+const selectedPlayerIds = ref<string[]>([])
+let playerSearchTimer: number | undefined
+
+function parseUserIds(raw: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of raw.split(',')) {
+    const id = part.trim()
+    if (/^[1-9]\d*$/.test(id) && !seen.has(id)) {
+      seen.add(id)
+      result.push(id)
+    }
+  }
+  return result
+}
+
+function syncTargetValueFromSelection() {
+  form.targetValue = selectedPlayerIds.value.join(',')
+}
+
+async function loadPolicyPlayers(keyword = policyPlayerKeyword.value) {
+  if (!can('policy:read')) {
+    return
+  }
+  policyPlayersLoading.value = true
+  try {
+    const query = new URLSearchParams({ limit: '60' })
+    if (keyword.trim()) {
+      query.set('keyword', keyword.trim())
+    }
+    const list = await api<PolicyPlayerOption[]>(`/api/admin/players?${query.toString()}`)
+    policyPlayers.value = list
+    for (const player of list) {
+      policyPlayerCache[player.id] = player
+    }
+    if (!previewForm.userId && list.length > 0) {
+      previewForm.userId = list[0].id
+    }
+    policyPlayersLoaded.value = true
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    policyPlayersLoading.value = false
+  }
+}
+
+function togglePlayerSelection(player: PolicyPlayerOption) {
+  policyPlayerCache[player.id] = player
+  const idx = selectedPlayerIds.value.indexOf(player.id)
+  if (idx >= 0) {
+    selectedPlayerIds.value.splice(idx, 1)
+  } else {
+    selectedPlayerIds.value.push(player.id)
+  }
+  syncTargetValueFromSelection()
+}
+
+function removeSelectedPlayer(id: string) {
+  selectedPlayerIds.value = selectedPlayerIds.value.filter((item) => item !== id)
+  syncTargetValueFromSelection()
+}
+
+function clearSelectedPlayers() {
+  selectedPlayerIds.value = []
+  syncTargetValueFromSelection()
+}
+
+function formatPlayerChip(id: string): string {
+  const player = policyPlayerCache[id]
+  if (player) {
+    return `${player.nickname} (@${player.username}) · #${player.id}`
+  }
+  return `玩家 #${id}`
+}
+
+watch(policyPlayerKeyword, (val) => {
+  if (playerSearchTimer) {
+    window.clearTimeout(playerSearchTimer)
+  }
+  playerSearchTimer = window.setTimeout(() => {
+    if (tab.value === 'policy' && form.targetType === 'USER') {
+      loadPolicyPlayers(val)
+    }
+  }, 300)
+})
+
+watch(
+  () => form.targetType,
+  (next, prev) => {
+    if (next === 'ALL') {
+      selectedPlayerIds.value = []
+      form.targetValue = '*'
+    } else if (next === 'USER') {
+      selectedPlayerIds.value = form.targetValue === '*' ? [] : parseUserIds(form.targetValue)
+      syncTargetValueFromSelection()
+      if (!policyPlayersLoaded.value) {
+        loadPolicyPlayers()
+      }
+    } else {
+      selectedPlayerIds.value = []
+      if ((prev === 'ALL' || prev === 'USER') && (form.targetValue === '*' || !form.targetValue || form.targetValue.includes(','))) {
+        form.targetValue = '5'
+      }
+    }
+  }
+)
+
+function toPct(value: number): number {
+  return Math.round(value * 1000) / 10
+}
+
+function formatGameName(code: string): string {
+  return code === 'ddzz' ? '斗地主' : code
+}
+
+function formatPolicyTarget(policy: { targetType: string; targetValue: string }): string {
+  if (policy.targetType === 'NEWBIE') {
+    return `新手前 ${policy.targetValue || '?'} 局`
+  }
+  if (policy.targetType === 'USER') {
+    const ids = parseUserIds(policy.targetValue)
+    if (!ids.length) {
+      return '指定玩家（未选择）'
+    }
+    const labels = ids.map((id) => {
+      const player = policyPlayerCache[id]
+      return player ? player.nickname : `#${id}`
+    })
+    return `指定玩家：${labels.join('、')}`
+  }
+  if (policy.targetType === 'ALL') {
+    return '全部玩家'
+  }
+  return `${policy.targetType} · ${policy.targetValue}`
+}
+
+function strengthLevelLabel(min: number, max: number): string {
+  const avg = (min + max) / 2
+  if (avg >= 0.68) return '超强王炸牌'
+  if (avg >= 0.58) return '明显好牌'
+  if (avg > 0.5) return '小幅好牌'
+  return '均衡控牌'
+}
+
+function hitOutOfTenLabel(pct: number): string {
+  const safe = Math.max(0, Math.min(100, Math.round(pct)))
+  if (safe >= 100) return '满足条件局局给好牌'
+  const perTen = (safe / 10).toFixed(safe % 10 === 0 ? 0 : 1)
+  return `大约每 10 局有 ${perTen} 局拿到好牌`
+}
+
+function formatFreqText(cooldownWindow: number, cooldownMax: number): string {
+  if (cooldownMax >= cooldownWindow) {
+    return '不限连发'
+  }
+  return `每 ${cooldownWindow} 局最多 ${cooldownMax} 次`
+}
+
+const activeStrengthKey = computed(() => {
+  const min = Number(form.winrateMinPct)
+  const max = Number(form.winrateMaxPct)
+  return strengthTiers.find((t) => t.winrateMinPct === min && t.winrateMaxPct === max)?.key ?? 'custom'
+})
+
+const activeFreqKey = computed(() => {
+  const win = Number(form.cooldownWindow)
+  const max = Number(form.cooldownMax)
+  if (max >= win) return 'free'
+  return freqPresets.find((f) => f.cooldownWindow === win && f.cooldownMax === max)?.key ?? 'custom'
+})
+
+const hitPerTenText = computed(() => hitOutOfTenLabel(Number(form.hitRatePct) || 0))
+
+const autoPolicyName = computed(() => {
+  const target = form.targetType === 'NEWBIE'
+    ? `新手前${form.targetValue || 5}局`
+    : form.targetType === 'USER'
+      ? `指定玩家(${selectedPlayerIds.value.length}人)`
+      : '全部玩家'
+  const level = strengthLevelLabel((Number(form.winrateMinPct) || 0) / 100, (Number(form.winrateMaxPct) || 0) / 100)
+  const hit = Math.round(Number(form.hitRatePct) || 0)
+  return `${target}·${level}(${hit}%)`.slice(0, 64)
+})
+
+const policyActiveChecked = computed({
+  get: () => form.status === 'ACTIVE',
+  set: (checked: boolean) => {
+    form.status = checked ? 'ACTIVE' : 'PAUSED'
+  }
+})
+
+const policySummary = computed(() => {
+  const target = formatPolicyTarget({ targetType: form.targetType, targetValue: form.targetValue })
+  const hit = Math.round(Number(form.hitRatePct) || 0)
+  const level = strengthLevelLabel((Number(form.winrateMinPct) || 0) / 100, (Number(form.winrateMaxPct) || 0) / 100)
+  const freq = formatFreqText(Number(form.cooldownWindow) || 1, Number(form.cooldownMax) || 0)
+  const state = form.status === 'ACTIVE' ? '保存后立即生效。' : '当前为停用状态，保存后暂不生效。'
+  return `对「${target}」，${hitOutOfTenLabel(hit)}（${hit}%）拿到「${level}」，${freq}。${state}`
+})
+
+function selectTargetType(type: 'NEWBIE' | 'USER' | 'ALL') {
+  form.targetType = type
+  formError.value = ''
+}
+
+function selectStrengthTier(tier: StrengthTier) {
+  form.winrateMinPct = tier.winrateMinPct
+  form.winrateMaxPct = tier.winrateMaxPct
+  form.maxSwaps = tier.maxSwaps
+}
+
+function selectFreqPreset(preset: FreqPreset) {
+  form.cooldownWindow = preset.cooldownWindow
+  form.cooldownMax = preset.cooldownMax
+  form.dailyQuota = preset.dailyQuota
+}
+
+function startCreatePolicy() {
+  resetForm()
+  policyFormCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 const filteredPolicies = computed(() => {
   const keyword = policyFilter.keyword.trim().toLowerCase()
@@ -381,6 +729,7 @@ const filteredPolicies = computed(() => {
       || policy.name.toLowerCase().includes(keyword)
       || String(policy.id).includes(keyword)
       || policy.targetValue.toLowerCase().includes(keyword)
+      || formatPolicyTarget(policy).toLowerCase().includes(keyword)
     const matchStatus = policyFilter.status === 'ALL'
       || (policyFilter.status === 'ACTIVE' ? policy.active : !policy.active)
     return matchKeyword && matchStatus
@@ -389,6 +738,7 @@ const filteredPolicies = computed(() => {
 
 function resetForm() {
   Object.assign(form, blankPolicy())
+  selectedPlayerIds.value = []
   editingId.value = null
   formError.value = ''
 }
@@ -399,8 +749,9 @@ function editPolicy(policy: Policy) {
     gameCode: policy.gameCode,
     targetType: policy.targetType,
     targetValue: policy.targetValue,
-    winrateMin: policy.targetWinrateMin,
-    winrateMax: policy.targetWinrateMax,
+    winrateMinPct: toPct(policy.targetWinrateMin),
+    winrateMaxPct: toPct(policy.targetWinrateMax),
+    hitRatePct: toPct(policy.hitRate ?? 1),
     maxSwaps: policy.maxSwaps,
     cooldownWindow: policy.cooldownWindow,
     cooldownMax: policy.cooldownMax,
@@ -408,28 +759,76 @@ function editPolicy(policy: Policy) {
     priority: policy.priority,
     status: policy.active ? 'ACTIVE' : 'PAUSED'
   })
+  if (policy.targetType === 'USER') {
+    selectedPlayerIds.value = parseUserIds(policy.targetValue)
+    syncTargetValueFromSelection()
+    if (!policyPlayersLoaded.value) {
+      loadPolicyPlayers()
+    }
+  } else {
+    selectedPlayerIds.value = []
+  }
   editingId.value = policy.id
   formError.value = ''
   tab.value = 'policy'
+  policyFormCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 function validatePolicy(): string {
-  if (!form.name.trim()) return '策略名称不能为空'
-  if (!form.targetValue.trim()) return '目标值不能为空'
-  if (form.winrateMin < 0 || form.winrateMax > 1) return '胜率区间需在 0~1 之间'
-  if (form.winrateMin >= form.winrateMax) return '胜率下限必须小于上限'
-  if (form.maxSwaps < 0 || form.maxSwaps > 17) return '换牌次数需在 0~17 之间'
-  if (form.cooldownWindow < 0 || form.cooldownMax < 0) return '冷却参数不能为负'
-  if (form.dailyQuota < 0 || form.priority < 0) return '配额与优先级不能为负'
+  if (!form.gameCode.trim()) return '请选择或填写游戏'
+  const rawTarget = form.targetValue.trim()
+  if (form.targetType === 'NEWBIE') {
+    if (!/^[1-9]\d*$/.test(rawTarget)) return '新手局数请填写大于 0 的整数（例如 5）'
+  } else if (form.targetType === 'USER') {
+    if (!selectedPlayerIds.value.length) return '请至少选择一位指定玩家'
+  }
+  const wMin = Number(form.winrateMinPct)
+  const wMax = Number(form.winrateMaxPct)
+  const hRate = Number(form.hitRatePct)
+  if (!Number.isFinite(wMin) || !Number.isFinite(wMax) || String(form.winrateMinPct) === '' || String(form.winrateMaxPct) === '') {
+    return '请填写完整的期望胜率区间'
+  }
+  if (wMin < 0 || wMax > 100) return '期望胜率区间需在 0%~100% 之间'
+  if (wMin >= wMax) return '期望胜率下限必须小于上限'
+  if (!Number.isFinite(hRate) || String(form.hitRatePct) === '' || hRate <= 0 || hRate > 100) {
+    return '拿到好牌的概率需在 1%~100% 之间'
+  }
+  if (!Number.isFinite(Number(form.maxSwaps)) || form.maxSwaps < 0 || form.maxSwaps > 17) return '单局换牌上限需在 0~17 张之间'
+  if (!Number.isFinite(Number(form.cooldownWindow)) || form.cooldownWindow < 1) return '冷却窗口至少为 1 局'
+  if (!Number.isFinite(Number(form.cooldownMax)) || form.cooldownMax < 0 || form.cooldownMax > form.cooldownWindow) {
+    return '窗口内最多命中次数不能为负或超过冷却窗口局数'
+  }
+  if (!Number.isFinite(Number(form.dailyQuota)) || form.dailyQuota < 0 || form.priority < 0) return '每日配额与优先级不能为负'
   return ''
 }
 
+const savingPolicy = ref(false)
+
 async function savePolicy() {
+  if (savingPolicy.value) {
+    return
+  }
   formError.value = validatePolicy()
   if (formError.value) {
     return
   }
-  const body = { ...form, winrateMin: Number(form.winrateMin), winrateMax: Number(form.winrateMax) }
+  const resolvedName = (form.name.trim() || autoPolicyName.value).slice(0, 64)
+  const body = {
+    name: resolvedName,
+    gameCode: form.gameCode.trim(),
+    targetType: form.targetType,
+    targetValue: form.targetType === 'ALL' ? '*' : form.targetValue.trim(),
+    winrateMin: Number((Number(form.winrateMinPct) / 100).toFixed(4)),
+    winrateMax: Number((Number(form.winrateMaxPct) / 100).toFixed(4)),
+    hitRate: Number((Number(form.hitRatePct) / 100).toFixed(4)),
+    maxSwaps: Number(form.maxSwaps),
+    cooldownWindow: Number(form.cooldownWindow),
+    cooldownMax: Number(form.cooldownMax),
+    dailyQuota: Number(form.dailyQuota),
+    priority: Number(form.priority),
+    status: form.status
+  }
+  savingPolicy.value = true
   try {
     if (editingId.value) {
       await api(`/api/admin/policies/${editingId.value}`, { method: 'PUT', body: JSON.stringify(body) })
@@ -439,9 +838,11 @@ async function savePolicy() {
       notify('策略已创建')
     }
     resetForm()
-    await Promise.all([loadPolicies(), loadStats()])
+    await Promise.all([loadPolicies(), can('stats:read') ? loadStats() : Promise.resolve()])
   } catch (e) {
     formError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    savingPolicy.value = false
   }
 }
 
@@ -449,7 +850,7 @@ async function changeStatus(policy: Policy, status: string) {
   try {
     await api(`/api/admin/policies/${policy.id}/status?status=${status}`, { method: 'POST' })
     notify(`策略 ${policy.id} 已${status === 'ACTIVE' ? '启用' : '停用'}`)
-    await loadPolicies()
+    await Promise.all([loadPolicies(), can('stats:read') ? loadStats() : Promise.resolve()])
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   }
@@ -457,12 +858,24 @@ async function changeStatus(policy: Policy, status: string) {
 
 /* ---------------- 预览 ---------------- */
 
-const previewForm = reactive({ userId: 10001, totalGames: 0 })
+const previewForm = reactive({ userId: '', totalGames: 0 })
+const previewError = ref('')
 
 async function runPreview() {
+  previewError.value = ''
+  const uid = previewForm.userId.trim()
+  if (!/^[1-9]\d*$/.test(uid)) {
+    previewError.value = '请选择玩家或填写正整数用户 ID'
+    return
+  }
+  const totalGames = Number(previewForm.totalGames)
+  if (!Number.isInteger(totalGames) || totalGames < 0) {
+    previewError.value = '已打局数必须是大于等于 0 的整数'
+    return
+  }
   try {
     preview.value = await api<PreviewResult>(
-      `/api/admin/policies/preview?userId=${previewForm.userId}&totalGames=${previewForm.totalGames}`
+      `/api/admin/policies/preview?userId=${encodeURIComponent(uid)}&totalGames=${totalGames}`
     )
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
@@ -472,14 +885,16 @@ async function runPreview() {
 /* ---------------- 复盘 ---------------- */
 
 async function openReplay(handId: string) {
+  const cleanId = handId.trim()
+  if (!cleanId) return
   if (!can('hand:replay') || !canTab('replay')) {
     notify('没有对局复盘权限', 'error')
     return
   }
-  selectedHandId.value = handId
+  selectedHandId.value = cleanId
   tab.value = 'replay'
   try {
-    replay.value = await api<ReplayResult>(`/api/admin/hands/${handId}/replay`)
+    replay.value = await api<ReplayResult>(`/api/admin/hands/${encodeURIComponent(cleanId)}/replay`)
   } catch (e) {
     replay.value = null
     notify(e instanceof Error ? e.message : String(e), 'error')
@@ -639,9 +1054,13 @@ async function saveUserRoles(user: SysUser) {
 }
 
 async function saveScore(user: SysUser) {
+  if (String(scoreDraft.value).trim() === '' || !Number.isFinite(Number(scoreDraft.value))) {
+    notify('请输入有效积分', 'error')
+    return
+  }
   userBusy.value = true
   try {
-    await api(`/api/sys/users/${user.id}/score?value=${Number(scoreDraft.value)}`, { method: 'POST' })
+    await api(`/api/sys/users/${user.id}/score?value=${Math.trunc(Number(scoreDraft.value))}`, { method: 'POST' })
     notify('积分已更新')
     await refreshUserViews()
   } catch (e) {
@@ -678,6 +1097,13 @@ const onlineTables = ref<OnlineTable[]>([])
 const tableQuery = reactive({ keyword: '' })
 const tableOffset = ref(0)
 const TABLE_PAGE = 20
+
+watch(
+  () => tableQuery.keyword,
+  () => {
+    tableOffset.value = 0
+  }
+)
 
 const filteredTables = computed(() => {
   const keyword = tableQuery.keyword.trim().toLowerCase()
@@ -732,6 +1158,7 @@ function switchTab(next: Tab) {
     return
   }
   tab.value = next
+  if ((next === 'policy' || next === 'preview') && !policyPlayersLoaded.value) loadPolicyPlayers('')
   if (next === 'users') loadUsers(0)
   if (next === 'tables') loadTables()
   if (next === 'system') loadSystem()
@@ -837,6 +1264,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  setUnauthorizedHandler(null)
   stopAutoRefresh()
   if (toastTimer) window.clearTimeout(toastTimer)
 })
@@ -898,7 +1326,7 @@ onUnmounted(() => {
         </template>
       </nav>
 
-      <div class="side-status">
+      <div v-if="can('stats:read')" class="side-status">
         <div class="side-row">
           <span>干预总开关</span>
           <em :class="stats?.killSwitchEnabled ? 'warn' : 'ok'">
@@ -912,7 +1340,7 @@ onUnmounted(() => {
       </div>
 
       <div class="side-foot">
-        <button class="btn ghost block" type="button" @click="logout">退出登录</button>
+        <button class="btn ghost block" type="button" @click="logout()">退出登录</button>
       </div>
     </aside>
 
@@ -933,7 +1361,7 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <div v-if="loading && !stats" class="skeleton-grid">
+      <div v-if="loading && tab === 'overview' && can('stats:read') && !stats" class="skeleton-grid">
         <div v-for="n in 4" :key="n" class="skeleton"></div>
       </div>
 
@@ -991,7 +1419,7 @@ onUnmounted(() => {
             <div class="card">
               <header class="card-head">
                 <h2>最近对局</h2>
-                <button class="btn mini" type="button" @click="tab = 'replay'">查看全部</button>
+                <button v-if="can('hand:read')" class="btn mini" type="button" @click="switchTab('replay')">查看全部</button>
               </header>
               <table>
                 <thead>
@@ -1023,7 +1451,7 @@ onUnmounted(() => {
             <div class="card">
               <header class="card-head">
                 <h2>最近操作</h2>
-                <button class="btn mini" type="button" @click="tab = 'audit'">查看全部</button>
+                <button v-if="can('audit:read')" class="btn mini" type="button" @click="switchTab('audit')">查看全部</button>
               </header>
               <table>
                 <thead>
@@ -1049,41 +1477,54 @@ onUnmounted(() => {
         </template>
 
         <template v-if="tab === 'policy'">
+          <div class="policy-intro">
+            只需 3 步就能配置一条发牌规则：<strong>① 选给谁发</strong> → <strong>② 设概率</strong> → <strong>③ 选牌有多好</strong>。其余防刷与底层参数已设好默认值。
+          </div>
+
           <section class="card">
             <header class="card-head">
-              <h2>策略列表</h2>
+              <h2>已配置的发牌规则</h2>
               <div class="filters">
-                <input v-model="policyFilter.keyword" class="search" placeholder="搜索名称 / ID / 目标值" />
+                <input v-model="policyFilter.keyword" class="search" placeholder="搜索规则名 / 对象" />
                 <select v-model="policyFilter.status">
                   <option value="ALL">全部状态</option>
                   <option value="ACTIVE">生效中</option>
                   <option value="PAUSED">已停用</option>
                 </select>
+                <button v-if="can('policy:write')" class="btn mini primary" type="button" @click="startCreatePolicy">
+                  + 新建规则
+                </button>
               </div>
             </header>
             <table>
               <thead>
                 <tr>
-                  <th>ID</th>
-                  <th>名称</th>
-                  <th>目标</th>
-                  <th>胜率区间</th>
-                  <th>换牌</th>
-                  <th>配额</th>
-                  <th>优先级</th>
+                  <th>给谁发</th>
+                  <th>拿到好牌概率</th>
+                  <th>好牌程度</th>
+                  <th>频率限制</th>
                   <th>状态</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="policy in filteredPolicies" :key="policy.id">
-                  <td class="mono">{{ policy.id }}</td>
-                  <td>{{ policy.name }}</td>
-                  <td>{{ policy.targetType }} · {{ policy.targetValue }}</td>
-                  <td class="mono">{{ percent(policy.targetWinrateMin) }} ~ {{ percent(policy.targetWinrateMax) }}</td>
-                  <td class="mono">{{ policy.maxSwaps }}</td>
-                  <td class="mono">{{ policy.dailyQuota }}/日</td>
-                  <td class="mono">{{ policy.priority }}</td>
+                  <td>
+                    <div>{{ formatPolicyTarget(policy) }}</div>
+                    <div class="sub-meta">{{ policy.name }} · #{{ policy.id }}</div>
+                  </td>
+                  <td>
+                    <div class="mono">{{ percent(policy.hitRate ?? 1) }}</div>
+                    <div class="sub-meta">{{ hitOutOfTenLabel((policy.hitRate ?? 1) * 100) }}</div>
+                  </td>
+                  <td>
+                    <div>{{ strengthLevelLabel(policy.targetWinrateMin, policy.targetWinrateMax) }}</div>
+                    <div class="sub-meta mono">胜率 {{ percent(policy.targetWinrateMin) }} ~ {{ percent(policy.targetWinrateMax) }}</div>
+                  </td>
+                  <td>
+                    <div>{{ formatFreqText(policy.cooldownWindow, policy.cooldownMax) }}</div>
+                    <div class="sub-meta">单人日上限 {{ policy.dailyQuota }} 次</div>
+                  </td>
                   <td>
                     <span :class="['tag', policy.active ? 'on' : 'off']">
                       {{ policy.active ? '生效中' : '已停用' }}
@@ -1102,53 +1543,263 @@ onUnmounted(() => {
                   </td>
                 </tr>
                 <tr v-if="!filteredPolicies.length">
-                  <td colspan="9" class="empty">没有符合条件的策略</td>
+                  <td colspan="6" class="empty">还没有配置规则，直接在下方 3 步创建一条即可</td>
                 </tr>
               </tbody>
             </table>
           </section>
 
-          <section v-if="can('policy:write')" class="card">
+          <section v-if="can('policy:write')" ref="policyFormCardRef" class="card">
             <header class="card-head">
-              <h2>{{ editingId ? `编辑策略 #${editingId}` : '新建策略' }}</h2>
-              <span class="badge muted">同目标类型不允许重叠</span>
+              <h2>{{ editingId ? `修改规则 #${editingId}` : '3 步配置发牌规则' }}</h2>
+              <span class="badge muted">同对象规则不能同时启用两份</span>
             </header>
 
             <p v-if="formError" class="alert">{{ formError }}</p>
 
-            <div class="form-grid">
-              <label>名称<input v-model="form.name" /></label>
-              <label>游戏<input v-model="form.gameCode" /></label>
-              <label>
-                目标类型
-                <select v-model="form.targetType">
-                  <option value="NEWBIE">NEWBIE（前 N 局）</option>
-                  <option value="USER">USER（指定用户）</option>
-                </select>
-              </label>
-              <label>目标值<input v-model="form.targetValue" /></label>
-              <label>胜率下限<input v-model.number="form.winrateMin" type="number" step="0.01" min="0" max="1" /></label>
-              <label>胜率上限<input v-model.number="form.winrateMax" type="number" step="0.01" min="0" max="1" /></label>
-              <label>换牌上限<input v-model.number="form.maxSwaps" type="number" min="0" max="17" /></label>
-              <label>冷却窗口（局）<input v-model.number="form.cooldownWindow" type="number" min="0" /></label>
-              <label>窗口内最多命中<input v-model.number="form.cooldownMax" type="number" min="0" /></label>
-              <label>每日配额<input v-model.number="form.dailyQuota" type="number" min="0" /></label>
-              <label>优先级<input v-model.number="form.priority" type="number" min="0" /></label>
-              <label>
-                初始状态
-                <select v-model="form.status">
-                  <option value="ACTIVE">立即生效</option>
-                  <option value="PAUSED">暂不生效</option>
-                </select>
-              </label>
+            <div class="policy-section">
+              <div class="section-title">第 1 步：给谁发好牌？</div>
+              <div class="step-cards">
+                <button
+                  type="button"
+                  :class="['choice-card', { active: form.targetType === 'NEWBIE' }]"
+                  @click="selectTargetType('NEWBIE')"
+                >
+                  <div class="choice-top">
+                    <strong>新手玩家</strong>
+                    <span class="choice-badge">前 N 局</span>
+                  </div>
+                  <p>刚注册不久的新手前几局照顾一下</p>
+                </button>
+                <button
+                  type="button"
+                  :class="['choice-card', { active: form.targetType === 'USER' }]"
+                  @click="selectTargetType('USER')"
+                >
+                  <div class="choice-top">
+                    <strong>指定玩家</strong>
+                    <span class="choice-badge">点选</span>
+                  </div>
+                  <p>从账号列表勾选特定玩家生效</p>
+                </button>
+                <button
+                  type="button"
+                  :class="['choice-card', { active: form.targetType === 'ALL' }]"
+                  @click="selectTargetType('ALL')"
+                >
+                  <div class="choice-top">
+                    <strong>全部玩家</strong>
+                    <span class="choice-badge">全服</span>
+                  </div>
+                  <p>大厅所有真人玩家统一按概率生效</p>
+                </button>
+              </div>
+
+              <div v-if="form.targetType === 'NEWBIE'" class="newbie-quick">
+                <span class="preset-label">保护局数：</span>
+                <button
+                  v-for="n in newbieQuickGames"
+                  :key="n"
+                  type="button"
+                  :class="['btn mini pill-btn', { active: String(form.targetValue) === String(n) }]"
+                  @click="form.targetValue = String(n)"
+                >
+                  前 {{ n }} 局
+                </button>
+                <label class="inline-num">
+                  自定义前
+                  <input v-model="form.targetValue" type="number" min="1" />
+                  局
+                </label>
+              </div>
+
+              <div v-else-if="form.targetType === 'USER'" class="player-picker">
+                <div class="picker-head">
+                  <span class="picker-title">勾选生效玩家（已选 {{ selectedPlayerIds.length }} 位）</span>
+                  <button
+                    v-if="selectedPlayerIds.length"
+                    class="btn mini ghost"
+                    type="button"
+                    @click="clearSelectedPlayers"
+                  >
+                    清空已选
+                  </button>
+                </div>
+
+                <div class="selected-players">
+                  <span v-for="id in selectedPlayerIds" :key="id" class="player-chip">
+                    <span>{{ formatPlayerChip(id) }}</span>
+                    <button type="button" class="chip-close" @click="removeSelectedPlayer(id)">×</button>
+                  </span>
+                  <span v-if="!selectedPlayerIds.length" class="field-hint">
+                    请在下方点击玩家名字勾选（支持多选）
+                  </span>
+                </div>
+
+                <div class="picker-toolbar">
+                  <input
+                    v-model="policyPlayerKeyword"
+                    placeholder="搜索玩家昵称 / 用户名 / ID"
+                    @keyup.enter="loadPolicyPlayers()"
+                  />
+                  <button class="btn mini" type="button" :disabled="policyPlayersLoading" @click="loadPolicyPlayers()">
+                    {{ policyPlayersLoading ? '加载中...' : '搜索' }}
+                  </button>
+                </div>
+
+                <div class="picker-list">
+                  <button
+                    v-for="player in policyPlayers"
+                    :key="player.id"
+                    type="button"
+                    :class="['picker-item', { selected: selectedPlayerIds.includes(player.id) }]"
+                    @click="togglePlayerSelection(player)"
+                  >
+                    <span class="picker-check">{{ selectedPlayerIds.includes(player.id) ? '✓' : '' }}</span>
+                    <span class="picker-main">
+                      <strong>{{ player.nickname }}</strong>
+                      <span class="mono">@{{ player.username }} · #{{ player.id }}</span>
+                    </span>
+                    <span class="picker-meta">
+                      <span v-if="player.status === 'BANNED'" class="tag warn">封禁</span>
+                      <span class="mono">积分 {{ player.score }}</span>
+                    </span>
+                  </button>
+                  <div v-if="!policyPlayersLoading && !policyPlayers.length" class="empty">
+                    没有找到匹配的账号，请更换关键词再搜
+                  </div>
+                </div>
+              </div>
+
+              <p v-else class="all-hint">✓ 已选择对全部斗地主玩家生效，无需额外填写。</p>
+            </div>
+
+            <div class="policy-section">
+              <div class="section-title">第 2 步：多大概率拿到好牌？</div>
+              <div class="prob-hero">
+                <strong class="prob-num">{{ form.hitRatePct }}%</strong>
+                <span>{{ hitPerTenText }}</span>
+              </div>
+
+              <div class="quick-pills">
+                <button
+                  v-for="opt in probQuickOptions"
+                  :key="opt.value"
+                  type="button"
+                  :class="['btn mini pill-btn', { active: Number(form.hitRatePct) === opt.value }]"
+                  @click="form.hitRatePct = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <div class="range-row">
+                <input v-model.number="form.hitRatePct" type="range" min="1" max="100" step="1" />
+                <input v-model.number="form.hitRatePct" class="pct-input" type="number" min="1" max="100" step="1" />
+                <span class="unit">%</span>
+              </div>
+
+              <div class="quick-pills freq-row">
+                <span class="preset-label">防连刷：</span>
+                <button
+                  v-for="preset in freqPresets"
+                  :key="preset.key"
+                  type="button"
+                  :class="['btn mini pill-btn', { active: activeFreqKey === preset.key }]"
+                  @click="selectFreqPreset(preset)"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="policy-section">
+              <div class="section-title">第 3 步：牌好到什么程度？</div>
+              <div class="step-cards">
+                <button
+                  v-for="tier in strengthTiers"
+                  :key="tier.key"
+                  type="button"
+                  :class="['choice-card', { active: activeStrengthKey === tier.key }]"
+                  @click="selectStrengthTier(tier)"
+                >
+                  <div class="choice-top">
+                    <strong>{{ tier.label }}</strong>
+                    <span class="choice-badge">{{ tier.badge }}</span>
+                  </div>
+                  <p>{{ tier.desc }}</p>
+                </button>
+              </div>
+            </div>
+
+            <div class="policy-summary-box">
+              <div class="summary-title">最终效果预览</div>
+              <p>{{ policySummary }}</p>
             </div>
 
             <div class="form-foot">
-              <button class="btn primary" type="button" @click="savePolicy">
-                {{ editingId ? '保存修改' : '创建策略' }}
+              <label class="inline-check">
+                <input v-model="policyActiveChecked" type="checkbox" />
+                <span>保存后立即生效</span>
+              </label>
+              <button class="btn primary" type="button" :disabled="savingPolicy" @click="savePolicy">
+                {{ savingPolicy ? '保存中...' : (editingId ? '保存修改' : (policyActiveChecked ? '保存并生效' : '保存为停用')) }}
               </button>
-              <button v-if="editingId" class="btn" type="button" @click="resetForm">取消编辑</button>
-              <span class="tip">胜率区间越窄、换牌次数越少，越不容易被玩家察觉。</span>
+              <button v-if="editingId" class="btn" type="button" :disabled="savingPolicy" @click="resetForm">取消编辑</button>
+            </div>
+
+            <div class="policy-section advanced-box">
+              <button class="advanced-toggle" type="button" @click="showAdvancedPolicy = !showAdvancedPolicy">
+                <span>高级微调（一般不用改）</span>
+                <span class="advanced-brief">
+                  胜率 {{ form.winrateMinPct }}%~{{ form.winrateMaxPct }}% · 换牌 ≤{{ form.maxSwaps }} 张 · {{ formatFreqText(form.cooldownWindow, form.cooldownMax) }}
+                  <strong>{{ showAdvancedPolicy ? '收起 ▲' : '展开 ▼' }}</strong>
+                </span>
+              </button>
+
+              <div v-if="showAdvancedPolicy" class="form-grid advanced-grid">
+                <label>
+                  规则名称（可留空自动生成）
+                  <input v-model="form.name" :placeholder="autoPolicyName" />
+                </label>
+                <label>
+                  期望胜率下限（%）
+                  <input v-model.number="form.winrateMinPct" type="number" min="0" max="100" step="1" />
+                </label>
+                <label>
+                  期望胜率上限（%）
+                  <input v-model.number="form.winrateMaxPct" type="number" min="0" max="100" step="1" />
+                </label>
+                <label>
+                  单局最多换牌（张）
+                  <input v-model.number="form.maxSwaps" type="number" min="0" max="17" />
+                </label>
+                <label>
+                  冷却窗口（局）
+                  <input v-model.number="form.cooldownWindow" type="number" min="1" />
+                </label>
+                <label>
+                  窗口内最多命中（次）
+                  <input v-model.number="form.cooldownMax" type="number" min="0" />
+                </label>
+                <label>
+                  单玩家每日上限（次）
+                  <input v-model.number="form.dailyQuota" type="number" min="0" />
+                </label>
+                <label>
+                  优先级（数字越小越优先）
+                  <input v-model.number="form.priority" type="number" min="0" />
+                </label>
+                <label>
+                  适用游戏
+                  <select v-model="form.gameCode">
+                    <option value="ddzz">斗地主 (ddzz)</option>
+                    <option v-if="form.gameCode && form.gameCode !== 'ddzz'" :value="form.gameCode">
+                      {{ form.gameCode }}
+                    </option>
+                  </select>
+                </label>
+              </div>
             </div>
           </section>
         </template>
@@ -1158,9 +1809,19 @@ onUnmounted(() => {
             <header class="card-head">
               <h2>命中预览</h2>
             </header>
-            <p class="desc">给定用户与已打局数，计算当前会命中哪条策略。</p>
-            <div class="form-grid narrow">
-              <label>用户 ID<input v-model.number="previewForm.userId" type="number" /></label>
+            <p class="desc">选择玩家（或输入用户 ID）与已打局数，模拟计算该玩家开局时会命中哪条发牌策略。</p>
+            <p v-if="previewError" class="alert">{{ previewError }}</p>
+            <div class="form-grid policy-grid-3">
+              <label>
+                选择已有玩家
+                <select v-model="previewForm.userId">
+                  <option value="">请从列表选择或右侧手填</option>
+                  <option v-for="player in policyPlayers" :key="player.id" :value="player.id">
+                    {{ player.nickname }} (@{{ player.username }} · #{{ player.id }})
+                  </option>
+                </select>
+              </label>
+              <label>用户 ID<input v-model.trim="previewForm.userId" placeholder="正整数用户 ID" /></label>
               <label>已打局数<input v-model.number="previewForm.totalGames" type="number" min="0" /></label>
             </div>
             <button class="btn primary" type="button" @click="runPreview">计算</button>
@@ -1184,10 +1845,12 @@ onUnmounted(() => {
                   </div>
                   <span>{{ percent(preview.targetWinrate?.[1] ?? 0) }}</span>
                 </div>
-                <p class="result-line">最多置换 {{ preview.maxSwaps }} 次牌</p>
+                <p class="result-line">拿到好牌概率 {{ percent(preview.hitRate ?? 1) }} · 最多置换 {{ preview.maxSwaps }} 张牌</p>
               </template>
               <p v-else class="result-title">不会命中任何策略，本局纯随机发牌</p>
-              <p class="tip">总开关：{{ preview.killSwitchEnabled ? '开启' : '已关闭' }}</p>
+              <p class="tip">
+                总开关：{{ preview.killSwitchEnabled ? '开启（正常按策略生效）' : '已关闭（所有策略暂停，全部纯随机发牌）' }}
+              </p>
             </div>
           </section>
         </template>
@@ -1221,7 +1884,7 @@ onUnmounted(() => {
                 <button class="btn mini" type="button" :disabled="handOffset === 0" @click="loadHands(Math.max(0, handOffset - HAND_PAGE))">
                   上一页
                 </button>
-                <span class="mono">{{ handOffset + 1 }} - {{ Math.min(handOffset + HAND_PAGE, handTotal) }}</span>
+                <span class="mono">{{ handTotal ? handOffset + 1 : 0 }} - {{ Math.min(handOffset + HAND_PAGE, handTotal) }}</span>
                 <button
                   class="btn mini"
                   type="button"
@@ -1255,7 +1918,7 @@ onUnmounted(() => {
 
                 <div v-for="(hand, index) in replay.hands" :key="`${index}-seat`" class="hand-block">
                   <p class="hand-title">
-                    座位 {{ index }}
+                    {{ replaySeatLabel(index, replay) }}（座位 {{ index }}）
                     <span v-if="index === replay.landlordSeat" class="tag on">地主</span>
                   </p>
                   <div class="cards">
@@ -1472,7 +2135,7 @@ onUnmounted(() => {
               <button class="btn mini" type="button" :disabled="userOffset === 0" @click="loadUsers(Math.max(0, userOffset - USER_PAGE))">
                 上一页
               </button>
-              <span class="mono">{{ userOffset + 1 }} - {{ Math.min(userOffset + USER_PAGE, userTotal) }} / {{ userTotal }}</span>
+              <span class="mono">{{ userTotal ? userOffset + 1 : 0 }} - {{ Math.min(userOffset + USER_PAGE, userTotal) }} / {{ userTotal }}</span>
               <button
                 class="btn mini"
                 type="button"
@@ -1634,7 +2297,7 @@ onUnmounted(() => {
               <button class="btn mini" type="button" :disabled="audit.offset === 0" @click="loadAudit(Math.max(0, audit.offset - audit.limit))">
                 上一页
               </button>
-              <span class="mono">{{ audit.offset + 1 }} - {{ Math.min(audit.offset + audit.limit, audit.total) }} / {{ audit.total }}</span>
+              <span class="mono">{{ audit.total ? audit.offset + 1 : 0 }} - {{ Math.min(audit.offset + audit.limit, audit.total) }} / {{ audit.total }}</span>
               <button
                 class="btn mini"
                 type="button"
@@ -2919,6 +3582,454 @@ select:focus {
   cursor: pointer;
 }
 
+.policy-intro {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(230, 181, 102, 0.08);
+  border: 1px solid rgba(230, 181, 102, 0.22);
+  color: #cfd8e3;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.policy-intro strong {
+  color: #f3d49a;
+}
+
+.sub-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #6f7d8c;
+}
+
+.preset-bar,
+.tier-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.preset-label {
+  font-size: 12px;
+  color: #8f9dad;
+}
+
+.preset-btn {
+  border-color: rgba(230, 181, 102, 0.28);
+  color: #f3d49a;
+}
+
+.policy-section {
+  padding: 14px;
+  margin-bottom: 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.section-title {
+  margin-bottom: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f3d49a;
+}
+
+.policy-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.span-2 {
+  grid-column: span 2;
+}
+
+.field-hint {
+  font-size: 11px;
+  color: #6f7d8c;
+  line-height: 1.4;
+}
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.range-row input[type='range'] {
+  flex: 1;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  accent-color: #e6b566;
+}
+
+.pct-input {
+  width: 78px;
+}
+
+.unit {
+  font-size: 12.5px;
+  color: #8f9dad;
+}
+
+.winrate-preview-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.field-label-inline {
+  font-size: 11.5px;
+  color: #8f9dad;
+}
+
+.winrate-bar.compact {
+  margin-top: 0;
+}
+
+.advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #e9eef5;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.advanced-brief {
+  font-size: 12px;
+  font-weight: 400;
+  color: #8f9dad;
+}
+
+.advanced-brief strong {
+  margin-left: 8px;
+  color: #f3d49a;
+}
+
+.advanced-grid {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+.policy-summary-box {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(67, 209, 124, 0.07);
+  border: 1px solid rgba(67, 209, 124, 0.24);
+}
+
+.policy-summary-box .summary-title {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6ee7a8;
+}
+
+.policy-summary-box p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #dce6f0;
+  line-height: 1.55;
+}
+
+.player-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(11, 16, 23, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.picker-title {
+  font-size: 12px;
+  color: #f3d49a;
+  font-weight: 600;
+}
+
+.selected-players {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.player-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(230, 181, 102, 0.14);
+  border: 1px solid rgba(230, 181, 102, 0.35);
+  color: #f3d49a;
+  font-size: 12px;
+}
+
+.chip-close {
+  border: none;
+  background: transparent;
+  color: #f3d49a;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.picker-toolbar input {
+  flex: 1;
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.picker-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+  color: #dce6f0;
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.picker-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.picker-item.selected {
+  background: rgba(230, 181, 102, 0.1);
+  border-color: rgba(230, 181, 102, 0.38);
+}
+
+.picker-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  font-size: 11px;
+  color: #2a1c08;
+}
+
+.picker-item.selected .picker-check {
+  background: #e6b566;
+  border-color: #e6b566;
+  font-weight: 700;
+}
+
+.picker-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.picker-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.step-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.choice-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(11, 16, 23, 0.68);
+  color: #dce6f0;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.choice-card:hover {
+  border-color: rgba(230, 181, 102, 0.35);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.choice-card.active {
+  border-color: #e6b566;
+  background: rgba(230, 181, 102, 0.12);
+}
+
+.choice-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.choice-top strong {
+  font-size: 13.5px;
+  color: #f4f7fb;
+}
+
+.choice-card.active .choice-top strong {
+  color: #f3d49a;
+}
+
+.choice-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #9fb0c2;
+}
+
+.choice-card.active .choice-badge {
+  background: rgba(230, 181, 102, 0.22);
+  color: #f3d49a;
+}
+
+.choice-card p {
+  margin: 0;
+  font-size: 12px;
+  color: #8f9dad;
+  line-height: 1.45;
+}
+
+.newbie-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.inline-num {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  font-size: 12px;
+  color: #9fb0c2;
+}
+
+.inline-num input {
+  width: 68px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.all-hint {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: #6ee7a8;
+}
+
+.prob-hero {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: #cfd8e3;
+  font-size: 13px;
+}
+
+.prob-num {
+  font-size: 26px;
+  line-height: 1;
+  color: #f3d49a;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.freq-row {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.pill-btn.active {
+  background: rgba(230, 181, 102, 0.18);
+  border-color: #e6b566;
+  color: #f3d49a;
+  font-weight: 600;
+}
+
+.inline-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #dce6f0;
+  cursor: pointer;
+}
+
+.inline-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: #e6b566;
+}
+
+.advanced-box {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: 1fr;
@@ -2936,10 +4047,21 @@ select:focus {
 
   .kpis,
   .form-grid,
+  .policy-grid-3,
+  .step-cards,
   .split,
   .replay-split,
   .skeleton-grid {
     grid-template-columns: 1fr;
+  }
+
+  .span-2 {
+    grid-column: span 1;
+  }
+
+  .advanced-toggle {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 </style>

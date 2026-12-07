@@ -15,10 +15,16 @@ public final class Deck {
             "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2"
     };
 
+    private static final List<Card> FULL = buildFull();
+
     private Deck() {
     }
 
     public static List<Card> full() {
+        return FULL;
+    }
+
+    private static List<Card> buildFull() {
         List<Card> cards = new ArrayList<>(SIZE);
         for (char suit : SUITS) {
             for (String rank : RANKS) {

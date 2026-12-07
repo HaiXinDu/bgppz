@@ -15,7 +15,9 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
                         List<SeatView> seats, int currentSeat, int landlordSeat,
                         List<String> lastPlay, int lastPlayType, int lastPlaySeat, long deadline,
                         List<String> bottomCards, Integer multiplier, String handId, int winnerSeat,
-                        int bombCount, String spring, List<Integer> deltas, List<ActionView> actions) {
+                        int bombCount, String spring, List<Integer> deltas, List<ActionView> actions,
+                        long serverTime, int highestBid,
+                        int roundNo, String seedCommit, String serverSeed, List<SwapView> swaps) {
 
     public static TableView of(Table table, long now) {
         HandRuntime hand = table.hand();
@@ -26,15 +28,17 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
             List<String> cards = reveal
                     ? hand.state().handOf(seat.no()).stream().map(Card::code).toList()
                     : List.of();
+            boolean aiBot = seat.userId() != null && seat.userId() < 0;
             seatViews.add(new SeatView(seat.no(), seat.nickname(), seat.occupied(),
                     seat.ready(), seat.online(), seat.robot(), seat.score(),
-                    hand == null ? 0 : hand.state().handSizeOf(seat.no()), cards));
+                    hand == null ? 0 : hand.state().handSizeOf(seat.no()), cards, aiBot));
         }
 
         if (hand == null) {
             return new TableView(table.id(), table.roomCode(), table.status().name(),
                     table.baseScore(), seatViews, -1, -1, List.of(), 0, -1, 0,
-                    List.of(), null, null, -1, 0, null, List.of(), List.of());
+                    List.of(), null, null, -1, 0, null, List.of(), List.of(), now, 0,
+                    table.roundNo(), null, null, List.of());
         }
 
         HandState state = hand.state();
@@ -54,21 +58,37 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
                 .map(action -> new ActionView(action.type(), action.seat(), action.score(), action.cards()))
                 .toList();
 
+        int roundNo = hand.deal().roundNo();
+        String seedCommit = hand.deal().serverSeedCommit();
+        String serverSeed = reveal ? hand.deal().serverSeed() : null;
+        List<SwapView> swaps = reveal
+                ? hand.deal().swaps().stream().map(SwapView::of).toList()
+                : List.of();
+
         return new TableView(table.id(), table.roomCode(), state.status().name(), table.baseScore(),
                 seatViews, state.currentSeat(), state.landlordSeat(), lastCards, lastType,
                 state.lastPlaySeat(), hand.turnDeadline(), bottom, multiplier,
                 String.valueOf(hand.handId()), state.winnerSeat(), state.bombCount(),
-                state.springTag(), deltas, actions);
+                state.springTag(), deltas, actions, now, state.highestBid(),
+                roundNo, seedCommit, serverSeed, swaps);
     }
 
     public record SeatView(int seat, String nickname, boolean occupied, boolean ready,
                            boolean online, boolean robot, int score, int handSize,
-                           List<String> cards) {
+                           List<String> cards, boolean aiBot) {
     }
 
     /**
      * 本局动作流水（叫分、出牌、不出），用于前端还原记牌器、身份气泡与出牌轨迹。
      */
     public record ActionView(String type, int seat, int score, List<String> cards) {
+    }
+
+    public record SwapView(int targetSeat, String targetOut, int donorSeat, String donorIn) {
+
+        public static SwapView of(com.wz.deal.Swap swap) {
+            return new SwapView(swap.targetSeat(), swap.targetOut().code(),
+                    swap.donorSeat(), swap.donorIn().code());
+        }
     }
 }

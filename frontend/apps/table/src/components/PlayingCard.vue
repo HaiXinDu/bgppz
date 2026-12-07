@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-const props = defineProps<{ code: string; selected?: boolean; small?: boolean }>()
+const props = defineProps<{ code: string; selected?: boolean; preview?: boolean; small?: boolean }>()
 
 const SUITS: Record<string, { symbol: string; red: boolean }> = {
   S: { symbol: '♠', red: false },
@@ -34,6 +34,7 @@ const parsed = computed(() => {
     class="card"
     :class="{
       selected,
+      preview,
       small,
       red: parsed.red,
       joker: parsed.joker,
@@ -108,7 +109,15 @@ const parsed = computed(() => {
     0 0 0 2px rgba(232, 185, 105, 0.75),
     0 18px 28px rgba(0, 0, 0, 0.45),
     0 0 24px rgba(232, 185, 105, 0.35);
-  z-index: 90;
+}
+
+.card.preview:not(.selected) {
+  --lift: -16px;
+  border-color: rgba(232, 185, 105, 0.85);
+  filter: brightness(1.04);
+  box-shadow:
+    0 0 0 1px rgba(232, 185, 105, 0.6),
+    0 14px 24px rgba(0, 0, 0, 0.42);
 }
 
 .card:focus-visible {

@@ -81,7 +81,10 @@ public class RbacRepository {
 
     public long countUsersWithRole(String roleCode) {
         Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM rbac_user_role WHERE role_code = ?", Long.class, roleCode);
+                "SELECT COUNT(DISTINCT ur.user_id) FROM rbac_user_role ur "
+                        + "JOIN app_user u ON u.id = ur.user_id "
+                        + "WHERE ur.role_code = ? AND u.status = 'ACTIVE'",
+                Long.class, roleCode);
         return count == null ? 0 : count;
     }
 

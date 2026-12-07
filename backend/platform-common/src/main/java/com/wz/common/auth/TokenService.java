@@ -12,7 +12,11 @@ public interface TokenService {
 
     Optional<Identity> verify(String token);
 
-    record Identity(long userId, String nickname, String role) {
+    record Identity(long userId, String nickname, String role, long issuedAtMillis) {
+
+        public Identity(long userId, String nickname, String role) {
+            this(userId, nickname, role, 0L);
+        }
 
         public boolean admin() {
             return "ADMIN".equals(role) || "SUPER_ADMIN".equals(role);

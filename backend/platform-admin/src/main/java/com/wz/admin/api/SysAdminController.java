@@ -11,13 +11,16 @@ import com.wz.common.exception.BizException;
 import com.wz.common.rbac.RbacPermissions;
 import com.wz.common.rbac.RbacRoles;
 import com.wz.common.rbac.RequirePermission;
+import com.wz.room.cluster.TableLock;
 import com.wz.room.model.Seat;
 import com.wz.room.model.Table;
 import com.wz.room.service.TableBroadcaster;
 import com.wz.room.service.TableRegistry;
 import com.wz.room.service.TableService;
 import com.wz.room.snapshot.TableSnapshotStore;
+import com.wz.score.ScoreBoard;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,22 +52,27 @@ public class SysAdminController {
     private final PolicyRepository policyRepository;
     private final TableRegistry tableRegistry;
     private final TableSnapshotStore snapshotStore;
+    private final TableLock tableLock;
     private final TableBroadcaster broadcaster;
     private final PasswordResetService passwordResetService;
     private final RbacService rbacService;
+    private final ScoreBoard scoreBoard;
 
     public SysAdminController(UserRepository userRepository, HandAdminRepository handAdminRepository,
                               PolicyRepository policyRepository, TableRegistry tableRegistry,
-                              TableSnapshotStore snapshotStore, TableBroadcaster broadcaster,
-                              PasswordResetService passwordResetService, RbacService rbacService) {
+                              TableSnapshotStore snapshotStore, TableLock tableLock,
+                              TableBroadcaster broadcaster, PasswordResetService passwordResetService,
+                              RbacService rbacService, ScoreBoard scoreBoard) {
         this.userRepository = userRepository;
         this.handAdminRepository = handAdminRepository;
         this.policyRepository = policyRepository;
         this.tableRegistry = tableRegistry;
         this.snapshotStore = snapshotStore;
+        this.tableLock = tableLock;
         this.broadcaster = broadcaster;
         this.passwordResetService = passwordResetService;
         this.rbacService = rbacService;
+        this.scoreBoard = scoreBoard;
     }
 
     @GetMapping("/users")
@@ -108,6 +116,7 @@ public class SysAdminController {
 
     @PostMapping("/users/{id}/status")
     @RequirePermission(RbacPermissions.USER_WRITE)
+    @Transactional
     public ApiResult<Void> changeStatus(@PathVariable("id") long id,
                                         @RequestParam String status,
                                         @RequestParam(required = false) String reason,
@@ -117,6 +126,7 @@ public class SysAdminController {
         }
         long actor = actorId(request);
         require(id);
+        requireCanManageTarget(actor, id);
         if (id == actor && "BANNED".equals(status)) {
             throw new BizException(ErrorCode.ILLEGAL_STATE, "不能封禁自己");
         }
@@ -159,11 +169,14 @@ public class SysAdminController {
 
     @PostMapping("/users/{id}/score")
     @RequirePermission(RbacPermissions.USER_WRITE)
+    @Transactional
     public ApiResult<Void> setScore(@PathVariable("id") long id,
                                     @RequestParam int value,
                                     HttpServletRequest request) {
         UserRepository.UserRow row = require(id);
+        requireCanManageTarget(actorId(request), id);
         userRepository.updateScore(id, value);
+        scoreBoard.setScore("ddzz", id, value);
         policyRepository.auditUser(id, actorName(request), "USER_SCORE",
                 row.score() + " -> " + value);
         return ApiResult.ok();
@@ -174,6 +187,7 @@ public class SysAdminController {
     public ApiResult<Map<String, Object>> resetPassword(@PathVariable("id") long id,
                                                         HttpServletRequest request) {
         UserRepository.UserRow row = require(id);
+        requireCanManageTarget(actorId(request), id);
         if (row.email() == null || row.email().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "该账号未绑定邮箱，无法发送密码重置邮件");
         }
@@ -217,10 +231,15 @@ public class SysAdminController {
     @PostMapping("/tables/{id}/dissolve")
     @RequirePermission(RbacPermissions.TABLE_DISSOLVE)
     public ApiResult<Void> dissolve(@PathVariable("id") long tableId, HttpServletRequest request) {
-        if (tableRegistry.remove(tableId).isEmpty()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "牌桌不在线");
-        }
-        snapshotStore.delete(tableId);
+        tableLock.withLock(tableId, () -> {
+            boolean existedLocal = tableRegistry.remove(tableId).isPresent();
+            boolean existedSnapshot = snapshotStore.find(tableId).isPresent();
+            if (!existedLocal && !existedSnapshot) {
+                throw new BizException(ErrorCode.NOT_FOUND, "牌桌不在线");
+            }
+            snapshotStore.delete(tableId);
+            return null;
+        });
         broadcaster.broadcast(tableId, new TableService.TableEvent("DISSOLVED",
                 Map.of("message", "牌桌已被管理员解散")));
         policyRepository.auditUser(0L, actorName(request), "TABLE_DISSOLVE", String.valueOf(tableId));
@@ -244,6 +263,16 @@ public class SysAdminController {
         return ApiResult.ok(body);
     }
 
+    private void requireCanManageTarget(long actorId, long targetId) {
+        if (actorId == targetId) {
+            return;
+        }
+        if (rbacService.isAdminUser(targetId)
+                && !rbacService.rolesOf(actorId).contains(RbacRoles.SUPER_ADMIN)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权操作后台管理员账号");
+        }
+    }
+
     private UserRepository.UserRow require(long id) {
         return userRepository.findById(id)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "用户不存在"));
@@ -256,7 +285,10 @@ public class SysAdminController {
 
     private String actorName(HttpServletRequest request) {
         Object value = request.getAttribute("nickname");
-        return value == null ? "unknown" : String.valueOf(value);
+        Object idValue = request.getAttribute("userId");
+        String name = value == null ? "unknown" : String.valueOf(value);
+        String actor = idValue instanceof Long id ? name + "#" + id : name;
+        return actor.length() > 64 ? actor.substring(0, 64) : actor;
     }
 
     private Map<String, Object> view(UserRepository.UserRow row, Collection<String> roles) {

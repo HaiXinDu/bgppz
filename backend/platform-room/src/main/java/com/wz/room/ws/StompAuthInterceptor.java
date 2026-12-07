@@ -53,6 +53,9 @@ public class StompAuthInterceptor implements ChannelInterceptor {
         if (accountGuard != null && !accountGuard.isActive(identity.userId())) {
             throw new MessagingException("账号已被封禁");
         }
+        if (accountGuard != null && !accountGuard.isTokenValid(identity.userId(), identity.issuedAtMillis())) {
+            throw new MessagingException("登录已失效，请重新登录");
+        }
 
         Map<String, Object> attributes = accessor.getSessionAttributes();
         if (attributes == null) {

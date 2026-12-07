@@ -7,7 +7,7 @@ package com.wz.ai.feature;
 public record HandFeatures(int jokers, int twos, int aces, int rounds) {
 
     public String bucketKey() {
-        return jokers + "-" + cap(twos) + "-" + cap(aces) + "-" + roundBucket(rounds);
+        return Math.min(Math.max(jokers, 0), 2) + "-" + cap(twos) + "-" + cap(aces) + "-" + roundBucket(rounds);
     }
 
     private static int cap(int value) {

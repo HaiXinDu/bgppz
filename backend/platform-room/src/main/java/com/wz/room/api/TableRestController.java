@@ -34,7 +34,7 @@ public class TableRestController {
 
     @PostMapping
     public ApiResult<TableView> create(@RequestParam(defaultValue = "1") int baseScore) {
-        Table table = tableService.createTable(baseScore);
+        Table table = tableService.createTable(baseScore(baseScore));
         return ApiResult.ok(tableService.view(table.id()));
     }
 
@@ -46,10 +46,23 @@ public class TableRestController {
                                              HttpServletRequest http) {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
-        long tableId = tableService.matchTableId(baseScore);
-        TableService.JoinResult result = tableLock.withLock(tableId, () ->
-                tableService.join(tableId, userId, nickname(http), null));
-        return ApiResult.ok(JoinResponse.of(result));
+        for (int attempt = 0; attempt < 5; attempt++) {
+            long tableId = tableService.matchTableId(baseScore);
+            try {
+                TableService.JoinResult result = tableLock.withLock(tableId, () ->
+                        tableService.join(tableId, userId, nickname(http), null));
+                return ApiResult.ok(JoinResponse.of(result));
+            } catch (BizException ex) {
+                ErrorCode code = ex.getErrorCode();
+                boolean retryable = code == ErrorCode.TABLE_FULL
+                        || code == ErrorCode.ILLEGAL_STATE
+                        || code == ErrorCode.NOT_FOUND;
+                if (!retryable || attempt == 4) {
+                    throw ex;
+                }
+            }
+        }
+        throw new BizException(ErrorCode.TABLE_FULL);
     }
 
     /**
@@ -118,8 +131,8 @@ public class TableRestController {
 
     private int baseScore(Integer requested) {
         int baseScore = requested == null ? 1 : requested;
-        if (baseScore <= 0) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "底分必须大于 0");
+        if (baseScore <= 0 || baseScore > 100) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "底分必须在 1 到 100 之间");
         }
         return baseScore;
     }

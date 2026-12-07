@@ -3,6 +3,7 @@ package com.wz.room.model;
 import com.wz.ai.bot.BotLevel;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -14,22 +15,30 @@ public final class Table {
     private final List<Seat> seats;
     private final boolean matchable;
     private final BotLevel botLevel;
-    private TableStatus status = TableStatus.WAITING;
-    private HandRuntime hand;
-    private int roundNo;
-    private long waitingSince;
+    private final boolean practice;
+    private volatile TableStatus status = TableStatus.WAITING;
+    private volatile HandRuntime hand;
+    private volatile int roundNo;
+    private volatile long waitingSince;
+    private volatile long lastSyncedAt;
 
     public Table(long id, String roomCode, int baseScore, int seatCount) {
-        this(id, roomCode, baseScore, seatCount, false, BotLevel.NORMAL);
+        this(id, roomCode, baseScore, seatCount, false, BotLevel.NORMAL, false);
     }
 
     public Table(long id, String roomCode, int baseScore, int seatCount,
                  boolean matchable, BotLevel botLevel) {
+        this(id, roomCode, baseScore, seatCount, matchable, botLevel, false);
+    }
+
+    public Table(long id, String roomCode, int baseScore, int seatCount,
+                 boolean matchable, BotLevel botLevel, boolean practice) {
         this.id = id;
         this.roomCode = roomCode;
         this.baseScore = baseScore;
         this.matchable = matchable;
         this.botLevel = botLevel == null ? BotLevel.NORMAL : botLevel;
+        this.practice = practice;
         this.waitingSince = System.currentTimeMillis();
         this.seats = new ArrayList<>(seatCount);
         for (int index = 0; index < seatCount; index++) {
@@ -57,8 +66,20 @@ public final class Table {
         return botLevel;
     }
 
+    public boolean practice() {
+        return practice;
+    }
+
+    public long lastSyncedAt() {
+        return lastSyncedAt;
+    }
+
+    public void setLastSyncedAt(long lastSyncedAt) {
+        this.lastSyncedAt = lastSyncedAt;
+    }
+
     public List<Seat> seats() {
-        return seats;
+        return Collections.unmodifiableList(seats);
     }
 
     public Seat seat(int no) {
@@ -129,6 +150,7 @@ public final class Table {
         return seats.stream()
                 .filter(Seat::occupied)
                 .filter(Seat::robot)
+                .filter(seat -> seat.userId() != null && seat.userId() < 0)
                 .findFirst();
     }
 
