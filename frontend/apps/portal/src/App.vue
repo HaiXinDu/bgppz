@@ -11,6 +11,7 @@ const navOpen = ref(false)
 
 const loggedIn = computed(() => !!authState.user && isLoggedIn())
 const isRules = computed(() => route.name === 'rules')
+const isHistory = computed(() => route.name === 'history')
 
 function leave() {
   clearSession()
@@ -34,6 +35,7 @@ function closeNav() {
 
       <div class="links">
         <router-link to="/" :class="{ on: route.name === 'lobby' }">牌桌大厅</router-link>
+        <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }">我的战绩</router-link>
         <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }">蛙币充值</router-link>
         <router-link to="/rules" :class="{ on: isRules }">发牌规则</router-link>
       </div>
@@ -70,6 +72,7 @@ function closeNav() {
 
     <div v-if="navOpen" class="mobile-panel">
       <router-link to="/" :class="{ on: route.name === 'lobby' }" @click="closeNav">牌桌大厅</router-link>
+      <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }" @click="closeNav">我的战绩</router-link>
       <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }" @click="closeNav">蛙币充值</router-link>
       <router-link to="/rules" :class="{ on: isRules }" @click="closeNav">发牌规则</router-link>
       <template v-if="!loggedIn">

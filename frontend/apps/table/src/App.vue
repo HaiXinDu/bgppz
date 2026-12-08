@@ -43,7 +43,9 @@ import { verifyTableDeal, type DealVerificationReport } from './verifyDeal'
 const tick = ref(Date.now())
 const showCounter = ref(false)
 const showChat = ref(false)
+const announce = ref('')
 let timer: number | undefined
+let announceTimer: number | undefined
 
 const CHAT_PHRASES = [
   '快点吧，我等的花儿都谢了',
@@ -318,6 +320,9 @@ watch(phase, (value, oldValue) => {
     resultHidden.value = false
     showVerify.value = false
   }
+  if (value !== 'PLAYING') {
+    announce.value = ''
+  }
   if (value === 'BIDDING' && oldValue !== 'BIDDING') {
     sfxDeal()
   }
@@ -344,6 +349,13 @@ watch(
       } else if (latest.type === 'PLAY') {
         const playType = view.value?.lastPlayType ?? 0
         sfxPlay(playType)
+        if (playType >= 5) {
+          announce.value = PLAY_TYPE_LABEL[playType] ?? ''
+          window.clearTimeout(announceTimer)
+          announceTimer = window.setTimeout(() => {
+            announce.value = ''
+          }, 1800)
+        }
         if (playType === 12 || playType === 13) {
           triggerBombShake()
         }
@@ -601,6 +613,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (timer) window.clearInterval(timer)
   window.clearTimeout(shakeTimer)
+  window.clearTimeout(announceTimer)
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
@@ -660,6 +673,10 @@ onUnmounted(() => {
       <div class="arena-glow"></div>
       <div class="table-emblem" aria-hidden="true"></div>
       <div class="arena-watermark">♠</div>
+
+      <transition name="announce">
+        <div v-if="announce" class="play-announce" aria-live="polite">{{ announce }}</div>
+      </transition>
 
       <div class="topline">
         <div class="bottom-cards">
@@ -2642,6 +2659,40 @@ body::before {
 
 .arena.bomb-shake {
   animation: bomb-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+.play-announce {
+  position: absolute;
+  left: 50%;
+  top: 27%;
+  z-index: 6;
+  transform: translate(-50%, -50%);
+  padding: 6px 24px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse at center, rgba(4, 18, 12, 0.72), transparent 74%);
+  color: #ffe9b8;
+  font-size: clamp(22px, 3.2vw, 38px);
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-shadow: 0 2px 0 rgba(80, 40, 0, 0.35), 0 0 26px rgba(232, 185, 105, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+  animation: announce-pop 0.36s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+
+.announce-enter-active,
+.announce-leave-active {
+  transition: opacity 0.22s ease;
+}
+
+.announce-enter-from,
+.announce-leave-to {
+  opacity: 0;
+}
+
+@keyframes announce-pop {
+  from { opacity: 0; letter-spacing: 0.34em; filter: blur(4px); }
+  to { opacity: 1; letter-spacing: 0.18em; filter: blur(0); }
 }
 
 @keyframes bomb-shake {

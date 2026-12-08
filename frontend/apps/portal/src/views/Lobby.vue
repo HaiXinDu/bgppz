@@ -89,6 +89,10 @@ function joinByCode() {
   return enter(() => http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode: code } }))
 }
 
+function createFriendRoom() {
+  return enter(() => http<JoinResponse>('/api/tables/friend-room', { body: { baseScore: baseScore.value } }))
+}
+
 function practice(level: 'EASY' | 'NORMAL' | 'HARD') {
   return enter(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: baseScore.value, level } }))
 }
@@ -231,6 +235,9 @@ onUnmounted(() => {
             />
             <button class="room-submit" type="button" :disabled="busy" @click="joinByCode">加入</button>
           </div>
+          <button class="create-room" type="button" :disabled="busy" @click="createFriendRoom">
+            没有房号？创建好友房
+          </button>
         </div>
         <div class="practice-entry">
           <span class="room-label">练习一局</span>
@@ -244,6 +251,7 @@ onUnmounted(() => {
       <p v-if="joinError" class="join-error" role="alert">{{ joinError }}</p>
 
       <nav class="reference-links" aria-label="平台信息">
+        <router-link v-if="loggedIn" class="reference-link" to="/history">我的战绩 <span aria-hidden="true">↗</span></router-link>
         <router-link class="reference-link" to="/rules">查看发牌规则与验证方式 <span aria-hidden="true">↗</span></router-link>
         <a class="reference-link" :href="ADMIN_ORIGIN">运营后台 <span aria-hidden="true">↗</span></a>
       </nav>
@@ -434,6 +442,11 @@ h1 span { color: var(--gold-hi); }
 .room-input:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 3px rgba(232, 189, 112, 0.11); }
 .room-submit { flex: none; min-width: 60px; border: 1px solid rgba(232, 189, 112, 0.56); border-radius: 8px; background: rgba(232, 189, 112, 0.11); color: var(--gold-hi); font-size: 12px; cursor: pointer; }
 .room-submit:hover:not(:disabled) { background: rgba(232, 189, 112, 0.2); }
+.create-room {
+  margin-top: 7px; padding: 0; border: 0; background: none; color: #93a49d;
+  font-size: 10.5px; cursor: pointer; font-family: inherit; text-align: left;
+}
+.create-room:hover:not(:disabled) { color: var(--gold-hi); }
 .practice-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
 .quiet-btn { flex: 1; min-width: 58px; height: 39px; padding: 0 7px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.025); color: #b6c4bd; font-size: 11px; white-space: nowrap; cursor: pointer; }
 .quiet-btn:hover:not(:disabled) { border-color: rgba(205, 222, 214, 0.3); background: rgba(255, 255, 255, 0.06); }

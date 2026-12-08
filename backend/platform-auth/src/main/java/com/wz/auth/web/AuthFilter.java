@@ -48,6 +48,7 @@ public class AuthFilter extends OncePerRequestFilter {
         boolean adminPath = under(path, "/api/admin");
         boolean rechargeCallback = path.equals("/api/recharge/callback");
         boolean playerPath = under(path, "/api/tables")
+                || under(path, "/api/hands")
                 || under(path, "/api/leaderboard/me")
                 || under(path, "/api/auth/me")
                 || path.equals("/api/auth/handoff")

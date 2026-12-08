@@ -8,7 +8,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -16,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -32,12 +37,25 @@ public class PartnerClient {
     private static final Logger log = LoggerFactory.getLogger(PartnerClient.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private static final ProxySelector DIRECT = new ProxySelector() {
+        @Override
+        public List<Proxy> select(URI uri) {
+            return List.of(Proxy.NO_PROXY);
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+        }
+    };
+
     private final RechargeProperties properties;
     private final HttpClient httpClient;
 
     public PartnerClient(RechargeProperties properties) {
         this.properties = properties;
         this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .proxy(DIRECT)
                 .connectTimeout(Duration.ofMillis(properties.getTimeoutMs()))
                 .build();
     }
@@ -131,7 +149,7 @@ public class PartnerClient {
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
-            log.warn("请求充值平台失败 path={}: {}", path, e.getMessage());
+            log.warn("请求充值平台失败 path={}: {} - {}", path, e.getClass().getSimpleName(), e.getMessage());
             throw new BizException(ErrorCode.INTERNAL, "充值平台暂时不可用，请稍后重试");
         }
     }

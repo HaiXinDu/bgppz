@@ -100,6 +100,19 @@ public class TableRestController {
         return ApiResult.ok(JoinResponse.of(result));
     }
 
+    /**
+     * 好友房：建桌即入座，返回房号供分享；不进入快速匹配池。
+     */
+    @PostMapping("/friend-room")
+    public ApiResult<JoinResponse> friendRoom(@RequestBody(required = false) QuickJoinRequest request,
+                                              HttpServletRequest http) {
+        long userId = requireUserId(http);
+        int baseScore = baseScore(request == null ? null : request.baseScore());
+        TableService.JoinResult result = tableService.createFriendRoom(
+                userId, nickname(http), baseScore);
+        return ApiResult.ok(JoinResponse.of(result));
+    }
+
     @GetMapping
     public ApiResult<List<Map<String, Object>>> list() {
         List<Map<String, Object>> tables = tableService.tables().stream()

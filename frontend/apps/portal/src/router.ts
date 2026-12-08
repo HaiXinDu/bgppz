@@ -7,6 +7,7 @@ import Forgot from './views/Forgot.vue'
 import RulesPage from './views/RulesPage.vue'
 import Join from './views/Join.vue'
 import Recharge from './views/Recharge.vue'
+import History from './views/History.vue'
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -18,6 +19,7 @@ export const router = createRouter({
     { path: '/rules', name: 'rules', component: RulesPage },
     { path: '/join', name: 'join', component: Join },
     { path: '/recharge', name: 'recharge', component: Recharge, meta: { requiresAuth: true } },
+    { path: '/history', name: 'history', component: History, meta: { requiresAuth: true } },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })

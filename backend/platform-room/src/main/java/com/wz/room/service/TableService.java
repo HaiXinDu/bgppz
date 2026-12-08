@@ -168,6 +168,14 @@ public class TableService {
         }
     }
 
+    /**
+     * 好友房：建一张不参与匹配的牌桌并立即入座，其余两个座位留给房号邀请的玩家。
+     */
+    public synchronized JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
+        Table table = registry.create(baseScore, false, BotLevel.NORMAL, false);
+        return joinInternal(table, userId, nickname, null);
+    }
+
     private Table matchableTable(int baseScore) {
         return registry.all().stream()
                 .filter(Table::matchable)
