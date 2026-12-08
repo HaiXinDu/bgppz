@@ -5,7 +5,8 @@ const KEYS = {
   uid: 'wz_uid',
   nickname: 'wz_nickname',
   email: 'wz_email',
-  role: 'wz_role'
+  role: 'wz_role',
+  coin: 'wz_coin'
 } as const
 
 export interface Session {
@@ -14,6 +15,7 @@ export interface Session {
   nickname: string
   email?: string
   role?: string
+  coin?: number
 }
 
 export interface AuthUser {
@@ -21,6 +23,7 @@ export interface AuthUser {
   nickname: string
   email?: string
   role?: string
+  coin?: number
 }
 
 function readStorage(key: string): string {
@@ -34,7 +37,8 @@ function readUser(): AuthUser | null {
     userId: Number(raw),
     nickname: readStorage(KEYS.nickname),
     email: readStorage(KEYS.email) || undefined,
-    role: readStorage(KEYS.role) || undefined
+    role: readStorage(KEYS.role) || undefined,
+    coin: Number(readStorage(KEYS.coin)) || 0
   }
 }
 
@@ -93,13 +97,15 @@ export function saveSession(session: Session, remember: boolean): void {
   store.setItem(KEYS.nickname, session.nickname)
   if (session.email) store.setItem(KEYS.email, session.email)
   if (session.role) store.setItem(KEYS.role, session.role)
+  if (session.coin !== undefined) store.setItem(KEYS.coin, String(session.coin))
 
   authState.token = session.token
   authState.user = {
     userId: session.userId,
     nickname: session.nickname,
     email: session.email,
-    role: session.role
+    role: session.role,
+    coin: session.coin
   }
 }
 

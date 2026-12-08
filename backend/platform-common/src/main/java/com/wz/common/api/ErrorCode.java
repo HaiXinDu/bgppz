@@ -18,6 +18,7 @@ public enum ErrorCode {
     CARD_NOT_OWNED(42202, "手中没有这些牌"),
     SEAT_TAKEN(42203, "座位已被占用"),
     TABLE_FULL(42204, "牌桌已满"),
+    INSUFFICIENT_COIN(42205, "蛙币不足"),
     POLICY_CONFLICT(42210, "发牌策略存在重叠"),
     INTERNAL(50000, "服务器内部错误");
 

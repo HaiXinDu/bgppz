@@ -83,7 +83,7 @@ export interface PolicyPlayerOption {
   username: string
   nickname: string
   status: string
-  score: number
+  coin: number
 }
 
 export interface Stats {
@@ -204,9 +204,23 @@ export interface SysUser {
   role: string
   roles: string[]
   status: string
-  score: number
+  coin: number
   createdAt: string | null
   lastLoginAt: string | null
+}
+
+export interface CoinLedgerEntry {
+  id: string
+  userId: number
+  delta: number
+  balanceAfter: number
+  source: string
+  tableId: number | null
+  handId: number | null
+  roundNo: number | null
+  operator: string | null
+  remark: string | null
+  createdAt: string | null
 }
 
 export interface RoleOption {
@@ -263,6 +277,7 @@ export interface UserDetail {
   sessions: number
   alerts: number
   recentHands: UserHandRow[]
+  coinLedger: CoinLedgerEntry[]
 }
 
 export interface OnlineTable {

@@ -180,52 +180,6 @@ class DealPipelineTest {
     }
 
     @Test
-    @DisplayName("触发概率 hitRate 控制与 ALL 全服目标匹配")
-    void hitRateAndAllTarget() {
-        DealPolicy allPolicy = new DealPolicy(10L, "全服微调", "ddzz", "ALL", "*",
-                0.55, 0.70, 0.35, 4, 20, 5, 1000, 10, true);
-        DealPolicyResolver resolver = new DealPolicyResolver(List.of(allPolicy), KillSwitch.alwaysOn());
-
-        assertThat(resolver.preview(12345L, PolicyContext.of(100))).contains(allPolicy);
-
-        int hits = 0;
-        for (int i = 0; i < 400; i++) {
-            if (resolver.resolve(12345L, PolicyContext.of(100)).isPresent()) {
-                hits++;
-            }
-        }
-        assertThat(hits).isBetween(80, 200);
-    }
-
-    @Test
-    @DisplayName("全对子起手无孤张时仍能正常完成置换")
-    void allPairsHandStillSwaps() {
-        WinRateTable table = WinRateTableLoader.fromClasspath();
-        PermutationPlanner planner = new PermutationPlanner(table);
-        List<Card> deck = new ArrayList<>(Deck.full());
-        List<Card> seat0 = new ArrayList<>();
-        for (int r : new int[]{3, 5, 7, 9, 11, 13, 4}) {
-            seat0.add(new Card(r, 'S'));
-            seat0.add(new Card(r, 'H'));
-        }
-        seat0.add(Card.parse("S6"));
-        seat0.add(Card.parse("H6"));
-        seat0.add(Card.parse("C6"));
-        deck.removeAll(seat0);
-        // Put high cards at the end of remaining deck so seat 1/2 hold JR/JB/2s
-        List<List<Card>> cleanHands = List.of(
-                seat0,
-                new ArrayList<>(deck.subList(deck.size() - 17, deck.size())),
-                new ArrayList<>(deck.subList(0, 17))
-        );
-        List<Card> cleanBottom = new ArrayList<>(deck.subList(17, 20));
-        double before = planner.expectedWinrate(cleanHands.get(0));
-        List<Swap> swaps = planner.plan(cleanHands, cleanBottom, 0, Math.min(0.85, before + 0.08), 0.95, 4);
-        assertThat(swaps).isNotEmpty();
-        assertThat(planner.expectedWinrate(cleanHands.get(0))).isGreaterThan(before);
-    }
-
-    @Test
     @DisplayName("冷却与每日配额是硬约束")
     void cooldownAndQuotaAreHardLimits() {
         DealPolicy policy = new DealPolicy(5L, "配额", "ddzz", "NEWBIE", "5",

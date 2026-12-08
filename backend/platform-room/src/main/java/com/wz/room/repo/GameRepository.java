@@ -20,8 +20,6 @@ public interface GameRepository {
     default void markHandStatus(long handId, String status) {
     }
 
-    void addUserScore(long userId, int delta);
-
     static GameRepository noop() {
         return new GameRepository() {
             @Override
@@ -40,10 +38,6 @@ public interface GameRepository {
 
             @Override
             public void settleHand(long handId, int landlordSeat, int winnerSeat, int multiplier, int[] deltas) {
-            }
-
-            @Override
-            public void addUserScore(long userId, int delta) {
             }
         };
     }

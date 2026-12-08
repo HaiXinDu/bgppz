@@ -88,8 +88,13 @@ public class TableRestController {
                                             HttpServletRequest http) {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
-        BotLevel level = request != null && "EASY".equalsIgnoreCase(request.level())
-                ? BotLevel.EASY : BotLevel.NORMAL;
+        String requested = request == null || request.level() == null
+                ? "NORMAL" : request.level().trim().toUpperCase();
+        BotLevel level = switch (requested) {
+            case "EASY" -> BotLevel.EASY;
+            case "HARD" -> BotLevel.HARD;
+            default -> BotLevel.NORMAL;
+        };
         TableService.JoinResult result = tableService.startPractice(
                 userId, nickname(http), baseScore, level);
         return ApiResult.ok(JoinResponse.of(result));

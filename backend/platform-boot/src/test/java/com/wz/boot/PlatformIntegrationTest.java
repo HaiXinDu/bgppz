@@ -43,8 +43,9 @@ class PlatformIntegrationTest {
     private ScoreBoard scoreBoard;
 
     @Test
-    @DisplayName("三名玩家打完一局，发牌与出牌落库且积分入榜")
+    @DisplayName("三名玩家打完一局，发牌与出牌落库且蛙币入榜")
     void fullHandIsPersisted() {
+        ensureUsers();
         Table table = tableService.createTable(1);
         tableService.join(table.id(), USER_A, "甲", "sess-a");
         tableService.join(table.id(), USER_B, "乙", "sess-b");
@@ -98,5 +99,18 @@ class PlatformIntegrationTest {
 
         assertThat(scoreBoard.rank("ddzz", USER_A)).isNotNull();
         assertThat(scoreBoard.top("ddzz", 10)).isNotEmpty();
+    }
+
+    /**
+     * 固定测试用户可能已存在，保证每轮开局前余额足够扣底注。
+     */
+    private void ensureUsers() {
+        for (long userId : List.of(USER_A, USER_B, USER_C)) {
+            jdbcTemplate.update(
+                    "INSERT INTO app_user (id, nickname, coin_balance, role, status, created_at, updated_at) "
+                            + "VALUES (?, ?, 100, 'PLAYER', 'ACTIVE', NOW(), NOW()) "
+                            + "ON DUPLICATE KEY UPDATE coin_balance = GREATEST(coin_balance, 100), updated_at = NOW()",
+                    userId, "玩家" + userId);
+        }
     }
 }

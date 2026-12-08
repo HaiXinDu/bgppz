@@ -32,9 +32,9 @@ import com.wz.room.model.TableView;
 import com.wz.room.repo.GameRepository;
 import com.wz.room.snapshot.TableSnapshot;
 import com.wz.room.snapshot.TableSnapshotStore;
+import com.wz.score.CoinLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -87,60 +87,36 @@ public class TableService {
     private final KillSwitch killSwitch;
     private final GameRepository repository;
     private final TableBroadcaster broadcaster;
-    private final com.wz.score.ScoreBoard scoreBoard;
+    private final CoinLedger coinLedger;
     private final TableSnapshotStore snapshotStore;
     private final com.wz.room.cluster.TableLock tableLock;
     private final RoomSettings roomSettings;
-    private final UserPolicyStatsStore userPolicyStatsStore;
-    private final Object matchLock = new Object();
 
     public TableService(TableRegistry registry, DealPipeline dealPipeline,
                         DealPolicyProvider policyProvider, KillSwitch killSwitch,
                         GameRepository repository, TableBroadcaster broadcaster,
-                        com.wz.score.ScoreBoard scoreBoard, TableSnapshotStore snapshotStore,
+                        CoinLedger coinLedger, TableSnapshotStore snapshotStore,
                         com.wz.room.cluster.TableLock tableLock, RoomSettings roomSettings) {
-        this(registry, dealPipeline, policyProvider, killSwitch, repository, broadcaster,
-                scoreBoard, snapshotStore, tableLock, roomSettings, UserPolicyStatsStore.inMemory());
-    }
-
-    @Autowired
-    public TableService(TableRegistry registry, DealPipeline dealPipeline,
-                        DealPolicyProvider policyProvider, KillSwitch killSwitch,
-                        GameRepository repository, TableBroadcaster broadcaster,
-                        com.wz.score.ScoreBoard scoreBoard, TableSnapshotStore snapshotStore,
-                        com.wz.room.cluster.TableLock tableLock, RoomSettings roomSettings,
-                        UserPolicyStatsStore userPolicyStatsStore) {
         this.registry = registry;
         this.dealPipeline = dealPipeline;
         this.policyProvider = policyProvider;
         this.killSwitch = killSwitch;
         this.repository = repository;
         this.broadcaster = broadcaster;
-        this.scoreBoard = scoreBoard;
+        this.coinLedger = coinLedger;
         this.snapshotStore = snapshotStore;
         this.tableLock = tableLock;
         this.roomSettings = roomSettings;
-        this.userPolicyStatsStore = userPolicyStatsStore;
     }
 
     /**
-     * 取牌桌：本地没有就从快照懒加载；若远端快照更新于本地同步时间，则先刷新，使任意实例都能服务任意牌桌。
+     * 取牌桌：本地没有就从快照懒加载，使任意实例都能服务任意牌桌。
      * 调用方需持有该桌的分布式锁，避免并发加载与修改。
      */
     private Table requireTable(long tableId) {
         Optional<Table> local = registry.find(tableId);
         if (local.isPresent()) {
-            Table current = local.get();
-            Optional<TableSnapshot> snapshot = snapshotStore.find(tableId);
-            if (snapshotStore.isPersistent() && current.lastSyncedAt() > 0 && snapshot.isEmpty()) {
-                registry.remove(tableId);
-                throw new BizException(ErrorCode.NOT_FOUND, "牌桌不存在: " + tableId);
-            }
-            if (snapshot.isPresent() && snapshot.get().savedAt() > current.lastSyncedAt()) {
-                restore(snapshot.get());
-                return registry.require(tableId);
-            }
-            return current;
+            return local.get();
         }
         Optional<TableSnapshot> snapshot = snapshotStore.find(tableId);
         if (snapshot.isEmpty()) {
@@ -157,45 +133,32 @@ public class TableService {
     /**
      * 快速匹配：优先找有真人空位、底分相同的等待桌；没有就新建一张可匹配桌。
      */
-    public JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {
-        Table table;
-        synchronized (matchLock) {
-            table = matchableTable(baseScore);
-        }
+    public synchronized JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {
+        Table table = matchableTable(baseScore);
         return joinInternal(table, userId, nickname, sessionId);
     }
 
-    public long matchTableId(int baseScore) {
-        synchronized (matchLock) {
-            return matchableTable(baseScore).id();
-        }
+    public synchronized long matchTableId(int baseScore) {
+        return matchableTable(baseScore).id();
     }
 
-    public long tableIdByCode(String roomCode) {
-        synchronized (matchLock) {
-            return registry.findByRoomCode(roomCode)
-                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "房号不存在: " + roomCode))
-                    .id();
-        }
+    public synchronized long tableIdByCode(String roomCode) {
+        return registry.findByRoomCode(roomCode)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "房号不存在: " + roomCode))
+                .id();
     }
 
-    public JoinResult joinByCode(String roomCode, long userId, String nickname, String sessionId) {
-        Table table;
-        synchronized (matchLock) {
-            table = registry.findByRoomCode(roomCode)
-                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "房号不存在: " + roomCode));
-        }
+    public synchronized JoinResult joinByCode(String roomCode, long userId, String nickname, String sessionId) {
+        Table table = registry.findByRoomCode(roomCode)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "房号不存在: " + roomCode));
         return joinInternal(table, userId, nickname, sessionId);
     }
 
     /**
-     * 人机练习：不进入匹配池，不计入正式积分与排行榜，真人入座后补两个机器人。
+     * 人机练习：不进入匹配池，真人入座后补两个机器人，等真人准备后开局。
      */
-    public JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
-        Table table;
-        synchronized (matchLock) {
-            table = registry.create(baseScore, false, level, true);
-        }
+    public synchronized JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
+        Table table = registry.create(baseScore, false, level, true);
         JoinResult joined = joinInternal(table, userId, nickname, null);
         synchronized (table) {
             addBotInternal(table, "机器人·东");
@@ -206,14 +169,12 @@ public class TableService {
     }
 
     private Table matchableTable(int baseScore) {
-        long currentTime = now();
         return registry.all().stream()
                 .filter(Table::matchable)
                 .filter(table -> table.status() == TableStatus.WAITING)
                 .filter(table -> table.baseScore() == baseScore)
                 .filter(table -> table.humanCount() < SEAT_COUNT)
-                .filter(table -> table.hasOnlineHuman()
-                        || (table.occupiedCount() == 0 && currentTime - table.waitingSince() < 5_000L))
+                .filter(Table::hasOnlineHuman)
                 .filter(table -> table.firstFreeSeat().isPresent() || table.firstBotSeat().isPresent())
                 .max(Comparator.comparingInt(Table::occupiedCount))
                 .orElseGet(() -> registry.create(baseScore, true, BotLevel.NORMAL));
@@ -226,7 +187,7 @@ public class TableService {
         }
     }
 
-    public JoinResult join(long tableId, long userId, String nickname, String sessionId) {
+    public synchronized JoinResult join(long tableId, long userId, String nickname, String sessionId) {
         Table table = requireTable(tableId);
         return joinInternal(table, userId, nickname, sessionId);
     }
@@ -240,6 +201,9 @@ public class TableService {
             }
             if (table.status() == TableStatus.PLAYING) {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "对局已开始，无法加入");
+            }
+            if (!table.practice()) {
+                coinLedger.ensureBalance(userId, table.baseScore());
             }
 
             Seat target = table.firstFreeSeat().orElse(null);
@@ -267,7 +231,7 @@ public class TableService {
     public record JoinResult(int seat, TableView view) {
     }
 
-    public void addBot(long tableId, String nickname) {
+    public synchronized void addBot(long tableId, String nickname) {
         Table table = requireTable(tableId);
         synchronized (table) {
             if (!addBotInternal(table, nickname)) {
@@ -295,7 +259,7 @@ public class TableService {
         return true;
     }
 
-    public TableView reconnect(long tableId, int seatNo, long userId, String sessionId) {
+    public synchronized TableView reconnect(long tableId, int seatNo, long userId, String sessionId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             requireSeat(table, seatNo, userId);
@@ -318,55 +282,30 @@ public class TableService {
         return TableView.of(table, now());
     }
 
-    public void disconnect(String sessionId) {
-        if (sessionId == null) {
-            return;
-        }
-        Long targetTableId = null;
-        for (Table candidate : registry.all()) {
-            synchronized (candidate) {
-                for (Seat seat : candidate.seats()) {
-                    if (sessionId.equals(seat.sessionId())) {
-                        targetTableId = candidate.id();
-                        break;
-                    }
-                }
-            }
-            if (targetTableId != null) {
-                break;
-            }
-        }
-        if (targetTableId == null) {
-            return;
-        }
-        long tableId = targetTableId;
-        tableLock.withLock(tableId, () -> {
-            Table table;
-            try {
-                table = requireTable(tableId);
-            } catch (BizException ignored) {
-                return null;
-            }
+    public synchronized void disconnect(String sessionId) {
+        for (Table table : registry.all()) {
             synchronized (table) {
                 for (Seat seat : table.seats()) {
-                    if (sessionId.equals(seat.sessionId())) {
+                    if (sessionId != null && sessionId.equals(seat.sessionId())) {
                         seat.setOnline(false);
                         broadcast(table);
-                        return null;
+                        return;
                     }
                 }
             }
-            return null;
-        });
+        }
     }
 
-    public void ready(long tableId, int seatNo, long userId, boolean ready) {
+    public synchronized void ready(long tableId, int seatNo, long userId, boolean ready) {
         Table table = requireTable(tableId);
         synchronized (table) {
             if (table.status() == TableStatus.PLAYING) {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "对局进行中不能准备");
             }
             Seat seat = requireSeat(table, seatNo, userId);
+            if (ready && !table.practice()) {
+                coinLedger.ensureBalance(userId, table.baseScore());
+            }
             seat.setReady(ready);
             if (table.allReady()) {
                 startHand(table);
@@ -375,7 +314,7 @@ public class TableService {
         }
     }
 
-    public void bid(long tableId, int seatNo, long userId, int score) {
+    public synchronized void bid(long tableId, int seatNo, long userId, int score) {
         Table table = requireTable(tableId);
         synchronized (table) {
             HandRuntime hand = requireHand(table);
@@ -384,13 +323,12 @@ public class TableService {
             hand.state().bid(seatNo, score);
             hand.record(TableSnapshot.ActionRecord.bid(seatNo, score));
             persistBid(hand, seatNo, score, SOURCE_HUMAN);
-            if (afterBid(table, hand)) {
-                broadcast(table);
-            }
+            afterBid(table, hand);
+            broadcast(table);
         }
     }
 
-    public void play(long tableId, int seatNo, long userId, List<String> cardCodes) {
+    public synchronized void play(long tableId, int seatNo, long userId, List<String> cardCodes) {
         Table table = requireTable(tableId);
         synchronized (table) {
             HandRuntime hand = requireHand(table);
@@ -407,7 +345,7 @@ public class TableService {
         }
     }
 
-    public void pass(long tableId, int seatNo, long userId) {
+    public synchronized void pass(long tableId, int seatNo, long userId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             HandRuntime hand = requireHand(table);
@@ -425,7 +363,7 @@ public class TableService {
      * 提示：先手按拆牌结果推荐，跟牌时给出所有能压过上家的候选，最多 8 手供客户端轮换。
      * 不修改牌局状态，只做只读计算。
      */
-    public List<List<String>> hint(long tableId, int seatNo, long userId) {
+    public synchronized List<List<String>> hint(long tableId, int seatNo, long userId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             HandRuntime hand = requireHand(table);
@@ -436,7 +374,7 @@ public class TableService {
             }
             List<Play> candidates = new ArrayList<>();
             if (state.lastPlay() == null) {
-                SplitResult split = HandSplitter.splitForPlay(state.handOf(seatNo));
+                SplitResult split = HandSplitter.split(state.handOf(seatNo));
                 candidates.addAll(split.plays());
                 candidates.sort(Comparator
                         .comparingInt((Play play) -> play.bomb() ? 1 : 0)
@@ -454,7 +392,7 @@ public class TableService {
     /**
      * 开启托管：与连续超时接管一致，把座位交给机器人策略，当前回合立即重新计时。
      */
-    public void trustee(long tableId, int seatNo, long userId) {
+    public synchronized void trustee(long tableId, int seatNo, long userId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             requireSeat(table, seatNo, userId);
@@ -476,20 +414,15 @@ public class TableService {
     }
 
     /**
-     * 快捷语：只允许白名单短语，避免自由输入带来的内容风险；同座位 2 秒内限流。
+     * 快捷语：只允许白名单短语，避免自由输入带来的内容风险。
      */
-    public void chat(long tableId, int seatNo, long userId, String text) {
+    public synchronized void chat(long tableId, int seatNo, long userId, String text) {
         if (text == null || !QUICK_CHATS.contains(text)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "快捷语不可用");
         }
         Table table = requireTable(tableId);
         synchronized (table) {
-            Seat seat = requireSeat(table, seatNo, userId);
-            long currentTime = now();
-            if (currentTime - seat.lastChatAt() < 2_000L) {
-                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "发言过于频繁，请稍后再试");
-            }
-            seat.setLastChatAt(currentTime);
+            requireSeat(table, seatNo, userId);
             broadcaster.broadcast(table.id(), TableEvent.chat(seatNo, text));
         }
     }
@@ -498,7 +431,7 @@ public class TableService {
      * 离开：对局中保留座位与手牌，转为机器人托管，结算后清空座位；
      * 等待/结算阶段直接释放座位，桌上没有真人时回收牌桌。
      */
-    public void leave(long tableId, int seatNo, long userId) {
+    public synchronized void leave(long tableId, int seatNo, long userId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             Seat seat = requireSeat(table, seatNo, userId);
@@ -530,7 +463,7 @@ public class TableService {
      * 结束托管：连续超时被接管的真人可随时收回操作权；
      * 若当前正好轮到自己，按真人时限重新计时，避免刚取消就被判超时。
      */
-    public void cancelTrustee(long tableId, int seatNo, long userId) {
+    public synchronized void cancelTrustee(long tableId, int seatNo, long userId) {
         Table table = requireTable(tableId);
         synchronized (table) {
             Seat seat = requireSeat(table, seatNo, userId);
@@ -559,31 +492,23 @@ public class TableService {
      */
     public void tick(long now) {
         for (Table table : registry.all()) {
+            boolean timeoutDue = table.status() == TableStatus.PLAYING
+                    && table.hand() != null && now >= table.hand().turnDeadline();
+            boolean fillDue = botFillDue(table, now);
+            boolean cleanupDue = cleanupDue(table, now);
+            if (!timeoutDue && !fillDue && !cleanupDue) {
+                continue;
+            }
             try {
-                HandRuntime hand = table.hand();
-                boolean timeoutDue = table.status() == TableStatus.PLAYING
-                        && hand != null && now >= hand.turnDeadline();
-                boolean fillDue = botFillDue(table, now);
-                boolean cleanupDue = cleanupDue(table, now);
-                if (!timeoutDue && !fillDue && !cleanupDue) {
-                    continue;
-                }
                 tableLock.withLock(table.id(), () -> {
-                    Table latest;
-                    try {
-                        latest = requireTable(table.id());
-                    } catch (BizException ignored) {
-                        return null;
-                    }
-                    synchronized (latest) {
-                        HandRuntime lockedHand = latest.hand();
-                        if (latest.status() == TableStatus.PLAYING
-                                && lockedHand != null && now >= lockedHand.turnDeadline()) {
-                            handleTimeout(latest, lockedHand);
-                        } else if (latest.status() == TableStatus.WAITING && botFillDue(latest, now)) {
-                            fillWithBots(latest);
-                        } else if (cleanupDue(latest, now)) {
-                            dropTable(latest);
+                    synchronized (table) {
+                        if (table.status() == TableStatus.PLAYING
+                                && table.hand() != null && now >= table.hand().turnDeadline()) {
+                            handleTimeout(table, table.hand());
+                        } else if (table.status() == TableStatus.WAITING && botFillDue(table, now)) {
+                            fillWithBots(table);
+                        } else if (cleanupDue(table, now)) {
+                            dropTable(table);
                         }
                     }
                     return null;
@@ -640,27 +565,25 @@ public class TableService {
         }
         log.debug("超时处理 table={} seat={} status={}", table.id(), seatNo, state.status());
 
-        boolean alive = true;
         if (state.status() == HandStatus.BIDDING) {
-            int score = seat.robot() ? botBid(table, state, seatNo) : 0;
+            int score = seat.robot() ? botBid(table, state) : 0;
             state.bid(seatNo, score);
             hand.record(TableSnapshot.ActionRecord.bid(seatNo, score));
             persistBid(hand, seatNo, score, sourceFor(seat));
-            alive = afterBid(table, hand);
+            afterBid(table, hand);
         } else {
             autoPlay(table, hand, seatNo);
         }
-        if (alive) {
-            broadcast(table);
-        }
+        broadcast(table);
     }
 
     /**
-     * 机器人叫分：按手牌特征与牌力评估决定 0~3 分，并在末家时兜底叫分避免无限流局。
+     * 机器人叫分：按当前难度和手牌牌力决策，并保证末家兜底不会三家全 pass。
      */
-    private int botBid(Table table, HandState state, int seatNo) {
+    private int botBid(Table table, HandState state) {
+        int seat = state.currentSeat();
         BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
-        return bot.chooseBid(state.handOf(seatNo), state.highestBid(), state.bidsMade());
+        return bot.chooseBid(state.handOf(seat), state.highestBid(), state.bidsMade());
     }
 
     private void autoPlay(Table table, HandRuntime hand, int seatNo) {
@@ -669,7 +592,7 @@ public class TableService {
         BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
         int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
         Play choice = bot.choose(new BotContext(seatNo, state.handOf(seatNo), state.lastPlay(),
-                state.lastPlaySeat(), state.landlordSeat(), sizes));
+                state.lastPlaySeat(), state.landlordSeat(), sizes, playedRankCounts(hand)));
         if (choice.isPass()) {
             state.pass(seatNo);
             hand.record(TableSnapshot.ActionRecord.pass(seatNo));
@@ -684,35 +607,30 @@ public class TableService {
         afterAction(table, hand);
     }
 
-    private boolean afterBid(Table table, HandRuntime hand) {
+    /**
+     * 统计本局已经打出的各点数张数，供困难机器人记牌。
+     */
+    private int[] playedRankCounts(HandRuntime hand) {
+        int[] counts = new int[Card.RANK_BIG_JOKER + 1];
+        for (TableSnapshot.ActionRecord action : hand.actions()) {
+            if (!"PLAY".equals(action.type())) {
+                continue;
+            }
+            for (String code : action.cards()) {
+                counts[Card.parse(code).rank()]++;
+            }
+        }
+        return counts;
+    }
+
+    private void afterBid(Table table, HandRuntime hand) {
         HandState state = hand.state();
         if (state.status() == HandStatus.REDEAL) {
-            try {
-                repository.markHandStatus(hand.handId(), "REDEAL");
-            } catch (RuntimeException e) {
-                log.warn("流局更新对局状态失败 handId={}: {}", hand.handId(), e.getMessage());
-            }
+            refundEntry(table);
             table.setStatus(TableStatus.WAITING);
             table.setHand(null);
-            for (Seat seat : table.seats()) {
-                if (seat.left()) {
-                    seat.vacate();
-                    continue;
-                }
-                if (seat.userId() != null && seat.userId() > 0) {
-                    seat.setRobot(false);
-                    seat.setReady(false);
-                    seat.resetTimeout();
-                } else if (seat.occupied()) {
-                    seat.setRobot(true);
-                    seat.setReady(true);
-                }
-            }
-            if (table.humanCount() == 0) {
-                dropTable(table);
-                return false;
-            }
-            return true;
+            table.seats().forEach(seat -> seat.setReady(seat.robot()));
+            return;
         }
         if (state.status() == HandStatus.PLAYING) {
             for (Seat seat : table.seats()) {
@@ -720,7 +638,6 @@ public class TableService {
             }
             hand.resetDeadline(deadlineFor(table, state));
         }
-        return true;
     }
 
     private void afterAction(Table table, HandRuntime hand) {
@@ -737,71 +654,97 @@ public class TableService {
     }
 
     private void startHand(Table table) {
-        int round = table.nextRound();
-        String serverSeed = CommitReveal.newServerSeed();
-
-        List<DealPolicy> activePolicies = policyProvider.activePolicies();
-        DealPolicyResolver resolver = new DealPolicyResolver(activePolicies, killSwitch);
-        record PolicyCandidate(int seatNo, DealPolicy policy) {
-        }
-        List<PolicyCandidate> candidates = new ArrayList<>();
-        for (Seat seat : table.seats()) {
-            if (seat.userId() == null || seat.userId() < 0) {
-                continue;
+        int nextRound = table.roundNo() + 1;
+        List<Long> humans = humanUserIds(table);
+        boolean charged = false;
+        try {
+            if (!table.practice() && !humans.isEmpty()) {
+                coinLedger.chargeEntries(table.id(), nextRound, table.baseScore(), humans);
+                charged = true;
             }
-            PolicyContext context = userPolicyStatsStore.contextOf(seat.userId(), activePolicies);
-            resolver.resolve(seat.userId(), context)
-                    .ifPresent(policy -> candidates.add(new PolicyCandidate(seat.no(), policy)));
-        }
 
-        DealPolicy matched = null;
-        int targetSeat = -1;
-        if (!candidates.isEmpty()) {
-            int topPriority = candidates.stream()
-                    .mapToInt(c -> c.policy().priority())
-                    .min()
-                    .orElse(0);
-            List<PolicyCandidate> topTies = candidates.stream()
-                    .filter(c -> c.policy().priority() == topPriority)
-                    .toList();
-            PolicyCandidate chosen = topTies.size() == 1
-                    ? topTies.get(0)
-                    : topTies.get(ThreadLocalRandom.current().nextInt(topTies.size()));
-            matched = chosen.policy();
-            targetSeat = chosen.seatNo();
-        }
+            int round = table.nextRound();
+            String serverSeed = CommitReveal.newServerSeed();
 
-        DealResult deal = dealPipeline.deal(new DealRequest(table.id(), round, serverSeed, matched, targetSeat));
-        Long appliedPolicyId = deal.policyId();
-        int firstBidSeat = (round - 1) % 3;
-        HandState state = HandState.standard(deal.hands(), deal.bottom(), firstBidSeat, table.baseScore());
-
-        long[] userIds = new long[3];
-        for (Seat seat : table.seats()) {
-            userIds[seat.no()] = seat.userId() == null ? 0L : seat.userId();
-        }
-        long handId = repository.saveHand(table.id(), round, table.baseScore(), deal,
-                appliedPolicyId, userIds);
-        HandRuntime runtime = new HandRuntime(handId, state, deal, deadlineFor(table, state));
-        table.setHand(runtime);
-        table.setStatus(TableStatus.PLAYING);
-
-        for (Seat seat : table.seats()) {
-            seat.setReady(seat.robot());
-            seat.increaseGames();
-            long hitId = seat.no() == targetSeat && appliedPolicyId != null ? appliedPolicyId : -1L;
-            seat.recordPolicy(hitId);
-            if (seat.userId() != null && seat.userId() > 0) {
-                userPolicyStatsStore.recordGame(seat.userId(), hitId);
+            DealPolicyResolver resolver = new DealPolicyResolver(policyProvider.activePolicies(), killSwitch);
+            DealPolicy matched = null;
+            int targetSeat = -1;
+            for (Seat seat : table.seats()) {
+                if (seat.userId() == null || seat.userId() < 0) {
+                    continue;
+                }
+                Optional<DealPolicy> policy = resolver.resolve(seat.userId(), contextOf(seat));
+                if (policy.isPresent()) {
+                    matched = policy.get();
+                    targetSeat = seat.no();
+                    break;
+                }
             }
-        }
 
-        for (Seat seat : table.seats()) {
-            sendHandIfPresent(table, seat.no());
+            DealResult deal = dealPipeline.deal(new DealRequest(table.id(), round, serverSeed, matched, targetSeat));
+            int firstBidSeat = (round - 1) % 3;
+            HandState state = HandState.standard(deal.hands(), deal.bottom(), firstBidSeat, table.baseScore());
+
+            long[] userIds = new long[3];
+            for (Seat seat : table.seats()) {
+                userIds[seat.no()] = seat.userId() == null ? 0L : seat.userId();
+            }
+            long handId = repository.saveHand(table.id(), round, table.baseScore(), deal,
+                    matched == null ? null : matched.id(), userIds);
+            HandRuntime runtime = new HandRuntime(handId, state, deal, deadlineFor(table, state));
+            table.setHand(runtime);
+            table.setStatus(TableStatus.PLAYING);
+
+            for (Seat seat : table.seats()) {
+                seat.setReady(seat.robot());
+                seat.increaseGames();
+                seat.recordPolicy(seat.no() == targetSeat && matched != null ? matched.id() : -1L);
+            }
+
+            for (Seat seat : table.seats()) {
+                sendHandIfPresent(table, seat.no());
+            }
+            log.info("开局 table={} round={} handId={} policy={} swaps={} humans={}",
+                    table.id(), round, handId,
+                    matched == null ? "none" : matched.id(), deal.swaps().size(), table.humanCount());
+        } catch (RuntimeException e) {
+            if (charged) {
+                try {
+                    coinLedger.refundEntries(table.id(), nextRound, table.baseScore(), humans);
+                } catch (RuntimeException refundError) {
+                    log.warn("开局失败退回底注失败 table={}: {}", table.id(), refundError.getMessage());
+                }
+            }
+            if (table.roundNo() == nextRound) {
+                table.setRoundNo(nextRound - 1);
+            }
+            table.setHand(null);
+            table.setStatus(TableStatus.WAITING);
+            for (Seat seat : table.seats()) {
+                if (seat.userId() != null && seat.userId() > 0) {
+                    seat.setReady(false);
+                }
+            }
+            broadcast(table);
+            throw e;
         }
-        log.info("开局 table={} round={} handId={} policy={} swaps={} humans={}",
-                table.id(), round, handId,
-                appliedPolicyId == null ? "none" : appliedPolicyId, deal.swaps().size(), table.humanCount());
+    }
+
+    private List<Long> humanUserIds(Table table) {
+        return table.seats().stream()
+                .map(Seat::userId)
+                .filter(id -> id != null && id > 0)
+                .toList();
+    }
+
+    private void refundEntry(Table table) {
+        if (table.practice()) {
+            return;
+        }
+        List<Long> humans = humanUserIds(table);
+        if (!humans.isEmpty()) {
+            coinLedger.refundEntries(table.id(), table.roundNo(), table.baseScore(), humans);
+        }
     }
 
     private void settle(Table table, HandRuntime hand) {
@@ -814,8 +757,7 @@ public class TableService {
             if (seat.userId() != null && seat.userId() > 0) {
                 seat.setRobot(false);
                 if (!table.practice()) {
-                    repository.addUserScore(seat.userId(), delta);
-                    scoreBoard.addScore("ddzz", seat.userId(), delta);
+                    coinLedger.settle(seat.userId(), hand.handId(), delta);
                 }
             } else {
                 seat.setRobot(true);
@@ -826,9 +768,9 @@ public class TableService {
                 hand.state().winnerSeat(), settlement.multiplier(), deltas);
         table.setStatus(TableStatus.SETTLE);
         table.seats().stream().filter(Seat::left).forEach(Seat::vacate);
-        log.info("结算 table={} handId={} landlord={} win={} multiplier={} practice={}",
+        log.info("结算 table={} handId={} landlord={} win={} multiplier={}",
                 table.id(), hand.handId(), settlement.landlordSeat(),
-                settlement.landlordWin(), settlement.multiplier(), table.practice());
+                settlement.landlordWin(), settlement.multiplier());
     }
 
     private void persistBid(HandRuntime hand, int seatNo, int score, String source) {
@@ -900,9 +842,7 @@ public class TableService {
     }
 
     private void broadcast(Table table) {
-        TableSnapshot snapshot = TableSnapshot.of(table);
-        table.setLastSyncedAt(snapshot.savedAt());
-        snapshotStore.save(snapshot);
+        snapshotStore.save(TableSnapshot.of(table));
         broadcaster.broadcast(table.id(), TableEvent.table(TableView.of(table, now())));
     }
 
@@ -913,62 +853,59 @@ public class TableService {
     /**
      * 重启恢复：按快照里的种子重放发牌，再按动作流水重放决策，还原到崩溃前的状态。
      */
-    public void restore(TableSnapshot snapshot) {
-        synchronized (matchLock) {
-            Table table = new Table(snapshot.tableId(), snapshot.roomCode(), snapshot.baseScore(), 3,
-                    snapshot.matchable(), snapshot.botLevel(), snapshot.practice());
-            table.setRoundNo(snapshot.roundNo());
-            table.setWaitingSince(snapshot.waitingSince() > 0 ? snapshot.waitingSince() : now());
-            table.setLastSyncedAt(snapshot.savedAt());
+    public synchronized void restore(TableSnapshot snapshot) {
+        Table table = new Table(snapshot.tableId(), snapshot.roomCode(), snapshot.baseScore(), 3,
+                snapshot.matchable(), snapshot.botLevel(), snapshot.practice());
+        table.setRoundNo(snapshot.roundNo());
+        table.setWaitingSince(snapshot.waitingSince() > 0 ? snapshot.waitingSince() : now());
 
-            for (TableSnapshot.SeatSnapshot seatSnapshot : snapshot.seats()) {
-                if (seatSnapshot.userId() == null) {
-                    continue;
-                }
-                Seat seat = table.seat(seatSnapshot.no());
-                seat.occupy(seatSnapshot.userId(), seatSnapshot.nickname(), seatSnapshot.sessionId());
-                seat.setReady(seatSnapshot.ready());
-                seat.setLeft(seatSnapshot.left());
-                // 重启后没有存活的 WebSocket 会话，人类座位一律先标记离线；机器人保持在线。
-                seat.restore(seatSnapshot.score(), seatSnapshot.timeoutCount(),
-                        seatSnapshot.totalGames(), seatSnapshot.robot(), seatSnapshot.robot());
-                seat.restorePolicyState(seatSnapshot.recentPolicyIds(), seatSnapshot.todayPolicyHits(),
-                        seatSnapshot.policyHitDate());
+        for (TableSnapshot.SeatSnapshot seatSnapshot : snapshot.seats()) {
+            if (seatSnapshot.userId() == null) {
+                continue;
             }
-
-            if (snapshot.serverSeed() != null && snapshot.handId() != null) {
-                DealResult deal = dealPipeline.replay(table.id(), snapshot.roundNo(),
-                        snapshot.serverSeed(), snapshot.swaps());
-                HandState state = HandState.standard(deal.hands(), deal.bottom(),
-                        Math.floorMod(snapshot.roundNo() - 1, 3), table.baseScore());
-                HandRuntime runtime = new HandRuntime(snapshot.handId(), state, deal,
-                        snapshot.deadline() > 0 ? snapshot.deadline() : now() + TURN_TIMEOUT_MS);
-                for (TableSnapshot.ActionRecord action : snapshot.actions()) {
-                    switch (action.type()) {
-                        case "BID" -> state.bid(action.seat(), action.score());
-                        case "PLAY" -> state.play(action.seat(),
-                                action.cards().stream().map(Card::parse).toList());
-                        case "PASS" -> state.pass(action.seat());
-                        default -> {
-                        }
-                    }
-                    runtime.record(action);
-                }
-                table.setHand(runtime);
-                runtime.restoreSeq(snapshot.actions().size());
-                table.setStatus(switch (state.status()) {
-                    case SETTLE -> TableStatus.SETTLE;
-                    case REDEAL -> TableStatus.WAITING;
-                    default -> TableStatus.PLAYING;
-                });
-            } else {
-                table.setStatus(TableStatus.WAITING);
-            }
-
-            registry.register(table);
-            log.info("恢复牌桌 table={} status={} round={} actions={}", table.id(), table.status(),
-                    table.roundNo(), snapshot.actions().size());
+            Seat seat = table.seat(seatSnapshot.no());
+            seat.occupy(seatSnapshot.userId(), seatSnapshot.nickname(), seatSnapshot.sessionId());
+            seat.setReady(seatSnapshot.ready());
+            seat.setLeft(seatSnapshot.left());
+            // 重启后没有存活的 WebSocket 会话，人类座位一律先标记离线；机器人保持在线。
+            seat.restore(seatSnapshot.score(), seatSnapshot.timeoutCount(),
+                    seatSnapshot.totalGames(), seatSnapshot.robot(), seatSnapshot.robot());
+            seat.restorePolicyState(seatSnapshot.recentPolicyIds(), seatSnapshot.todayPolicyHits(),
+                    seatSnapshot.policyHitDate());
         }
+
+        if (snapshot.serverSeed() != null && snapshot.handId() != null) {
+            DealResult deal = dealPipeline.replay(table.id(), snapshot.roundNo(),
+                    snapshot.serverSeed(), snapshot.swaps());
+            HandState state = HandState.standard(deal.hands(), deal.bottom(),
+                    Math.floorMod(snapshot.roundNo() - 1, 3), table.baseScore());
+            HandRuntime runtime = new HandRuntime(snapshot.handId(), state, deal,
+                    snapshot.deadline() > 0 ? snapshot.deadline() : now() + TURN_TIMEOUT_MS);
+            for (TableSnapshot.ActionRecord action : snapshot.actions()) {
+                switch (action.type()) {
+                    case "BID" -> state.bid(action.seat(), action.score());
+                    case "PLAY" -> state.play(action.seat(),
+                            action.cards().stream().map(Card::parse).toList());
+                    case "PASS" -> state.pass(action.seat());
+                    default -> {
+                    }
+                }
+                runtime.record(action);
+            }
+            table.setHand(runtime);
+            runtime.restoreSeq(snapshot.actions().size());
+            table.setStatus(switch (state.status()) {
+                case SETTLE -> TableStatus.SETTLE;
+                case REDEAL -> TableStatus.WAITING;
+                default -> TableStatus.PLAYING;
+            });
+        } else {
+            table.setStatus(TableStatus.WAITING);
+        }
+
+        registry.register(table);
+        log.info("恢复牌桌 table={} status={} round={} actions={}", table.id(), table.status(),
+                table.roundNo(), snapshot.actions().size());
     }
 
     public record TableEvent(String type, Object payload) {

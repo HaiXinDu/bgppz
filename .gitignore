@@ -13,6 +13,9 @@ frontend/playwright-report/
 frontend/blob-report/
 *.class
 
+# 本地工具与运行时
+nginx-*/
+
 # 本地环境与密钥
 .env
 .env.*

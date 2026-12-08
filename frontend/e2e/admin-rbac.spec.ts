@@ -61,7 +61,7 @@ test('超级管理员可分配角色，自定义角色只看到授权菜单', as
   await expect(rolePage.getByRole('button', { name: '角色权限' })).toHaveCount(0)
 
   await rolePage.getByRole('button', { name: '策略配置' }).click()
-  await expect(rolePage.getByText('策略列表')).toBeVisible()
+  await expect(rolePage.getByText('已配置的发牌规则')).toBeVisible()
   await expect(rolePage.getByText('新建策略')).toHaveCount(0)
 
   const forbidden = await request.get(`${ADMIN}/api/sys/users`, {

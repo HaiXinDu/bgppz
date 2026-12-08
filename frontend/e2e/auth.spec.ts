@@ -132,7 +132,7 @@ test.describe('认证页面', () => {
     await page.goto(`${PORTAL}/`)
     await page.locator('.cta').click()
 
-    await expect(page).toHaveURL(/127\.0\.0\.1:5174/)
+    await expect(page).toHaveURL(/127\.0\.0\.1(?::\d+)?\/table/)
     await expect(page.locator('.code')).toHaveText(/\d{6}/, { timeout: 30_000 })
     await expect(page.locator('.conn')).toContainText('已连接')
     // 交接码和令牌都不会留在地址栏

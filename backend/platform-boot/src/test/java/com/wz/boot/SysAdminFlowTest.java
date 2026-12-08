@@ -12,6 +12,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -70,7 +71,7 @@ class SysAdminFlowTest {
 
     private String register(String tag) throws Exception {
         JsonNode challenge = captcha();
-        String username = "sa" + tag + System.nanoTime() % 100000;
+        String username = "sa" + tag + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String body = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
@@ -167,20 +168,20 @@ class SysAdminFlowTest {
     }
 
     @Test
-    @DisplayName("改积分与重置密码可用，且不能操作自己")
-    void scoreAndPassword() throws Exception {
+    @DisplayName("改蛙币与重置密码可用，且不能操作自己")
+    void coinAndPassword() throws Exception {
         String username = register("D");
         String adminToken = login("admin", "admin123456");
         String userId = userIdOf(adminToken, username);
 
-        mockMvc.perform(post("/api/sys/users/" + userId + "/score?value=321")
+        mockMvc.perform(post("/api/sys/users/" + userId + "/coin?delta=321&remark=test")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(jsonPath("$.code").value(0));
 
         String me = mockMvc.perform(get("/api/auth/me")
                         .header("Authorization", "Bearer " + login(username, "secret123")))
                 .andReturn().getResponse().getContentAsString();
-        assertThat(objectMapper.readTree(me).get("data").get("score").asInt()).isEqualTo(321);
+        assertThat(objectMapper.readTree(me).get("data").get("coin").asInt()).isEqualTo(1321);
 
         String reset = mockMvc.perform(post("/api/sys/users/" + userId + "/reset-password")
                         .header("Authorization", "Bearer " + adminToken))

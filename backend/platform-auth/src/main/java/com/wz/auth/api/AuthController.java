@@ -11,10 +11,12 @@ import com.wz.auth.web.LoginThrottle;
 import com.wz.common.api.ApiResult;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
+import com.wz.score.CoinLedger;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -43,11 +45,12 @@ public class AuthController {
     private final PasswordResetService passwordResetService;
     private final RbacService rbacService;
     private final AuthHandoffService authHandoffService;
+    private final CoinLedger coinLedger;
 
     public AuthController(UserRepository userRepository, JwtService jwtService,
                           CaptchaService captchaService, LoginThrottle loginThrottle,
                           PasswordResetService passwordResetService, RbacService rbacService,
-                          AuthHandoffService authHandoffService) {
+                          AuthHandoffService authHandoffService, CoinLedger coinLedger) {
         this.userRepository = userRepository;
         this.jwtService = jwtService;
         this.captchaService = captchaService;
@@ -55,6 +58,7 @@ public class AuthController {
         this.passwordResetService = passwordResetService;
         this.rbacService = rbacService;
         this.authHandoffService = authHandoffService;
+        this.coinLedger = coinLedger;
     }
 
     @GetMapping("/captcha")
@@ -63,6 +67,7 @@ public class AuthController {
     }
 
     @PostMapping("/register")
+    @Transactional
     public ApiResult<Map<String, Object>> register(@RequestBody RegisterRequest request) {
         captchaService.verify(request.captchaId(), request.captchaAnswer());
         validateUsername(request.username());
@@ -82,7 +87,8 @@ public class AuthController {
                 : request.nickname().trim();
         long userId = userRepository.create(request.username(), email, nickname,
                 PasswordHasher.hash(request.password()), "PLAYER");
-        return ApiResult.ok(tokenBody(userId, nickname, "PLAYER", email));
+        int coin = coinLedger.grantInitial(userId);
+        return ApiResult.ok(tokenBody(userId, nickname, "PLAYER", email, coin));
     }
 
     @PostMapping("/login")
@@ -111,7 +117,7 @@ public class AuthController {
             loginThrottle.clear(row.email());
         }
         userRepository.markLogin(row.id());
-        return ApiResult.ok(tokenBody(row.id(), row.nickname(), row.role(), row.email()));
+        return ApiResult.ok(tokenBody(row.id(), row.nickname(), row.role(), row.email(), row.coin()));
     }
 
     /**
@@ -183,7 +189,7 @@ public class AuthController {
         if ("BANNED".equals(row.status())) {
             throw new BizException(ErrorCode.FORBIDDEN, "账号已被封禁");
         }
-        return ApiResult.ok(tokenBody(row.id(), row.nickname(), row.role(), row.email()));
+        return ApiResult.ok(tokenBody(row.id(), row.nickname(), row.role(), row.email(), row.coin()));
     }
 
     @GetMapping("/me")
@@ -199,7 +205,7 @@ public class AuthController {
         body.put("username", row.username());
         body.put("nickname", row.nickname());
         body.put("email", row.email());
-        body.put("score", row.score());
+        body.put("coin", row.coin());
         body.put("role", row.role());
         putRbac(body, id);
         return ApiResult.ok(body);
@@ -218,13 +224,14 @@ public class AuthController {
         return request.getRemoteAddr();
     }
 
-    private Map<String, Object> tokenBody(long userId, String nickname, String role, String email) {
+    private Map<String, Object> tokenBody(long userId, String nickname, String role, String email, int coin) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("token", jwtService.issue(userId, nickname, role));
         body.put("userId", userId);
         body.put("nickname", nickname);
         body.put("role", role);
         body.put("email", email);
+        body.put("coin", coin);
         putRbac(body, userId);
         return body;
     }

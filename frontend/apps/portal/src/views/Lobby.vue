@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { authState, isLoggedIn } from '../lib/auth'
 import { ApiError, http } from '../lib/http'
 import { openTableWithHandoff } from '../lib/navigation'
+import coinIcon from '../assets/coin.png'
 
 interface HealthBody {
   status: string
@@ -14,7 +15,7 @@ interface RankRow {
   rank: number
   userId: number
   nickname: string
-  score: number
+  coin: number
 }
 
 interface WaitingTable {
@@ -88,7 +89,7 @@ function joinByCode() {
   return enter(() => http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode: code } }))
 }
 
-function practice(level: 'EASY' | 'NORMAL') {
+function practice(level: 'EASY' | 'NORMAL' | 'HARD') {
   return enter(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: baseScore.value, level } }))
 }
 
@@ -126,8 +127,14 @@ onMounted(async () => {
 
   if (loggedIn.value) {
     try {
-      const me = await http<{ rank: number }>('/api/leaderboard/me?gameCode=ddzz')
+      const [me, profile] = await Promise.all([
+        http<{ rank: number }>('/api/leaderboard/me?gameCode=ddzz'),
+        http<{ coin: number }>('/api/auth/me')
+      ])
       myRank.value = me.rank
+      if (authState.user) {
+        authState.user.coin = profile.coin
+      }
     } catch {
       myRank.value = -1
     }
@@ -182,7 +189,7 @@ onUnmounted(() => {
             >
               {{ score }}
             </button>
-            <span class="stake-unit">积分 / 分</span>
+            <span class="stake-unit">蛙币 / 底注</span>
           </div>
 
           <button class="cta" type="button" :disabled="busy" @click="quickStart">
@@ -228,8 +235,9 @@ onUnmounted(() => {
         <div class="practice-entry">
           <span class="room-label">练习一局</span>
           <div class="practice-buttons">
-            <button class="quiet-btn" type="button" :disabled="busy" @click="practice('NORMAL')">普通人机</button>
             <button class="quiet-btn" type="button" :disabled="busy" @click="practice('EASY')">简单人机</button>
+            <button class="quiet-btn" type="button" :disabled="busy" @click="practice('NORMAL')">普通人机</button>
+            <button class="quiet-btn" type="button" :disabled="busy" @click="practice('HARD')">困难人机</button>
           </div>
         </div>
       </section>
@@ -267,6 +275,7 @@ onUnmounted(() => {
           <div class="me-info">
             <p class="me-name">{{ authState.user?.nickname }}</p>
             <p class="me-mail">{{ authState.user?.email ?? '未绑定邮箱' }}</p>
+            <p class="me-coin"><img :src="coinIcon" class="coin-icon" alt="" />蛙币 {{ authState.user?.coin ?? 0 }}</p>
           </div>
           <span class="me-rank">{{ myRank > 0 ? `第 ${myRank} 名` : '暂未上榜' }}</span>
         </div>
@@ -288,7 +297,7 @@ onUnmounted(() => {
           <li v-for="row in waitingTables" :key="row.tableId">
             <span class="room-light" aria-hidden="true"></span>
             <span class="room-code">{{ row.roomCode }}</span>
-            <span class="room-meta">{{ row.humans }}/3 人 · {{ row.baseScore }} 分</span>
+            <span class="room-meta">{{ row.humans }}/3 人 · {{ row.baseScore }} 蛙币</span>
             <button class="room-join" type="button" :disabled="busy" :aria-label="`加入房间 ${row.roomCode}`" @click="joinTable(row)">加入</button>
           </li>
         </ul>
@@ -298,14 +307,14 @@ onUnmounted(() => {
       <section class="panel ranking-panel">
         <header class="panel-head">
           <h3>本周牌友</h3>
-          <span class="count-tag">积分榜</span>
+          <span class="count-tag">蛙币榜</span>
         </header>
         <ol v-if="ranks.length" class="rank-list">
           <li v-for="row in ranks" :key="row.userId">
             <span class="rank-no" :class="medal(row.rank)">{{ String(row.rank).padStart(2, '0') }}</span>
             <span class="rank-name">{{ row.nickname }}</span>
-            <span class="rank-score" :class="{ minus: row.score < 0 }">
-              {{ row.score > 0 ? '+' : '' }}{{ row.score }}
+            <span class="rank-score" :class="{ minus: row.coin < 0 }">
+              {{ row.coin > 0 ? '+' : '' }}{{ row.coin }}
             </span>
           </li>
         </ol>
@@ -425,8 +434,8 @@ h1 span { color: var(--gold-hi); }
 .room-input:focus { border-color: var(--gold); outline: none; box-shadow: 0 0 0 3px rgba(232, 189, 112, 0.11); }
 .room-submit { flex: none; min-width: 60px; border: 1px solid rgba(232, 189, 112, 0.56); border-radius: 8px; background: rgba(232, 189, 112, 0.11); color: var(--gold-hi); font-size: 12px; cursor: pointer; }
 .room-submit:hover:not(:disabled) { background: rgba(232, 189, 112, 0.2); }
-.practice-buttons { display: flex; gap: 7px; }
-.quiet-btn { flex: 1; height: 39px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.025); color: #b6c4bd; font-size: 11px; white-space: nowrap; cursor: pointer; }
+.practice-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
+.quiet-btn { flex: 1; min-width: 58px; height: 39px; padding: 0 7px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.025); color: #b6c4bd; font-size: 11px; white-space: nowrap; cursor: pointer; }
 .quiet-btn:hover:not(:disabled) { border-color: rgba(205, 222, 214, 0.3); background: rgba(255, 255, 255, 0.06); }
 .join-error { margin: 12px 0 0; color: #f0857c; font-size: 12px; }
 .reference-links { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 20px; }
@@ -451,6 +460,7 @@ h1 span { color: var(--gold-hi); }
 .me-info { flex: 1; min-width: 0; }
 .me-name { margin: 0; color: #e4ebe6; font-size: 13px; }
 .me-mail { margin: 4px 0 0; overflow: hidden; color: var(--faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.me-coin { margin: 4px 0 0; color: var(--gold-hi); font-size: 10px; font-variant-numeric: tabular-nums; }
 .me-rank { flex: none; color: var(--gold); font-size: 10px; }
 .signed-out p { margin: 0 0 12px; color: #a0b0a9; font-size: 11.5px; line-height: 1.6; }
 .signed-actions { display: flex; gap: 8px; }

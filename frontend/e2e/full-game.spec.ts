@@ -84,8 +84,9 @@ test('打完整局到结算，并可连打第二局', async ({ browser, request 
   await expect(page1.getByText('你赢了')).toBeVisible({ timeout: 30_000 })
   await expect(page2.getByText('你输了')).toBeVisible({ timeout: 30_000 })
   await expect(page3.getByText('你输了')).toBeVisible({ timeout: 30_000 })
-  // 农民一张没出，判定春天，倍数翻倍
-  await expect(page1.locator('.multiplier')).toContainText('×2')
+  // 3 分叫地主提供 3 倍系数，农民一手未出触发春天再翻倍
+  await expect(page1.locator('.multiplier')).toContainText('×6')
+  await expect(page1.locator('.multiplier')).toContainText('春天')
 
   // 三家点再来一局，进入第二局
   await page1.getByRole('button', { name: '再来一局' }).click()

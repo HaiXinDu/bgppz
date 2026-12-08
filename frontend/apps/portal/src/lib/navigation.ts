@@ -1,9 +1,10 @@
 import type { Router } from 'vue-router'
 import { http } from './http'
 
-export const TABLE_ORIGIN = (
-  (import.meta.env.VITE_TABLE_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5174'
-).replace(/\/$/, '')
+export const TABLE_ORIGIN = new URL(
+  (import.meta.env.VITE_TABLE_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5174/table/',
+  window.location.origin
+).href
 
 function isAllowedTableUrl(url: URL): boolean {
   const configured = new URL(TABLE_ORIGIN)

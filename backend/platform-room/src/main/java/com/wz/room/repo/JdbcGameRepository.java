@@ -99,22 +99,6 @@ public class JdbcGameRepository implements GameRepository {
         log.debug("结算落库 handId={} winner={} multiplier={}", handId, winnerSeat, multiplier);
     }
 
-    @Override
-    public void markHandStatus(long handId, String status) {
-        jdbcTemplate.update(
-                "UPDATE game_hand SET status = ?, ended_at = ? WHERE id = ?",
-                status, Timestamp.valueOf(LocalDateTime.now()), handId);
-    }
-
-    @Override
-    public void addUserScore(long userId, int delta) {
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        jdbcTemplate.update(
-                "INSERT INTO app_user (id, nickname, score, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
-                        + "ON DUPLICATE KEY UPDATE score = score + ?, updated_at = ?",
-                userId, "玩家" + userId, delta, now, now, delta, now);
-    }
-
     private String toJson(Object value) {
         try {
             return objectMapper.writeValueAsString(value);

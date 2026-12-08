@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class UserRepository {
 
     private static final String COLUMNS =
-            "id, username, nickname, password_hash, score, role, email, status, created_at, last_login_at, password_updated_at";
+            "id, username, nickname, password_hash, coin_balance, role, email, status, created_at, last_login_at, password_updated_at";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -54,7 +54,7 @@ public class UserRepository {
         long id = nextId();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
         jdbcTemplate.update(
-                "INSERT INTO app_user (id, username, email, nickname, password_hash, score, role, status, "
+                "INSERT INTO app_user (id, username, email, nickname, password_hash, coin_balance, role, status, "
                         + "created_at, updated_at, password_updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, 'ACTIVE', ?, ?, ?)",
                 id, username, email, nickname, passwordHash, role, now, now, now);
         jdbcTemplate.update(
@@ -96,11 +96,6 @@ public class UserRepository {
         jdbcTemplate.update("DELETE FROM rbac_user_role WHERE user_id = ?", id);
         jdbcTemplate.update("INSERT INTO rbac_user_role (user_id, role_code, created_at) VALUES (?, ?, ?)",
                 id, role, Timestamp.valueOf(LocalDateTime.now()));
-    }
-
-    public void updateScore(long id, int score) {
-        jdbcTemplate.update("UPDATE app_user SET score = ?, updated_at = ? WHERE id = ?",
-                score, Timestamp.valueOf(LocalDateTime.now()), id);
     }
 
     public long countByRole(String role) {
@@ -175,7 +170,7 @@ public class UserRepository {
                 rs.getString("username"),
                 rs.getString("nickname"),
                 rs.getString("password_hash"),
-                rs.getInt("score"),
+                rs.getInt("coin_balance"),
                 rs.getString("role"),
                 rs.getString("email"),
                 rs.getString("status"),
@@ -190,14 +185,14 @@ public class UserRepository {
     }
 
     public record UserRow(long id, String username, String nickname, String passwordHash,
-                          int score, String role, String email, String status,
+                          int coin, String role, String email, String status,
                           LocalDateTime createdAt, LocalDateTime lastLoginAt,
                           LocalDateTime passwordUpdatedAt) {
 
         public UserRow(long id, String username, String nickname, String passwordHash,
-                       int score, String role, String email, String status,
+                       int coin, String role, String email, String status,
                        LocalDateTime createdAt, LocalDateTime lastLoginAt) {
-            this(id, username, nickname, passwordHash, score, role, email, status,
+            this(id, username, nickname, passwordHash, coin, role, email, status,
                     createdAt, lastLoginAt, null);
         }
     }

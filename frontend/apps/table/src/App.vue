@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PlayingCard from './components/PlayingCard.vue'
+import coinIcon from './assets/coin.png'
 import {
   bid,
   canAct,
@@ -628,7 +629,9 @@ onUnmounted(() => {
         <span class="conn" :class="{ live: game.connected }">
           <i></i>{{ game.connected ? '已连接' : '重连中' }}
         </span>
-        <span class="field-chip">底分 {{ baseScore }}</span>
+        <span class="field-chip">底注 {{ baseScore }}</span>
+        <span class="field-chip"><img :src="coinIcon" class="coin-icon" alt="" />蛙币 {{ game.coin }}</span>
+        <span v-if="view?.practice" class="field-chip">练习桌 · 不消耗蛙币</span>
         <button
           v-if="phase === 'SETTLE' && resultHidden"
           class="hud-btn accent"
@@ -670,7 +673,7 @@ onUnmounted(() => {
           <span v-if="!bottomCards.length && phase === 'BIDDING'" class="tag ghost">叫地主后揭晓</span>
         </div>
         <div class="stakes multiplier">
-          <span class="stake-label">底分 <b>{{ baseScore }}</b></span>
+          <span class="stake-label">底注 <b>{{ baseScore }}</b></span>
           <span class="times">×{{ multiplier }}</span>
           <em v-if="bombCount" class="bomb-chip">炸弹 ×{{ bombCount }}</em>
           <em v-if="springTag" class="bomb-chip spring">{{ springTag }}</em>
@@ -963,7 +966,8 @@ onUnmounted(() => {
         </p>
 
         <div class="settle-chips">
-          <span>底分 {{ baseScore }}</span>
+          <span>底注 {{ baseScore }}</span>
+          <span><img :src="coinIcon" class="coin-icon" alt="" />蛙币余额 {{ game.coin }}</span>
           <span>倍数 ×{{ multiplier }}</span>
           <span v-if="bombCount">炸弹 {{ bombCount }}</span>
           <span v-if="springTag" class="spring">{{ springTag }}</span>
@@ -1091,6 +1095,8 @@ onUnmounted(() => {
 * {
   box-sizing: border-box;
 }
+
+.coin-icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; object-fit: contain; }
 
 body {
   margin: 0;

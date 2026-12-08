@@ -46,10 +46,12 @@ public class AuthFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
         boolean sysPath = under(path, "/api/sys");
         boolean adminPath = under(path, "/api/admin");
+        boolean rechargeCallback = path.equals("/api/recharge/callback");
         boolean playerPath = under(path, "/api/tables")
                 || under(path, "/api/leaderboard/me")
                 || under(path, "/api/auth/me")
-                || path.equals("/api/auth/handoff");
+                || path.equals("/api/auth/handoff")
+                || (under(path, "/api/recharge") && !rechargeCallback);
         if (!sysPath && !adminPath && !playerPath) {
             chain.doFilter(request, response);
             return;

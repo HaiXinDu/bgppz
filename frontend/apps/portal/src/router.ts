@@ -6,6 +6,7 @@ import Register from './views/Register.vue'
 import Forgot from './views/Forgot.vue'
 import RulesPage from './views/RulesPage.vue'
 import Join from './views/Join.vue'
+import Recharge from './views/Recharge.vue'
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -16,6 +17,7 @@ export const router = createRouter({
     { path: '/forgot', name: 'forgot', component: Forgot },
     { path: '/rules', name: 'rules', component: RulesPage },
     { path: '/join', name: 'join', component: Join },
+    { path: '/recharge', name: 'recharge', component: Recharge, meta: { requiresAuth: true } },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })
@@ -24,6 +26,9 @@ export const router = createRouter({
  * 已登录用户不应再看到登录/注册页，直接送回大厅。
  */
 router.beforeEach((to) => {
+  if (to.meta.requiresAuth && !isLoggedIn()) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
   if (to.meta.guestOnly && isLoggedIn()) {
     return { path: '/' }
   }

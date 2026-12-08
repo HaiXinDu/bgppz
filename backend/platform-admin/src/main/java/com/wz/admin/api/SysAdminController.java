@@ -18,7 +18,7 @@ import com.wz.room.service.TableBroadcaster;
 import com.wz.room.service.TableRegistry;
 import com.wz.room.service.TableService;
 import com.wz.room.snapshot.TableSnapshotStore;
-import com.wz.score.ScoreBoard;
+import com.wz.score.CoinLedger;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -56,13 +56,13 @@ public class SysAdminController {
     private final TableBroadcaster broadcaster;
     private final PasswordResetService passwordResetService;
     private final RbacService rbacService;
-    private final ScoreBoard scoreBoard;
+    private final CoinLedger coinLedger;
 
     public SysAdminController(UserRepository userRepository, HandAdminRepository handAdminRepository,
                               PolicyRepository policyRepository, TableRegistry tableRegistry,
                               TableSnapshotStore snapshotStore, TableLock tableLock,
                               TableBroadcaster broadcaster, PasswordResetService passwordResetService,
-                              RbacService rbacService, ScoreBoard scoreBoard) {
+                              RbacService rbacService, CoinLedger coinLedger) {
         this.userRepository = userRepository;
         this.handAdminRepository = handAdminRepository;
         this.policyRepository = policyRepository;
@@ -72,7 +72,7 @@ public class SysAdminController {
         this.broadcaster = broadcaster;
         this.passwordResetService = passwordResetService;
         this.rbacService = rbacService;
-        this.scoreBoard = scoreBoard;
+        this.coinLedger = coinLedger;
     }
 
     @GetMapping("/users")
@@ -105,6 +105,7 @@ public class SysAdminController {
         body.put("sessions", handAdminRepository.countSessionsByUser(id));
         body.put("alerts", handAdminRepository.countAlertsByUser(id));
         body.put("recentHands", handAdminRepository.recentHandsByUser(id, 8));
+        body.put("coinLedger", coinLedger.recent(id, 20));
         return ApiResult.ok(body);
     }
 
@@ -167,19 +168,22 @@ public class SysAdminController {
         rbacService.assignRoles(id, roles, actorName(request));
     }
 
-    @PostMapping("/users/{id}/score")
+    @PostMapping("/users/{id}/coin")
     @RequirePermission(RbacPermissions.USER_WRITE)
     @Transactional
-    public ApiResult<Void> setScore(@PathVariable("id") long id,
-                                    @RequestParam int value,
-                                    HttpServletRequest request) {
+    public ApiResult<Map<String, Object>> adjustCoin(@PathVariable("id") long id,
+                                                     @RequestParam int delta,
+                                                     @RequestParam(required = false) String remark,
+                                                     HttpServletRequest request) {
         UserRepository.UserRow row = require(id);
         requireCanManageTarget(actorId(request), id);
-        userRepository.updateScore(id, value);
-        scoreBoard.setScore("ddzz", id, value);
-        policyRepository.auditUser(id, actorName(request), "USER_SCORE",
-                row.score() + " -> " + value);
-        return ApiResult.ok();
+        int balance = coinLedger.adjust(id, delta, actorName(request), remark);
+        policyRepository.auditUser(id, actorName(request), "USER_COIN",
+                row.coin() + " -> " + balance
+                        + (remark == null || remark.isBlank() ? "" : " (" + remark + ")"));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("coin", balance);
+        return ApiResult.ok(body);
     }
 
     @PostMapping("/users/{id}/reset-password")
@@ -300,7 +304,7 @@ public class SysAdminController {
         item.put("role", row.role());
         item.put("roles", roles);
         item.put("status", row.status());
-        item.put("score", row.score());
+        item.put("coin", row.coin());
         item.put("createdAt", row.createdAt());
         item.put("lastLoginAt", row.lastLoginAt());
         return item;

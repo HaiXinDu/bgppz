@@ -85,7 +85,7 @@ class GameActionLogTest {
         private RecordingService(TableRegistry registry, GameRepository repository) {
             super(registry, new DealPipeline(WinRateTable.empty()), DealPolicyProvider.empty(),
                     KillSwitch.alwaysOn(), repository, TableBroadcaster.noop(),
-                    com.wz.score.ScoreBoard.noop(), TableSnapshotStore.noop(),
+                    com.wz.score.CoinLedger.noop(), TableSnapshotStore.noop(),
                     com.wz.room.cluster.TableLock.none(), new com.wz.room.config.RoomSettings());
         }
     }
@@ -117,10 +117,6 @@ class GameActionLogTest {
 
         @Override
         public void settleHand(long handId, int landlordSeat, int winnerSeat, int multiplier, int[] deltas) {
-        }
-
-        @Override
-        public void addUserScore(long userId, int delta) {
         }
     }
 }

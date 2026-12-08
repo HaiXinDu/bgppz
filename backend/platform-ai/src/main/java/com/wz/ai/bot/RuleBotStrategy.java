@@ -58,6 +58,8 @@ public final class RuleBotStrategy implements BotStrategy {
         int desired;
         if (level == BotLevel.EASY) {
             desired = strength >= 0.78 ? 3 : strength >= 0.65 ? 2 : strength >= 0.52 ? 1 : 0;
+        } else if (level == BotLevel.HARD) {
+            desired = strength >= 0.70 ? 3 : strength >= 0.58 ? 2 : strength >= 0.46 ? 1 : 0;
         } else {
             desired = strength >= 0.72 ? 3 : strength >= 0.60 ? 2 : strength >= 0.48 ? 1 : 0;
         }
@@ -107,7 +109,7 @@ public final class RuleBotStrategy implements BotStrategy {
                 && context.lastPlaySeat() != context.landlordSeat()
                 && context.lastPlaySeat() != context.seat();
         if (teammatePlaying) {
-            if (level == BotLevel.NORMAL && !nonBomb.isEmpty()) {
+            if (level != BotLevel.EASY && !nonBomb.isEmpty()) {
                 Play intercept = tryInterceptForOneCardLandlord(context, nonBomb, rankCounts);
                 if (intercept != null) {
                     return intercept;
@@ -125,7 +127,13 @@ public final class RuleBotStrategy implements BotStrategy {
         }
 
         if (!nonBomb.isEmpty()) {
-            if (level == BotLevel.NORMAL
+            if (level == BotLevel.HARD) {
+                Play hard = chooseHardBeat(context, nonBomb, rankCounts);
+                if (hard != null) {
+                    return hard;
+                }
+            }
+            if (level != BotLevel.EASY
                     && context.lastPlay().type() == PlayType.SINGLE
                     && isEnemyAtCards(context, 1)) {
                 Play maxClean = null;
@@ -277,7 +285,7 @@ public final class RuleBotStrategy implements BotStrategy {
             }
         }
 
-        if (level == BotLevel.NORMAL && context.landlordSeat() >= 0) {
+        if (level != BotLevel.EASY && context.landlordSeat() >= 0) {
             int nextSeat = (context.seat() + 1) % 3;
             boolean nextIsTeammate = context.seat() != context.landlordSeat()
                     && nextSeat != context.landlordSeat();
@@ -325,7 +333,101 @@ public final class RuleBotStrategy implements BotStrategy {
             }
         }
 
+        if (level == BotLevel.HARD) {
+            Play hard = chooseHardLead(context, plays);
+            if (hard != null) {
+                return hard;
+            }
+        }
         plays.sort(LEAD_ORDER);
         return plays.get(0);
+    }
+
+    /**
+     * 困难难度跟牌：在能压住的普通牌里，优先选择出完后剩余手数最少的方案，
+     * 同等手数下保留大牌；敌方报单/报双时优先用最大的牌拦截。
+     */
+    private Play chooseHardBeat(BotContext context, List<Play> nonBomb, int[] rankCounts) {
+        if (nonBomb.isEmpty()) {
+            return null;
+        }
+        if (context.lastPlay() != null) {
+            if (context.lastPlay().type() == PlayType.SINGLE && isEnemyAtCards(context, 1)) {
+                Play max = largestClean(nonBomb, rankCounts);
+                if (max != null) {
+                    return max;
+                }
+            }
+            if (context.lastPlay().type() == PlayType.PAIR && isEnemyAtCards(context, 2)) {
+                Play max = largestClean(nonBomb, rankCounts);
+                if (max != null) {
+                    return max;
+                }
+            }
+        }
+
+        Play best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (Play play : nonBomb) {
+            if (breaksBombOrRocket(play, rankCounts)) {
+                continue;
+            }
+            int score = remainingRoundsAfter(context.hand(), play) * 100 + play.mainRank();
+            if (play.type() == PlayType.SINGLE
+                    && isTopRemaining(play.mainRank(), context.playedRankCounts())) {
+                score -= 10;
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                best = play;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 困难难度主动出牌：选择出完后剩余手数最少的牌型，
+     * 同等手数下优先长牌型并保留大牌，炸弹留到最后。
+     */
+    private Play chooseHardLead(BotContext context, List<Play> plays) {
+        Play best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (Play play : plays) {
+            int score = remainingRoundsAfter(context.hand(), play) * 100 + play.mainRank();
+            if (play.bomb()) {
+                score += 1000;
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                best = play;
+            }
+        }
+        return best;
+    }
+
+    private static Play largestClean(List<Play> nonBomb, int[] rankCounts) {
+        for (int i = nonBomb.size() - 1; i >= 0; i--) {
+            Play play = nonBomb.get(i);
+            if (!breaksBombOrRocket(play, rankCounts)) {
+                return play;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 记牌：判断某点数以上是否已经全部出完，用于确认自己的牌是否场上最大。
+     */
+    private static boolean isTopRemaining(int rank, int[] playedCounts) {
+        if (playedCounts == null || playedCounts.length <= Card.RANK_BIG_JOKER) {
+            return false;
+        }
+        for (int current = rank + 1; current <= Card.RANK_BIG_JOKER; current++) {
+            int total = current == Card.RANK_SMALL_JOKER || current == Card.RANK_BIG_JOKER ? 1 : 4;
+            if (playedCounts[current] < total) {
+                return false;
+            }
+        }
+        return true;
     }
 }

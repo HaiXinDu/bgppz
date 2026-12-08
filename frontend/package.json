@@ -15,10 +15,12 @@
   "dependencies": {
     "@stomp/stompjs": "^7.1.1",
     "pinia": "^2.3.1",
+    "sockjs-client": "^1.6.1",
     "vue": "^3.5.13"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",
+    "@types/sockjs-client": "^1.5.4",
     "@vitejs/plugin-vue": "^5.2.1",
     "typescript": "^5.7.3",
     "vite": "^6.0.11",

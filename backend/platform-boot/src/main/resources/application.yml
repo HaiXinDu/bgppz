@@ -20,6 +20,17 @@ platform:
   node:
     worker-id: ${NODE_WORKER_ID:1}
     datacenter-id: ${NODE_DATACENTER_ID:1}
+  coin:
+    register-gift: ${REGISTER_GIFT_COIN:1000}
+  recharge:
+    enabled: ${RECHARGE_ENABLED:false}
+    api-base-url: ${PARTNER_API_BASE_URL:http://10.1.16.29:5173}
+    pay-base-url: ${PARTNER_PAY_BASE_URL:http://10.1.16.29:5173}
+    app-id: ${PARTNER_APP_ID:}
+    app-secret: ${PARTNER_APP_SECRET:}
+    callback-url: ${PARTNER_CALLBACK_URL:http://127.0.0.1:8081/api/recharge/callback}
+    return-url: "${PARTNER_RETURN_URL:http://127.0.0.1:5173/#/recharge}"
+    timeout-ms: ${PARTNER_TIMEOUT_MS:5000}
   deal:
     kill-switch: ${DEAL_POLICY_ENABLED:true}
   room:

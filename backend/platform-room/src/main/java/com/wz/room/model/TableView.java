@@ -12,6 +12,7 @@ import java.util.List;
  * 唯一的例外是结算后公开各家剩余手牌，方便复盘。
  */
 public record TableView(long tableId, String roomCode, String status, int baseScore,
+                        boolean practice,
                         List<SeatView> seats, int currentSeat, int landlordSeat,
                         List<String> lastPlay, int lastPlayType, int lastPlaySeat, long deadline,
                         List<String> bottomCards, Integer multiplier, String handId, int winnerSeat,
@@ -36,7 +37,7 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
 
         if (hand == null) {
             return new TableView(table.id(), table.roomCode(), table.status().name(),
-                    table.baseScore(), seatViews, -1, -1, List.of(), 0, -1, 0,
+                    table.baseScore(), table.practice(), seatViews, -1, -1, List.of(), 0, -1, 0,
                     List.of(), null, null, -1, 0, null, List.of(), List.of(), now, 0,
                     table.roundNo(), null, null, List.of());
         }
@@ -66,7 +67,7 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
                 : List.of();
 
         return new TableView(table.id(), table.roomCode(), state.status().name(), table.baseScore(),
-                seatViews, state.currentSeat(), state.landlordSeat(), lastCards, lastType,
+                table.practice(), seatViews, state.currentSeat(), state.landlordSeat(), lastCards, lastType,
                 state.lastPlaySeat(), hand.turnDeadline(), bottom, multiplier,
                 String.valueOf(hand.handId()), state.winnerSeat(), state.bombCount(),
                 state.springTag(), deltas, actions, now, state.highestBid(),

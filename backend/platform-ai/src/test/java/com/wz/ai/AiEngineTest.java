@@ -227,7 +227,7 @@ class AiEngineTest {
         assertThat(normal.chooseBid(weak, 0, 0)).isZero();
         assertThat(normal.chooseBid(weak, 0, 2)).isEqualTo(1);
 
-        for (BotLevel level : List.of(BotLevel.EASY, BotLevel.NORMAL)) {
+        for (BotLevel level : List.of(BotLevel.EASY, BotLevel.NORMAL, BotLevel.HARD)) {
             for (long seed = 1; seed <= 20; seed++) {
                 List<Card> deck = new ArrayList<>(Deck.full());
                 Collections.shuffle(deck, new Random(seed));
@@ -313,5 +313,39 @@ class AiEngineTest {
                 1, interceptHand, PlayParser.parse("S4"), 0, 2, new int[]{4, 3, 1}));
         assertThat(interceptChoice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
         assertThat(interceptChoice.mainRank()).isEqualTo(Card.RANK_KING);
+    }
+
+    @Test
+    @DisplayName("困难难度跟牌会保留顺子，选择剩余手数更少的出牌")
+    void hardBotKeepsStraightTogether() {
+        List<Card> hand = List.of(
+                Card.parse("S3"), Card.parse("H4"), Card.parse("C5"),
+                Card.parse("D6"), Card.parse("S7"), Card.parse("S8"));
+        Play last = PlayParser.parse("S6");
+        BotContext context = new BotContext(1, hand, last, 0, 0, new int[]{6, 6, 6});
+
+        Play normal = new RuleBotStrategy(BotLevel.NORMAL, 1L).choose(context);
+        Play hard = new RuleBotStrategy(BotLevel.HARD, 1L).choose(context);
+
+        assertThat(normal.mainRank()).isEqualTo(Card.parse("S7").rank());
+        assertThat(hard.mainRank()).isEqualTo(Card.parse("S8").rank());
+    }
+
+    @Test
+    @DisplayName("困难难度记牌后优先打出场上最大的单张")
+    void hardBotUsesRemainingCardMemory() {
+        List<Card> hand = List.of(Card.parse("S4"), Card.parse("H7"), Card.parse("C3"));
+        int[] played = new int[Card.RANK_BIG_JOKER + 1];
+        for (int rank = Card.parse("S8").rank(); rank <= Card.RANK_BIG_JOKER; rank++) {
+            played[rank] = rank == Card.RANK_SMALL_JOKER || rank == Card.RANK_BIG_JOKER ? 1 : 4;
+        }
+        BotContext context = new BotContext(1, hand, PlayParser.parse("S3"), 0, 0,
+                new int[]{6, 3, 5}, played);
+
+        Play normal = new RuleBotStrategy(BotLevel.NORMAL, 1L).choose(context);
+        Play hard = new RuleBotStrategy(BotLevel.HARD, 1L).choose(context);
+
+        assertThat(normal.mainRank()).isEqualTo(Card.parse("S4").rank());
+        assertThat(hard.mainRank()).isEqualTo(Card.parse("H7").rank());
     }
 }

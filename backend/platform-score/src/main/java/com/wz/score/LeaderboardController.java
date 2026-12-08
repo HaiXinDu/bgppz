@@ -68,7 +68,7 @@ public class LeaderboardController {
             row.put("rank", entry.rank());
             row.put("userId", entry.userId());
             row.put("nickname", nicknames.getOrDefault(entry.userId(), "玩家" + entry.userId()));
-            row.put("score", entry.score());
+            row.put("coin", entry.score());
             rows.add(row);
         }
         return rows;

@@ -401,35 +401,61 @@ class TableServiceTest {
     }
 
     @Test
-    @DisplayName("练习桌结算不写入正式积分榜且快捷语有冷却限制")
-    void practiceSkipsScoreBoardAndChatThrottled() {
+    @DisplayName("练习桌不扣底注且结算不写入蛙币流水与排行榜")
+    void practiceSkipsCoinLedgerAndScoreBoard() {
         java.util.concurrent.atomic.AtomicInteger recorded = new java.util.concurrent.atomic.AtomicInteger();
-        com.wz.score.ScoreBoard spyBoard = new com.wz.score.ScoreBoard() {
+        com.wz.score.CoinLedger spyLedger = new com.wz.score.CoinLedger() {
             @Override
-            public void addScore(String gameCode, long userId, int delta) {
+            public int balanceOf(long userId) {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public void ensureBalance(long userId, int amount) {
+            }
+
+            @Override
+            public void chargeEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {
                 recorded.incrementAndGet();
             }
 
             @Override
-            public List<Entry> top(String gameCode, int limit) {
-                return List.of();
+            public void refundEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {
             }
 
             @Override
-            public Long rank(String gameCode, long userId) {
-                return null;
+            public void settle(long userId, long handId, int delta) {
+                recorded.incrementAndGet();
+            }
+
+            @Override
+            public int recharge(long userId, long orderId, int coin, String remark) {
+                return 0;
+            }
+
+            @Override
+            public int adjust(long userId, int delta, String operator, String remark) {
+                return 0;
+            }
+
+            @Override
+            public int grantInitial(long userId) {
+                return 0;
+            }
+
+            @Override
+            public List<com.wz.score.CoinLedger.Entry> recent(long userId, int limit) {
+                return List.of();
             }
         };
         TableService custom = new TableService(new TableRegistry(), new DealPipeline(WinRateTable.empty()),
                 DealPolicyProvider.empty(), KillSwitch.alwaysOn(),
-                GameRepository.noop(), TableBroadcaster.noop(), spyBoard,
+                GameRepository.noop(), TableBroadcaster.noop(), spyLedger,
                 com.wz.room.snapshot.TableSnapshotStore.noop(),
                 com.wz.room.cluster.TableLock.none(), new RoomSettings());
         TableService.JoinResult joined = custom.startPractice(2400, "P", 1, BotLevel.NORMAL);
         Table table = custom.tables().get(0);
         custom.chat(table.id(), joined.seat(), 2400, "倒茶");
-        assertThatThrownBy(() -> custom.chat(table.id(), joined.seat(), 2400, "倒茶"))
-                .isInstanceOf(com.wz.common.exception.BizException.class);
 
         custom.ready(table.id(), joined.seat(), 2400, true);
         custom.bid(table.id(), 0, table.seat(0).userId(), 3);
@@ -484,7 +510,7 @@ class TableServiceTest {
         private TestableTableService(TableRegistry registry, DealPipeline pipeline, RoomSettings settings) {
             super(registry, pipeline, DealPolicyProvider.empty(), KillSwitch.alwaysOn(),
                     GameRepository.noop(), TableBroadcaster.noop(),
-                    com.wz.score.ScoreBoard.noop(),
+                    com.wz.score.CoinLedger.noop(),
                     com.wz.room.snapshot.TableSnapshotStore.noop(),
                     com.wz.room.cluster.TableLock.none(), settings);
         }

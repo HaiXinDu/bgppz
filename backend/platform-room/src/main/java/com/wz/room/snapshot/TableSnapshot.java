@@ -18,16 +18,8 @@ import java.util.Map;
 public record TableSnapshot(long tableId, String roomCode, int baseScore, int roundNo,
                             List<SeatSnapshot> seats, Long handId, String serverSeed,
                             List<Swap> swaps, List<ActionRecord> actions, long deadline,
-                            boolean matchable, long waitingSince, BotLevel botLevel, long savedAt,
-                            boolean practice) {
-
-    public TableSnapshot(long tableId, String roomCode, int baseScore, int roundNo,
-                         List<SeatSnapshot> seats, Long handId, String serverSeed,
-                         List<Swap> swaps, List<ActionRecord> actions, long deadline,
-                         boolean matchable, long waitingSince, BotLevel botLevel, long savedAt) {
-        this(tableId, roomCode, baseScore, roundNo, seats, handId, serverSeed, swaps, actions,
-                deadline, matchable, waitingSince, botLevel, savedAt, false);
-    }
+                            boolean matchable, boolean practice, long waitingSince,
+                            BotLevel botLevel, long savedAt) {
 
     public static TableSnapshot of(Table table) {
         long now = System.currentTimeMillis();
@@ -36,12 +28,12 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
         if (hand == null) {
             return new TableSnapshot(table.id(), table.roomCode(), table.baseScore(),
                     table.roundNo(), seatSnapshots, null, null, List.of(), List.of(), 0,
-                    table.matchable(), table.waitingSince(), table.botLevel(), now, table.practice());
+                    table.matchable(), table.practice(), table.waitingSince(), table.botLevel(), now);
         }
         return new TableSnapshot(table.id(), table.roomCode(), table.baseScore(), table.roundNo(),
                 seatSnapshots, hand.handId(), hand.deal().serverSeed(),
                 hand.deal().swaps(), hand.actions(), hand.turnDeadline(),
-                table.matchable(), table.waitingSince(), table.botLevel(), now, table.practice());
+                table.matchable(), table.practice(), table.waitingSince(), table.botLevel(), now);
     }
 
     public record SeatSnapshot(int no, Long userId, String nickname, String sessionId,

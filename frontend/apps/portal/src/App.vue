@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { authState, clearSession, isLoggedIn } from './lib/auth'
+import coinIcon from './assets/coin.png'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +34,7 @@ function closeNav() {
 
       <div class="links">
         <router-link to="/" :class="{ on: route.name === 'lobby' }">牌桌大厅</router-link>
+        <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }">蛙币充值</router-link>
         <router-link to="/rules" :class="{ on: isRules }">发牌规则</router-link>
       </div>
 
@@ -41,6 +43,7 @@ function closeNav() {
           <button class="user-chip" type="button" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
             <span class="user-avatar">{{ (authState.user?.nickname ?? '玩').slice(0, 1) }}</span>
             <span class="user-name">{{ authState.user?.nickname }}</span>
+            <span class="user-coin"><img :src="coinIcon" class="coin-icon" alt="" />蛙币 {{ authState.user?.coin ?? 0 }}</span>
             <span class="caret" :class="{ open: menuOpen }" aria-hidden="true">▾</span>
           </button>
           <div v-if="menuOpen" class="user-menu">
@@ -67,6 +70,7 @@ function closeNav() {
 
     <div v-if="navOpen" class="mobile-panel">
       <router-link to="/" :class="{ on: route.name === 'lobby' }" @click="closeNav">牌桌大厅</router-link>
+      <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }" @click="closeNav">蛙币充值</router-link>
       <router-link to="/rules" :class="{ on: isRules }" @click="closeNav">发牌规则</router-link>
       <template v-if="!loggedIn">
         <router-link class="nav-btn" to="/login" @click="closeNav">登录</router-link>
@@ -189,6 +193,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
   width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid rgba(130, 213, 170, 0.32);
   border-radius: 7px; background: var(--felt); color: #d6f0df; font-size: 12px;
 }
+.user-coin {
+  padding-left: 8px; border-left: 1px solid var(--line);
+  color: var(--gold-hi); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.coin-icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; object-fit: contain; }
 .caret { color: var(--faint); font-size: 9px; transition: transform 160ms ease; }
 .caret.open { transform: rotate(180deg); }
 .user-menu {

@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { Client, type StompSubscription } from '@stomp/stompjs'
+import SockJS from 'sockjs-client'
 
 export interface SeatView {
   seat: number
@@ -33,6 +34,7 @@ export interface TableView {
   roomCode: string
   status: string
   baseScore: number
+  practice?: boolean
   seats: SeatView[]
   currentSeat: number
   landlordSeat: number
@@ -67,8 +69,14 @@ interface JoinResponse {
   seat: number
 }
 
-const PORTAL_ORIGIN =
-  (import.meta.env.VITE_PORTAL_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5173'
+const PORTAL_ORIGIN = new URL(
+  (import.meta.env.VITE_PORTAL_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5173',
+  window.location.origin
+).href.replace(/\/$/, '')
+const WS_ORIGIN =
+  (import.meta.env.VITE_WS_ORIGIN as string | undefined)
+  ?? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
+const WS_TRANSPORT = import.meta.env.VITE_WS_TRANSPORT as string | undefined
 const LAST_TABLE_KEY = 'wz_last_table'
 
 interface TokenClaims {
@@ -147,6 +155,7 @@ export const game = reactive({
   reconnecting: false,
   tableId: initialTableId(),
   seat: -1,
+  coin: 0,
   status: 'IDLE',
   view: null as TableView | null,
   hand: [] as string[],
@@ -239,6 +248,21 @@ function hintKey(): string {
 
 function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+async function refreshCoin(): Promise<void> {
+  try {
+    const response = await fetch('/api/auth/me', { headers: authHeaders() })
+    if (!response.ok) {
+      return
+    }
+    const payload = (await response.json()) as { code?: number; data?: { coin?: number } }
+    if (payload.code === 0 && typeof payload.data?.coin === 'number') {
+      game.coin = payload.data.coin
+    }
+  } catch {
+    // 余额刷新失败不阻塞牌桌操作
+  }
 }
 
 function setError(message: string) {
@@ -396,6 +420,10 @@ function subscribeTable(tableId: number) {
         game.serverOffset = game.view.serverTime - Date.now()
       }
       game.status = game.view.status
+      if (previous?.status !== game.view.status
+        && (game.view.status === 'BIDDING' || game.view.status === 'SETTLE')) {
+        void refreshCoin()
+      }
       if (
         game.view.handId
         && game.view.seedCommit
@@ -437,14 +465,19 @@ export async function connect(): Promise<void> {
     return
   }
 
+  const transport = WS_TRANSPORT === 'sockjs'
+    ? { webSocketFactory: () => new SockJS(`${location.origin}/ws-sockjs`) }
+    : { brokerURL: WS_ORIGIN }
+
   client = new Client({
-    brokerURL: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
+    ...transport,
     connectHeaders: { Authorization: `Bearer ${token}` },
     reconnectDelay: 3000,
     onConnect: () => {
       game.connected = true
       game.reconnecting = false
       game.error = ''
+      void refreshCoin()
 
       handSubscription?.unsubscribe()
       handSubscription = client!.subscribe('/user/queue/hand', (frame) => {

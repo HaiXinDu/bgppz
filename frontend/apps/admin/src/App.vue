@@ -27,6 +27,7 @@ import {
   type UserPage
 } from './api'
 import RbacPanel from './components/RbacPanel.vue'
+import coinIcon from './assets/coin.png'
 
 type Tab = 'overview' | 'policy' | 'preview' | 'replay' | 'alerts' | 'audit' | 'users' | 'tables' | 'system' | 'rbac'
 
@@ -981,7 +982,8 @@ const USER_PAGE = 12
 const userQuery = reactive({ keyword: '', role: '', status: '' })
 const userDetail = ref<UserDetail | null>(null)
 const resetNotice = ref('')
-const scoreDraft = ref(0)
+const coinDelta = ref(0)
+const coinRemark = ref('')
 const userBusy = ref(false)
 
 async function loadUsers(offset = 0) {
@@ -1005,7 +1007,8 @@ async function openUser(user: SysUser) {
     const detail = await api<UserDetail>(`/api/sys/users/${user.id}`)
     userDetail.value = detail
     editingRoles.value = [...(detail.user.roles ?? [])]
-    scoreDraft.value = detail.user.score
+    coinDelta.value = 0
+    coinRemark.value = ''
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   }
@@ -1053,20 +1056,42 @@ async function saveUserRoles(user: SysUser) {
   }
 }
 
-async function saveScore(user: SysUser) {
-  if (String(scoreDraft.value).trim() === '' || !Number.isFinite(Number(scoreDraft.value))) {
-    notify('请输入有效积分', 'error')
+async function saveCoin(user: SysUser) {
+  const delta = Math.trunc(Number(coinDelta.value))
+  if (!Number.isFinite(delta) || delta === 0) {
+    notify('请输入非零的蛙币增减值', 'error')
     return
   }
   userBusy.value = true
   try {
-    await api(`/api/sys/users/${user.id}/score?value=${Math.trunc(Number(scoreDraft.value))}`, { method: 'POST' })
-    notify('积分已更新')
+    const params = new URLSearchParams({ delta: String(delta) })
+    if (coinRemark.value.trim()) {
+      params.set('remark', coinRemark.value.trim())
+    }
+    await api(`/api/sys/users/${user.id}/coin?${params.toString()}`, { method: 'POST' })
+    notify('蛙币已更新')
     await refreshUserViews()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   } finally {
     userBusy.value = false
+  }
+}
+
+function coinSourceLabel(source: string): string {
+  switch (source) {
+    case 'REGISTER_BONUS':
+      return '注册赠送'
+    case 'ENTRY':
+      return '开局底注'
+    case 'SETTLE':
+      return '对局结算'
+    case 'REFUND':
+      return '底注退回'
+    case 'ADMIN_ADJUST':
+      return '后台调整'
+    default:
+      return source
   }
 }
 
@@ -1195,10 +1220,10 @@ function toggleBanDetail() {
   }
 }
 
-function saveScoreDetail() {
+function saveCoinDetail() {
   const user = currentDetail()
   if (user) {
-    saveScore(user)
+    saveCoin(user)
   }
 }
 
@@ -1662,7 +1687,7 @@ onUnmounted(() => {
                     </span>
                     <span class="picker-meta">
                       <span v-if="player.status === 'BANNED'" class="tag warn">封禁</span>
-                      <span class="mono">积分 {{ player.score }}</span>
+                      <span class="mono">蛙币 {{ player.coin }}</span>
                     </span>
                   </button>
                   <div v-if="!policyPlayersLoading && !policyPlayers.length" class="empty">
@@ -2078,7 +2103,7 @@ onUnmounted(() => {
                   <th>邮箱</th>
                   <th>角色</th>
                   <th>状态</th>
-                  <th>积分</th>
+                  <th>蛙币</th>
                   <th>最近登录</th>
                   <th></th>
                 </tr>
@@ -2110,7 +2135,7 @@ onUnmounted(() => {
                       {{ user.status === 'BANNED' ? '已封禁' : '正常' }}
                     </span>
                   </td>
-                  <td class="mono">{{ user.score }}</td>
+                  <td class="mono"><img :src="coinIcon" class="coin-icon" alt="" />{{ user.coin }}</td>
                   <td class="mono">{{ formatTime(user.lastLoginAt) }}</td>
                   <td class="right nowrap">
                     <button class="btn mini" type="button" @click="openUser(user)">详情</button>
@@ -2373,13 +2398,38 @@ onUnmounted(() => {
           </div>
 
           <div class="drawer-block">
-            <h3>积分</h3>
+            <h3>蛙币</h3>
+            <p class="tip"><img :src="coinIcon" class="coin-icon" alt="" />当前余额：{{ userDetail.user.coin }}</p>
             <div class="role-row">
-              <input v-model.number="scoreDraft" type="number" :disabled="!can('user:write')" />
-              <button v-if="can('user:write')" class="btn mini primary" type="button" :disabled="userBusy" @click="saveScoreDetail">
-                保存
+              <input v-model.number="coinDelta" type="number" placeholder="增减值，如 100 或 -50" :disabled="!can('user:write')" />
+              <button v-if="can('user:write')" class="btn mini primary" type="button" :disabled="userBusy" @click="saveCoinDetail">
+                调整
               </button>
             </div>
+            <div class="role-row">
+              <input v-model="coinRemark" type="text" placeholder="备注（可选）" :disabled="!can('user:write')" />
+            </div>
+            <p class="tip"><img :src="coinIcon" class="coin-icon" alt="" />调整后余额：{{ userDetail.user.coin + (Number(coinDelta) || 0) }}</p>
+          </div>
+
+          <div class="drawer-block">
+            <h3>最近蛙币流水</h3>
+            <ul class="hand-list compact">
+              <li v-for="entry in userDetail.coinLedger" :key="entry.id">
+                <div class="hand-main">
+                  <span class="mono">{{ coinSourceLabel(entry.source) }}</span>
+                  <span class="tag" :class="entry.delta < 0 ? 'warn' : 'off'">
+                    {{ entry.delta > 0 ? '+' : '' }}{{ entry.delta }}
+                  </span>
+                </div>
+                <p class="hand-sub mono">
+                  {{ formatTime(entry.createdAt) }} · 余额 {{ entry.balanceAfter }}
+                  <template v-if="entry.remark"> · {{ entry.remark }}</template>
+                  <template v-if="entry.operator"> · {{ entry.operator }}</template>
+                </p>
+              </li>
+              <li v-if="!userDetail.coinLedger.length" class="empty">还没有蛙币流水</li>
+            </ul>
           </div>
 
           <div class="drawer-block">
@@ -2417,6 +2467,8 @@ onUnmounted(() => {
 * {
   box-sizing: border-box;
 }
+
+.coin-icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; object-fit: contain; }
 
 body {
   margin: 0;
