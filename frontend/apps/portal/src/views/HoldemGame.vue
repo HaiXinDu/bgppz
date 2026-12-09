@@ -1,9 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { authState, isLoggedIn, updateCoinBalance } from '../lib/auth'
+import {
+  WzBadge,
+  WzButton,
+  WzCard,
+  WzChipSelector,
+  WzEmpty,
+  WzFairVerifier,
+  WzIcon,
+  WzPlayingCard,
+  createClientReqId
+} from '@wz/ui'
+import GameShell from '../components/GameShell.vue'
+import { isLoggedIn, updateCoinBalance } from '../lib/auth'
+import { ensureGameAuth, formatShortTime, syncGameBalance } from '../lib/gameAuth'
 import { ApiError, http } from '../lib/http'
-import coinIcon from '../assets/coin.png'
 
 interface HoldemConfig {
   enabled: boolean
@@ -54,8 +66,18 @@ const STREETS = [
   { key: 'SHOWDOWN', label: '摊牌' }
 ]
 
-const router = useRouter()
+const HAND_RANKINGS = [
+  { name: '皇家同花顺', desc: '同花色的 10-J-Q-K-A' },
+  { name: '同花顺', desc: '同花色的五张连续点数' },
+  { name: '四条', desc: '四张同点数 + 任意一张' },
+  { name: '葫芦', desc: '三条 + 一对' },
+  { name: '同花', desc: '同一花色五张牌' },
+  { name: '顺子', desc: '五张连续点数（花色不限）' },
+  { name: '三条', desc: '三张同点数 + 两张散牌' },
+  { name: '两对 / 一对 / 高牌', desc: '按最大对子或单张点数依次比较' }
+]
 
+const router = useRouter()
 const config = ref<HoldemConfig | null>(null)
 const hand = ref<HandView | null>(null)
 const history = ref<HandView[]>([])
@@ -63,19 +85,36 @@ const selectedAnte = ref(20)
 const loading = ref(true)
 const acting = ref(false)
 const error = ref('')
-const verifyResult = ref('')
 
 const loggedIn = computed(() => isLoggedIn())
 const isPlaying = computed(() => hand.value?.status === 'PLAYING')
 
-const bestHighlightSet = computed(() => {
+const playerHighlightSet = computed(() => {
   if (!hand.value) return new Set<string>()
+  if (hand.value.status === 'SETTLED' && hand.value.outcome === 'LOSE') {
+    return new Set<string>()
+  }
   return new Set(hand.value.playerBestFive ?? [])
 })
 
 const dealerHighlightSet = computed(() => {
-  if (!hand.value) return new Set<string>()
+  if (!hand.value || hand.value.status !== 'SETTLED' || hand.value.outcome !== 'LOSE') {
+    return new Set<string>()
+  }
   return new Set(hand.value.dealerBestFive ?? [])
+})
+
+const boardHighlightSet = computed(() => {
+  if (!hand.value) return new Set<string>()
+  if (hand.value.status === 'SETTLED' && hand.value.outcome === 'LOSE') {
+    return dealerHighlightSet.value
+  }
+  return playerHighlightSet.value
+})
+
+const boardHighlightTone = computed<'gold' | 'win'>(() => {
+  if (hand.value?.outcome === 'WIN') return 'win'
+  return 'gold'
 })
 
 const boardSlots = computed<(string | null)[]>(() => {
@@ -83,61 +122,26 @@ const boardSlots = computed<(string | null)[]>(() => {
   return [0, 1, 2, 3, 4].map((idx) => cards[idx] ?? null)
 })
 
-function parseCard(code: string | null): { back: boolean; suitSymbol: string; rank: string; red: boolean } {
-  if (!code || code === 'BACK') {
-    return { back: true, suitSymbol: '', rank: '', red: false }
-  }
-  const suit = code.charAt(0)
-  const rank = code.slice(1)
-  const suitMap: Record<string, { symbol: string; red: boolean }> = {
-    S: { symbol: '♠', red: false },
-    H: { symbol: '♥', red: true },
-    D: { symbol: '♦', red: true },
-    C: { symbol: '♣', red: false }
-  }
-  const meta = suitMap[suit] ?? { symbol: '♠', red: false }
-  return { back: false, suitSymbol: meta.symbol, rank, red: meta.red }
-}
-
 function outcomeTitle(outcome: string | null): string {
   switch (outcome) {
-    case 'WIN':
-      return '摊牌胜出！收下全部底池'
-    case 'DEALER_FOLD':
-      return '庄家弃牌认负！直接收池'
-    case 'SPLIT':
-      return '牌型平分底池'
-    case 'FOLD':
-      return '已弃牌结束本手'
-    case 'LOSE':
-      return '庄家牌型更大'
-    default:
-      return ''
+    case 'WIN': return '摊牌胜出！收下全部底池'
+    case 'DEALER_FOLD': return '庄家弃牌认负！直接收池'
+    case 'SPLIT': return '牌型平分底池'
+    case 'FOLD': return '已弃牌结束本手'
+    case 'LOSE': return '庄家牌型更大'
+    default: return ''
   }
 }
 
 function outcomeTag(outcome: string | null): string {
   switch (outcome) {
-    case 'WIN':
-      return '摊牌胜'
-    case 'DEALER_FOLD':
-      return '压制胜'
-    case 'SPLIT':
-      return '平池'
-    case 'FOLD':
-      return '弃牌'
-    case 'LOSE':
-      return '负'
-    default:
-      return '进行中'
+    case 'WIN': return '摊牌胜'
+    case 'DEALER_FOLD': return '压制胜'
+    case 'SPLIT': return '平池'
+    case 'FOLD': return '弃牌'
+    case 'LOSE': return '负'
+    default: return '进行中'
   }
-}
-
-function makeReqId(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID()
-  }
-  return `hd-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
 }
 
 async function loadInitial() {
@@ -150,6 +154,7 @@ async function loadInitial() {
       selectedAnte.value = cfg.anteOptions[0]
     }
     if (loggedIn.value) {
+      await syncGameBalance()
       const [activeHand, hist] = await Promise.all([
         http<HandView | null>('/api/holdem/active').catch(() => null),
         http<HandView[]>('/api/holdem/history?limit=15').catch(() => [])
@@ -164,31 +169,25 @@ async function loadInitial() {
   }
 }
 
-function ensureAuth(): boolean {
-  if (!loggedIn.value) {
-    router.push({ name: 'login', query: { redirect: '/games/holdem' } })
-    return false
-  }
-  return true
-}
-
 async function refreshHistory() {
   if (!loggedIn.value) return
   history.value = await http<HandView[]>('/api/holdem/history?limit=15').catch(() => history.value)
 }
 
 async function startHand() {
-  if (!ensureAuth() || acting.value || isPlaying.value) return
+  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (acting.value || isPlaying.value || !config.value?.enabled) return
   acting.value = true
   error.value = ''
-  verifyResult.value = ''
   try {
     const res = await http<HandView>('/api/holdem/start', {
-      method: 'POST',
-      body: { anteAmount: selectedAnte.value, clientReqId: makeReqId() }
+      body: { anteAmount: selectedAnte.value, clientReqId: createClientReqId('hd') }
     })
     hand.value = res
     updateCoinBalance(res.balanceAfter)
+    if (res.status === 'SETTLED') {
+      await refreshHistory()
+    }
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '开局失败，请稍后重试'
   } finally {
@@ -197,17 +196,15 @@ async function startHand() {
 }
 
 async function doCheck() {
-  if (!ensureAuth() || acting.value || !hand.value || hand.value.status !== 'PLAYING') return
+  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
-  verifyResult.value = ''
   try {
     const res = await http<HandView>(`/api/holdem/${hand.value.handId}/check`, { method: 'POST' })
     hand.value = res
     updateCoinBalance(res.balanceAfter)
-    if (res.status === 'SETTLED') {
-      await refreshHistory()
-    }
+    if (res.status === 'SETTLED') await refreshHistory()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '操作失败，请稍后重试'
   } finally {
@@ -216,20 +213,17 @@ async function doCheck() {
 }
 
 async function doBet(multiplier: 1 | 2) {
-  if (!ensureAuth() || acting.value || !hand.value || hand.value.status !== 'PLAYING') return
+  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
-  verifyResult.value = ''
   try {
     const res = await http<HandView>(`/api/holdem/${hand.value.handId}/bet`, {
-      method: 'POST',
       body: { multiplier }
     })
     hand.value = res
     updateCoinBalance(res.balanceAfter)
-    if (res.status === 'SETTLED') {
-      await refreshHistory()
-    }
+    if (res.status === 'SETTLED') await refreshHistory()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '加注失败，请稍后重试'
   } finally {
@@ -238,10 +232,10 @@ async function doBet(multiplier: 1 | 2) {
 }
 
 async function doFold() {
-  if (!ensureAuth() || acting.value || !hand.value || hand.value.status !== 'PLAYING') return
+  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
-  verifyResult.value = ''
   try {
     const res = await http<HandView>(`/api/holdem/${hand.value.handId}/fold`, { method: 'POST' })
     hand.value = res
@@ -254,728 +248,530 @@ async function doFold() {
   }
 }
 
-async function verifySeed() {
-  if (!hand.value?.serverSeed || !hand.value.seedCommit) return
-  try {
-    const buf = new TextEncoder().encode(hand.value.serverSeed)
-    const digest = await crypto.subtle.digest('SHA-256', buf)
-    const hex = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-    verifyResult.value = hex === hand.value.seedCommit
-      ? '校验通过：SHA-256(ServerSeed) 与开局前承诺一致'
-      : '校验不一致！'
-  } catch {
-    verifyResult.value = '当前浏览器环境不支持 WebCrypto SHA-256'
-  }
-}
-
-function formatTime(value: string | null): string {
-  if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value.replace('T', ' ').slice(5, 16)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
 onMounted(loadInitial)
 </script>
 
 <template>
-  <section class="hd-page">
-    <header class="hd-head">
-      <div>
-        <p class="eyebrow">TEXAS HOLD'EM · HEADS-UP · 7 CHOOSE 5</p>
-        <h1>德州扑克</h1>
-        <p class="lede">{{ config?.ruleSummary || '经典单挑德州扑克，翻牌前至河牌四街决策，七选五比牌赢取底池。' }}</p>
-      </div>
-      <div class="head-right">
-        <div v-if="loggedIn" class="wallet-pill">
-          <img :src="coinIcon" alt="蛙币" />
-          <span>余额 <b>{{ authState.user?.coin ?? 0 }}</b></span>
-        </div>
-        <button v-else class="btn-login" type="button" @click="ensureAuth">登录后入座</button>
-        <router-link class="back" to="/">返回大厅</router-link>
-      </div>
-    </header>
-
-    <p v-if="error" class="err-banner">{{ error }}</p>
-
+  <GameShell
+    title="德州扑克"
+    :subtitle="config?.ruleSummary || '经典单挑德州扑克 · 四街决策 · 七选五自动判定最佳牌型'"
+    icon="holdem"
+    :enabled="config?.enabled ?? true"
+    :coming-soon="config?.comingSoon ?? false"
+    :error="error"
+    max-width="920px"
+    history-title="近期战绩"
+    rules-title="牌型大小速查"
+  >
     <div v-if="loading" class="loading-box">正在洗牌发筹码…</div>
 
-    <div v-else class="poker-table">
-      <!-- 街次与底池条 -->
-      <div class="top-strip">
-        <div class="streets">
-          <span
-            v-for="s in STREETS"
-            :key="s.key"
-            class="street-pill"
-            :class="{ on: hand?.street === s.key }"
-          >
-            {{ s.label }}
-          </span>
-        </div>
-        <div v-if="hand" class="pot-pill">
-          底池 <b>{{ hand.potAmount }}</b> · 我的投入 {{ hand.playerInvested }}
-        </div>
-      </div>
+    <div v-else class="holdem-stage">
+      <div class="poker-rail">
+        <div class="poker-arena">
+          <div class="top-strip">
+            <div class="streets">
+              <span
+                v-for="s in STREETS"
+                :key="s.key"
+                class="street-pill"
+                :class="{ on: hand?.street === s.key }"
+              >
+                {{ s.label }}
+              </span>
+            </div>
+            <div v-if="hand" class="pot-medallion tabular">
+              <WzIcon name="coin" :size="14" />
+              <span>底池 <strong>{{ hand.potAmount }}</strong></span>
+              <em>我已投 {{ hand.playerInvested }}</em>
+            </div>
+          </div>
 
-      <!-- 庄家底牌 -->
-      <div class="zone">
-        <div class="zone-title">
-          <span>庄家底牌</span>
-          <span v-if="hand?.dealerHandLabel" class="rank-pill dealer">{{ hand.dealerHandLabel }}</span>
-        </div>
-        <div class="cards-row">
-          <template v-if="hand">
-            <div
-              v-for="(c, idx) in hand.dealerCards"
-              :key="`d-${idx}-${c}`"
-              class="card"
-              :class="{
-                back: parseCard(c).back,
-                red: parseCard(c).red,
-                hi: dealerHighlightSet.has(c)
-              }"
-            >
-              <template v-if="!parseCard(c).back">
-                <span class="rank">{{ parseCard(c).rank }}</span>
-                <span class="suit">{{ parseCard(c).suitSymbol }}</span>
+          <div class="seat-area dealer">
+            <div class="zone-head">
+              <span>庄家底牌 · DEALER</span>
+              <WzBadge v-if="hand?.dealerHandLabel" tone="gold">{{ hand.dealerHandLabel }}</WzBadge>
+            </div>
+            <div class="cards-row">
+              <template v-if="hand">
+                <WzPlayingCard
+                  v-for="(c, idx) in hand.dealerCards"
+                  :key="`d-${idx}-${c}`"
+                  :code="c"
+                  size="md"
+                  :highlight="dealerHighlightSet.has(c)"
+                  highlight-tone="gold"
+                />
               </template>
-              <span v-else class="back-mark">♠♦</span>
-            </div>
-          </template>
-          <div v-else class="empty-slot">等待发牌</div>
-        </div>
-      </div>
-
-      <!-- 公共牌区 -->
-      <div class="board-zone">
-        <div class="zone-title">
-          <span>公共牌（翻牌 · 转牌 · 河牌）</span>
-        </div>
-        <div class="board-row">
-          <div v-for="(c, idx) in boardSlots" :key="`b-${idx}`" class="board-slot">
-            <div
-              v-if="c"
-              class="card"
-              :class="{ red: parseCard(c).red, hi: bestHighlightSet.has(c) }"
-            >
-              <span class="rank">{{ parseCard(c).rank }}</span>
-              <span class="suit">{{ parseCard(c).suitSymbol }}</span>
-            </div>
-            <div v-else class="card-placeholder">
-              {{ idx < 3 ? '翻牌' : idx === 3 ? '转牌' : '河牌' }}
+              <div v-else class="empty-slot">等待开局</div>
             </div>
           </div>
-        </div>
-      </div>
 
-      <!-- 动态提示 / 结果条 -->
-      <div v-if="hand?.status === 'SETTLED'" class="outcome-bar" :class="hand.outcome?.toLowerCase()">
-        <strong>{{ outcomeTitle(hand.outcome) }}</strong>
-        <span>
-          {{ hand.lastActionNote }} · 投入 {{ hand.playerInvested }} · 返还 {{ hand.payoutAmount }} ·
-          <b>{{ hand.netAmount >= 0 ? `+${hand.netAmount}` : hand.netAmount }}</b>
-        </span>
-      </div>
-      <div v-else-if="hand?.lastActionNote" class="note-bar">
-        <span>{{ hand.lastActionNote }}</span>
-      </div>
-
-      <!-- 我的底牌 -->
-      <div class="zone">
-        <div class="zone-title">
-          <span>我的底牌</span>
-          <span v-if="hand?.playerHandLabel" class="rank-pill player">当前成牌：{{ hand.playerHandLabel }}</span>
-        </div>
-        <div class="cards-row">
-          <template v-if="hand">
-            <div
-              v-for="(c, idx) in hand.playerCards"
-              :key="`p-${idx}-${c}`"
-              class="card"
-              :class="{ red: parseCard(c).red, hi: bestHighlightSet.has(c) }"
-            >
-              <span class="rank">{{ parseCard(c).rank }}</span>
-              <span class="suit">{{ parseCard(c).suitSymbol }}</span>
+          <!-- 公共牌直接嵌入桌面 -->
+          <div class="board-stage">
+            <div class="board-label">
+              <span>COMMUNITY BOARD</span>
+              <small>翻牌 3 · 转牌 1 · 河牌 1</small>
             </div>
-          </template>
-          <div v-else class="empty-slot">选择盲注后点击“发牌入池”</div>
-        </div>
-      </div>
-
-      <!-- 决策控制栏 -->
-      <div class="controls">
-        <template v-if="isPlaying && hand">
-          <button class="act check" type="button" :disabled="acting || !hand.canCheck" @click="doCheck">
-            过牌 Check
-          </button>
-          <button class="act bet1" type="button" :disabled="acting || !hand.canBet1x" @click="doBet(1)">
-            加注 +1x (+{{ hand.anteAmount }})
-          </button>
-          <button class="act bet2" type="button" :disabled="acting || !hand.canBet2x" @click="doBet(2)">
-            重注 +2x (+{{ hand.anteAmount * 2 }})
-          </button>
-          <button class="act fold" type="button" :disabled="acting || !hand.canFold" @click="doFold">
-            弃牌 Fold
-          </button>
-        </template>
-
-        <template v-else>
-          <div class="chips">
-            <button
-              v-for="ante in config?.anteOptions ?? [10, 20, 50, 100, 200, 500]"
-              :key="ante"
-              type="button"
-              class="chip"
-              :class="{ active: selectedAnte === ante }"
-              @click="selectedAnte = ante"
-            >
-              {{ ante }}
-            </button>
+            <div class="board-row">
+              <div v-for="(c, idx) in boardSlots" :key="`b-${idx}`" class="board-slot">
+                <WzPlayingCard
+                  v-if="c"
+                  :code="c"
+                  size="md"
+                  :highlight="boardHighlightSet.has(c)"
+                  :highlight-tone="boardHighlightTone"
+                />
+                <div v-else class="card-placeholder">
+                  {{ idx < 3 ? '翻牌' : idx === 3 ? '转牌' : '河牌' }}
+                </div>
+              </div>
+            </div>
           </div>
-          <button
-            class="act deal"
-            type="button"
-            :disabled="acting || config?.enabled === false"
-            @click="startHand"
+
+          <div
+            v-if="hand?.status === 'SETTLED'"
+            class="outcome-bar"
+            :class="[hand.netAmount > 0 ? 'win' : hand.netAmount < 0 ? 'loss' : 'push', { burst: hand.netAmount > 0 }]"
           >
-            {{ acting ? '发牌中…' : hand ? `再来一手（盲注 ${selectedAnte}）` : `发牌入池（盲注 ${selectedAnte}）` }}
-          </button>
-        </template>
+            <strong>{{ outcomeTitle(hand.outcome) }}</strong>
+            <span class="tabular">
+              投入 {{ hand.playerInvested }} · 返还 {{ hand.payoutAmount }} ·
+              <b>{{ hand.netAmount >= 0 ? `+${hand.netAmount}` : hand.netAmount }}</b>
+            </span>
+          </div>
+          <div v-else-if="hand?.lastActionNote" class="outcome-bar playing">
+            <span>{{ hand.lastActionNote }}</span>
+          </div>
+
+          <div class="seat-area hero">
+            <div class="zone-head">
+              <span>我的底牌 · HERO</span>
+              <WzBadge v-if="hand?.playerHandLabel" tone="win">{{ hand.playerHandLabel }}</WzBadge>
+            </div>
+            <div class="cards-row hero-fan">
+              <template v-if="hand">
+                <div
+                  v-for="(c, idx) in hand.playerCards"
+                  :key="`p-${idx}-${c}`"
+                  class="hero-card-tilt"
+                  :class="idx === 0 ? 'tilt-l' : 'tilt-r'"
+                >
+                  <WzPlayingCard
+                    :code="c"
+                    size="md"
+                    :highlight="playerHighlightSet.has(c)"
+                    :highlight-tone="boardHighlightTone"
+                  />
+                </div>
+              </template>
+              <div v-else class="empty-slot">选择前注开始一局</div>
+            </div>
+          </div>
+
+          <div class="controls">
+            <div v-if="isPlaying && hand" class="act-row">
+              <WzButton variant="secondary" size="lg" :disabled="acting || !hand.canCheck" @click="doCheck">
+                过牌 Check
+              </WzButton>
+              <WzButton variant="emerald" size="lg" :disabled="acting || !hand.canBet1x" @click="doBet(1)">
+                加注 +1x ({{ hand.anteAmount }})
+              </WzButton>
+              <WzButton variant="primary" size="lg" :disabled="acting || !hand.canBet2x" @click="doBet(2)">
+                重注 +2x ({{ hand.anteAmount * 2 }})
+              </WzButton>
+              <WzButton variant="danger" size="lg" :disabled="acting || !hand.canFold" @click="doFold">
+                弃牌 Fold
+              </WzButton>
+            </div>
+
+            <template v-else>
+              <WzChipSelector
+                v-model="selectedAnte"
+                :options="config?.anteOptions ?? [10, 20, 50, 100, 200, 500]"
+                chip-style
+                label="前注 Ante"
+                :disabled="acting"
+              />
+              <WzButton
+                variant="primary"
+                size="lg"
+                block
+                :loading="acting"
+                :disabled="!config?.enabled"
+                @click="startHand"
+              >
+                {{ hand?.status === 'SETTLED' ? `再来一手 · 前注 ${selectedAnte} 蛙币` : `发牌入池 · 前注 ${selectedAnte} 蛙币` }}
+              </WzButton>
+            </template>
+          </div>
+        </div>
       </div>
 
-      <!-- 公平性校验 -->
-      <div v-if="hand" class="fair-box">
-        <div class="fair-row">
-          <span>种子承诺 (SHA-256)：</span>
-          <code>{{ hand.seedCommit }}</code>
-        </div>
-        <div v-if="hand.serverSeed" class="fair-row">
-          <span>明文种子 (ServerSeed)：</span>
-          <code>{{ hand.serverSeed }}</code>
-          <button class="btn-verify" type="button" @click="verifySeed">本地验算</button>
-        </div>
-        <p v-if="verifyResult" class="verify-ok">{{ verifyResult }}</p>
-      </div>
+      <WzCard v-if="hand?.status === 'SETTLED'" variant="subtle">
+        <WzFairVerifier
+          encoding="utf8"
+          :seed-commit="hand.seedCommit"
+          :server-seed="hand.serverSeed"
+          title="本手牌堆 SHA-256 验算"
+        />
+      </WzCard>
     </div>
 
-    <!-- 最近牌局 -->
-    <section v-if="loggedIn" class="hist-card">
-      <div class="hist-head">
-        <h2>最近德州扑克战绩</h2>
-        <router-link to="/history">查看全部战绩 →</router-link>
+    <template #history>
+      <div v-if="history.length" class="hist-list">
+        <div v-for="item in history" :key="item.handId" class="hist-row">
+          <div class="hist-left">
+            <WzBadge :tone="item.netAmount > 0 ? 'win' : item.netAmount < 0 ? 'loss' : 'neutral'">
+              {{ outcomeTag(item.outcome) }}
+            </WzBadge>
+            <div>
+              <span class="hist-pts">{{ item.playerHandLabel || '未摊牌' }}</span>
+              <small class="tabular">底池 {{ item.potAmount }} · 投入 {{ item.playerInvested }} · {{ formatShortTime(item.createdAt) }}</small>
+            </div>
+          </div>
+          <strong class="hist-delta tabular" :class="{ win: item.netAmount > 0, loss: item.netAmount < 0 }">
+            {{ item.netAmount > 0 ? '+' : '' }}{{ item.netAmount }}
+          </strong>
+        </div>
       </div>
-      <p v-if="!history.length" class="hist-empty">暂无历史手牌，快入池体验第一手对决！</p>
-      <ul v-else class="hist-list">
-        <li v-for="item in history" :key="item.handId">
-          <span class="h-time">{{ formatTime(item.createdAt) }}</span>
-          <span class="h-tag" :class="item.outcome?.toLowerCase() ?? 'playing'">{{ outcomeTag(item.outcome) }}</span>
-          <span class="h-info">
-            {{ item.playerHandLabel || '未摊牌' }}
-            <template v-if="item.dealerHandLabel"> vs 庄家 {{ item.dealerHandLabel }}</template>
-            · 底池 {{ item.potAmount }} · 投入 {{ item.playerInvested }}
-          </span>
-          <span class="h-delta" :class="{ minus: item.netAmount < 0, plus: item.netAmount > 0 }">
-            {{ item.netAmount > 0 ? `+${item.netAmount}` : item.netAmount }}
-          </span>
-        </li>
-      </ul>
-    </section>
-  </section>
+      <WzEmpty v-else icon="holdem" title="暂无德州扑克记录" />
+    </template>
+
+    <template #rules>
+      <div class="rank-guide">
+        <p class="rank-intro">从大到小排列（2 张底牌 + 5 张公共牌选出最佳 5 张）：</p>
+        <div v-for="(item, idx) in HAND_RANKINGS" :key="item.name" class="rank-row">
+          <span class="rank-idx tabular">{{ idx + 1 }}</span>
+          <div>
+            <strong>{{ item.name }}</strong>
+            <small>{{ item.desc }}</small>
+          </div>
+        </div>
+      </div>
+    </template>
+  </GameShell>
 </template>
 
 <style scoped>
-.hd-page {
-  max-width: 1020px;
-  margin: 0 auto;
-  padding: 40px 0 32px;
-}
-
-.hd-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 18px;
-  margin-bottom: 20px;
-}
-
-.eyebrow {
-  margin: 0 0 6px;
-  font-size: 11px;
-  letter-spacing: 0.16em;
-  color: var(--gold);
-  font-weight: 700;
-}
-
-h1 {
-  margin: 0;
-  font-size: 30px;
-}
-
-.lede {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.head-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.wallet-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  border: 1px solid var(--line-strong);
-  font-size: 13px;
-}
-
-.wallet-pill img {
-  width: 18px;
-  height: 18px;
-}
-
-.wallet-pill b {
-  color: var(--gold-hi);
-}
-
-.btn-login, .back {
-  padding: 9px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--text);
-  text-decoration: none;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.err-banner {
-  margin: 0 0 16px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: rgba(255, 94, 168, 0.14);
-  border: 1px solid rgba(255, 94, 168, 0.4);
-  color: #ffc2dc;
-  font-size: 14px;
-}
-
 .loading-box {
-  padding: 48px;
+  padding: 80px 20px;
   text-align: center;
-  color: var(--muted);
-  background: var(--surface);
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
+  color: var(--text-muted);
 }
 
-.poker-table {
-  padding: 24px;
-  border-radius: 20px;
+.holdem-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.poker-rail {
+  padding: 12px;
+  border-radius: 48px;
+  border: 1px solid rgba(245, 196, 105, 0.24);
+  background: linear-gradient(155deg, #43271a 0%, #24130b 48%, #150b07 100%);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 224, 178, 0.14),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
+    0 24px 56px rgba(0, 0, 0, 0.65);
+}
+
+.poker-arena {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px 28px 26px;
+  border-radius: 38px;
+  border: 1px solid rgba(245, 196, 105, 0.28);
   background:
-    radial-gradient(660px 340px at 50% 45%, rgba(36, 102, 76, 0.44), rgba(17, 26, 32, 0.96)),
-    var(--surface);
-  border: 1px solid rgba(232, 189, 112, 0.28);
-  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.36);
+    radial-gradient(640px 280px at 50% 42%, rgba(42, 184, 122, 0.25), transparent 72%),
+    radial-gradient(960px 520px at 50% 50%, rgba(16, 74, 49, 0.56), transparent 82%),
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
+    linear-gradient(175deg, #0c2c1f 0%, #071710 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(245, 196, 105, 0.1),
+    inset 0 22px 54px rgba(0, 0, 0, 0.42);
 }
 
 .top-strip {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
 }
 
 .streets {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .street-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(4, 12, 9, 0.48);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .street-pill.on {
-  background: var(--gold);
-  color: var(--ink);
-  font-weight: 700;
+  border-color: var(--accent-gold-hi);
+  background: rgba(245, 196, 105, 0.2);
+  color: var(--accent-gold-hi);
+  box-shadow: 0 0 14px rgba(245, 196, 105, 0.2);
 }
 
-.pot-pill {
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: rgba(232, 189, 112, 0.14);
-  border: 1px solid rgba(232, 189, 112, 0.36);
-  font-size: 13px;
-  color: var(--gold-hi);
-}
-
-.zone, .board-zone {
-  padding: 14px 0;
-}
-
-.zone-title {
-  display: flex;
+.pot-medallion {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
+  gap: 7px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(245, 196, 105, 0.45);
+  background: radial-gradient(circle at 30% 0%, rgba(245, 196, 105, 0.22), rgba(6, 16, 12, 0.72));
+  color: var(--accent-gold-hi);
+  font-size: 12.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
-.rank-pill {
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
+.pot-medallion em {
+  font-style: normal;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  margin-left: 4px;
 }
 
-.rank-pill.player {
-  background: rgba(130, 213, 170, 0.18);
-  color: var(--mint);
-}
-
-.rank-pill.dealer {
-  background: rgba(255, 94, 168, 0.18);
-  color: #ff9ec9;
-}
-
-.cards-row, .board-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  min-height: 106px;
-  align-items: center;
-}
-
-.empty-slot {
-  padding: 16px 22px;
-  border-radius: 12px;
-  border: 1px dashed var(--line-strong);
-  color: var(--faint);
-  font-size: 13px;
-}
-
-.card {
-  width: 74px;
-  height: 106px;
-  border-radius: 11px;
-  background: #f8f6ef;
-  color: #161d22;
+.seat-area {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 8px 9px;
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.34);
-  border: 2px solid transparent;
-  user-select: none;
-}
-
-.card.red {
-  color: #c7253e;
-}
-
-.card.hi {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 2px rgba(232, 189, 112, 0.35), 0 10px 20px rgba(0, 0, 0, 0.34);
-}
-
-.card .rank {
-  font-size: 19px;
-  font-weight: 800;
-  line-height: 1;
-}
-
-.card .suit {
-  font-size: 26px;
-  align-self: flex-end;
-  line-height: 1;
-}
-
-.card.back {
-  background:
-    repeating-linear-gradient(45deg, rgba(232, 189, 112, 0.14) 0 6px, transparent 6px 12px),
-    linear-gradient(155deg, #1b503c, #0f2c22);
-  border: 2px solid rgba(232, 189, 112, 0.55);
   align-items: center;
-  justify-content: center;
+  gap: 10px;
 }
 
-.back-mark {
-  color: var(--gold);
-  font-size: 20px;
-  letter-spacing: 2px;
+.zone-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: rgba(240, 245, 242, 0.7);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.board-stage {
+  padding: 16px 18px;
+  border-radius: 26px;
+  border: 1px solid rgba(245, 196, 105, 0.2);
+  background: radial-gradient(480px 140px at 50% 50%, rgba(46, 229, 157, 0.08), rgba(4, 12, 9, 0.34));
+  box-shadow: inset 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.board-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  color: rgba(245, 196, 105, 0.55);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.board-label small {
+  color: var(--text-muted);
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.cards-row,
+.board-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  align-items: center;
+}
+
+.hero-card-tilt {
+  transition: transform 200ms var(--ease-snappy);
+}
+
+.hero-card-tilt.tilt-l {
+  transform: rotate(-3deg);
+}
+
+.hero-card-tilt.tilt-r {
+  transform: rotate(3deg);
+}
+
+.hero-card-tilt:hover {
+  transform: translateY(-6px) rotate(0deg);
 }
 
 .card-placeholder {
-  width: 74px;
-  height: 106px;
-  border-radius: 11px;
-  border: 1px dashed var(--line-strong);
+  width: 72px;
+  height: 104px;
   display: grid;
   place-items: center;
-  color: var(--faint);
+  border-radius: 10px;
+  border: 1.5px dashed rgba(245, 196, 105, 0.24);
+  background: rgba(4, 12, 9, 0.24);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.empty-slot {
+  width: 100%;
+  padding: 26px 12px;
+  border-radius: 14px;
+  border: 1.5px dashed rgba(245, 196, 105, 0.2);
+  color: var(--text-muted);
+  text-align: center;
   font-size: 12px;
 }
 
-.outcome-bar, .note-bar {
+.outcome-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
-  padding: 11px 16px;
-  border-radius: 12px;
-  font-size: 14px;
-  background: rgba(0, 0, 0, 0.28);
-  border: 1px solid var(--line-strong);
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: rgba(6, 14, 11, 0.78);
+  font-size: 13px;
 }
 
-.outcome-bar.win, .outcome-bar.dealer_fold {
-  background: rgba(130, 213, 170, 0.16);
-  border-color: rgba(130, 213, 170, 0.45);
-  color: var(--mint);
-}
-
-.outcome-bar.split {
-  background: rgba(232, 189, 112, 0.14);
-  border-color: rgba(232, 189, 112, 0.42);
-  color: var(--gold-hi);
-}
-
-.outcome-bar.lose, .outcome-bar.fold {
-  background: rgba(255, 94, 168, 0.13);
-  border-color: rgba(255, 94, 168, 0.36);
-  color: #ffadc9;
-}
+.outcome-bar.win { border-color: var(--border-win); background: var(--accent-win-soft); color: var(--accent-win); }
+.outcome-bar.burst { animation: wz-win-burst 1.4s ease; }
+.outcome-bar.loss { border-color: var(--border-loss); background: var(--accent-loss-soft); color: #ff9ba4; }
+.outcome-bar.playing { border-color: var(--border-gold); color: var(--accent-gold-hi); }
 
 .controls {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(245, 196, 105, 0.14);
 }
 
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.chip {
-  min-width: 54px;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface-raised);
-  color: var(--text);
-  cursor: pointer;
-  font-weight: 700;
-}
-
-.chip.active {
-  background: var(--gold);
-  color: var(--ink);
-  border-color: var(--gold-hi);
-}
-
-.act {
-  height: 40px;
-  padding: 0 18px;
-  border-radius: 10px;
-  border: none;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.act:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.act.deal {
-  margin-left: auto;
-  background: linear-gradient(135deg, var(--gold-hi), var(--gold-deep));
-  color: var(--ink);
-}
-
-.act.check {
-  background: var(--mint);
-  color: #0e2418;
-}
-
-.act.bet1 {
-  background: var(--gold);
-  color: var(--ink);
-}
-
-.act.bet2 {
-  background: var(--ice);
-  color: #092033;
-}
-
-.act.fold {
-  margin-left: auto;
-  background: rgba(255, 94, 168, 0.18);
-  border: 1px solid rgba(255, 94, 168, 0.45);
-  color: #ffb4d3;
-}
-
-.fair-box {
-  margin-top: 16px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(8, 13, 18, 0.55);
-  border: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--muted);
+.act-row {
   display: grid;
-  gap: 6px;
-}
-
-.fair-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-}
-
-.fair-row code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  color: var(--text);
-  word-break: break-all;
-}
-
-.btn-verify {
-  padding: 3px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line-strong);
-  background: var(--surface-raised);
-  color: var(--gold-hi);
-  cursor: pointer;
-}
-
-.verify-ok {
-  margin: 2px 0 0;
-  color: var(--mint);
-}
-
-.hist-card {
-  margin-top: 22px;
-  padding: 20px;
-  border-radius: 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-
-.hist-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.hist-head h2 {
-  margin: 0;
-  font-size: 17px;
-}
-
-.hist-head a {
-  color: var(--gold);
-  text-decoration: none;
-  font-size: 13px;
-}
-
-.hist-empty {
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
 }
 
 .hist-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-.hist-list li {
-  display: grid;
-  grid-template-columns: 110px 66px 1fr 78px;
+.hist-row {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--surface-raised);
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.hist-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.hist-pts {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.hist-left small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.hist-delta {
   font-size: 13px;
 }
 
-.h-time {
-  color: var(--muted);
+.hist-delta.win { color: var(--accent-win); }
+.hist-delta.loss { color: var(--accent-loss); }
+
+.rank-intro {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
-.h-tag {
-  text-align: center;
-  padding: 2px 8px;
-  border-radius: 999px;
+.rank-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.rank-idx {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 6px;
+  background: rgba(245, 196, 105, 0.14);
+  color: var(--accent-gold-hi);
   font-size: 12px;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.08);
 }
 
-.h-tag.win, .h-tag.dealer_fold {
-  background: rgba(130, 213, 170, 0.18);
-  color: var(--mint);
+.rank-row strong {
+  display: block;
+  font-size: 13px;
 }
 
-.h-tag.split {
-  background: rgba(232, 189, 112, 0.18);
-  color: var(--gold-hi);
+.rank-row small {
+  color: var(--text-muted);
+  font-size: 11.5px;
 }
 
-.h-tag.lose, .h-tag.fold {
-  background: rgba(255, 94, 168, 0.16);
-  color: #ff9ec9;
-}
-
-.h-delta {
-  text-align: right;
-  font-weight: 700;
-}
-
-.h-delta.plus { color: var(--mint); }
-.h-delta.minus { color: #ff9ec9; }
-
-@media (max-width: 640px) {
-  .act.deal, .act.fold {
-    margin-left: 0;
-    width: 100%;
+@media (max-width: 680px) {
+  .poker-rail {
+    padding: 5px;
+    border-radius: 26px;
   }
-  .hist-list li {
-    grid-template-columns: 92px 62px 1fr;
+
+  .poker-arena {
+    padding: 16px;
+    border-radius: 22px;
+  }
+
+  .card-placeholder {
+    width: 60px;
+    height: 86px;
+  }
+
+  .act-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

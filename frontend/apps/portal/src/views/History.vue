@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { WzCoinBadge, WzEmpty, WzIcon } from '@wz/ui'
+import { updateCoinBalance } from '../lib/auth'
 import { ApiError, http } from '../lib/http'
 
 interface HandHistory {
@@ -135,6 +137,18 @@ const error = ref('')
 const filter = ref<Filter>('ALL')
 const ledgerFilter = ref<LedgerFilter>('ALL')
 
+const modes: { key: Mode; label: string }[] = [
+  { key: 'ddzz', label: '斗地主战绩' },
+  { key: 'slot', label: '老虎机记录' },
+  { key: 'lottery', label: '双色球记录' },
+  { key: 'roulette', label: '轮盘记录' },
+  { key: 'mahjong', label: '麻将记录' },
+  { key: 'blackjack', label: '21点记录' },
+  { key: 'baccarat', label: '百家乐记录' },
+  { key: 'holdem', label: '德州扑克' },
+  { key: 'ledger', label: '蛙币流水' }
+]
+
 const filtered = computed(() => {
   if (filter.value === 'ALL') return rows.value
   return rows.value.filter((row) => row.role === filter.value)
@@ -159,12 +173,20 @@ const slotNet = computed(() => slotRows.value.reduce((sum, s) => sum + s.netAmou
 const lotteryTotal = computed(() => lotteryRows.value.length)
 const lotteryWins = computed(() => lotteryRows.value.filter((t) => t.status === 'WON').length)
 const lotteryTotalBet = computed(() => lotteryRows.value.reduce((sum, t) => sum + t.betAmount, 0))
-const lotteryNet = computed(() => lotteryRows.value.reduce((sum, t) => sum + (t.payoutAmount - t.betAmount), 0))
+const lotteryNet = computed(() =>
+  lotteryRows.value
+    .filter((t) => t.status !== 'PENDING')
+    .reduce((sum, t) => sum + (t.payoutAmount - t.betAmount), 0)
+)
 
 const rouletteTotal = computed(() => rouletteRows.value.length)
 const rouletteWins = computed(() => rouletteRows.value.filter((b) => b.status === 'WON').length)
 const rouletteTotalBet = computed(() => rouletteRows.value.reduce((sum, b) => sum + b.betAmount, 0))
-const rouletteNet = computed(() => rouletteRows.value.reduce((sum, b) => sum + (b.payoutAmount - b.betAmount), 0))
+const rouletteNet = computed(() =>
+  rouletteRows.value
+    .filter((b) => b.status !== 'PENDING')
+    .reduce((sum, b) => sum + (b.payoutAmount - b.betAmount), 0)
+)
 
 const mjTotal = computed(() => mahjongRows.value.length)
 const mjWins = computed(() => mahjongRows.value.filter((m) => m.won).length)
@@ -201,14 +223,14 @@ const ledgerFilters: { key: LedgerFilter; label: string }[] = [
   { key: 'platform', label: '充值/系统' }
 ]
 
-const ICON_MAP: Record<string, string> = {
-  CHERRY: '🍒',
-  LEMON: '🍋',
-  BELL: '🔔',
-  CLOVER: '🍀',
-  DIAMOND: '💎',
-  SEVEN: '7️⃣',
-  WILD: '👑'
+const SYMBOL_LABEL: Record<string, string> = {
+  CHERRY: '樱桃',
+  LEMON: '柠檬',
+  BELL: '金铃',
+  CLOVER: '四叶草',
+  DIAMOND: '钻石',
+  SEVEN: '777',
+  WILD: '皇冠'
 }
 
 function gameLabel(code: string | null): string {
@@ -258,7 +280,7 @@ async function load() {
       http<BlackjackHistoryItem[]>('/api/blackjack/history?limit=40').catch(() => []),
       http<BaccaratHistoryItem[]>('/api/baccarat/history?limit=40').catch(() => []),
       http<HoldemHistoryItem[]>('/api/holdem/history?limit=40').catch(() => []),
-      http<{ balance: number; items: LedgerEntry[] }>('/api/wallet/ledger?limit=60').catch(() => ({ balance: 0, items: [] }))
+      http<{ balance: number; items: LedgerEntry[] }>('/api/wallet/ledger?limit=60').catch(() => null)
     ])
     rows.value = handData
     slotRows.value = slotData
@@ -268,8 +290,11 @@ async function load() {
     blackjackRows.value = bjData
     baccaratRows.value = baccData
     holdemRows.value = holdemData
-    ledgerRows.value = walletData.items
-    walletBalance.value = walletData.balance
+    if (walletData) {
+      ledgerRows.value = walletData.items
+      walletBalance.value = walletData.balance
+      updateCoinBalance(walletData.balance)
+    }
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '战绩加载失败，请稍后重试'
   } finally {
@@ -300,41 +325,51 @@ onMounted(load)
       <div>
         <p class="eyebrow">UNIFIED RECORDS & LEDGER</p>
         <h1>我的战绩与流水</h1>
-        <p class="lede">统一查看斗地主牌局、老虎机旋转与全部蛙币收支明细。</p>
+        <p class="lede">统一追踪全平台 8 款玩法战绩与蛙币收支明细，每一局都有据可查。</p>
       </div>
-      <router-link class="back" to="/">返回大厅</router-link>
+      <div class="head-right">
+        <WzCoinBadge v-if="walletBalance !== null" :value="walletBalance" />
+        <router-link class="back" to="/">
+          <WzIcon name="arrow-left" :size="14" />
+          <span>返回大厅</span>
+        </router-link>
+      </div>
     </header>
 
     <div class="mode-switch" role="tablist" aria-label="记录分类">
-      <button type="button" :class="{ active: mode === 'ddzz' }" @click="mode = 'ddzz'">斗地主战绩</button>
-      <button type="button" :class="{ active: mode === 'slot' }" @click="mode = 'slot'">老虎机记录</button>
-      <button type="button" :class="{ active: mode === 'lottery' }" @click="mode = 'lottery'">双色球记录</button>
-      <button type="button" :class="{ active: mode === 'roulette' }" @click="mode = 'roulette'">轮盘记录</button>
-      <button type="button" :class="{ active: mode === 'mahjong' }" @click="mode = 'mahjong'">麻将记录</button>
-      <button type="button" :class="{ active: mode === 'blackjack' }" @click="mode = 'blackjack'">21点记录</button>
-      <button type="button" :class="{ active: mode === 'baccarat' }" @click="mode = 'baccarat'">百家乐记录</button>
-      <button type="button" :class="{ active: mode === 'holdem' }" @click="mode = 'holdem'">德州扑克</button>
-      <button type="button" :class="{ active: mode === 'ledger' }" @click="mode = 'ledger'">蛙币流水</button>
+      <button
+        v-for="item in modes"
+        :key="item.key"
+        type="button"
+        role="tab"
+        :aria-selected="mode === item.key"
+        :class="{ active: mode === item.key }"
+        @click="mode = item.key"
+      >
+        {{ item.label }}
+      </button>
     </div>
+
+    <p v-if="error" class="form-alert" role="alert">{{ error }}</p>
 
     <template v-if="mode === 'ddzz'">
       <div class="stats">
         <article>
           <span>总局数</span>
-          <b>{{ total }}</b>
+          <b class="tabular">{{ total }}</b>
         </article>
         <article>
           <span>胜率</span>
-          <b>{{ winRate }}%</b>
-          <small>{{ wins }} 胜</small>
+          <b class="tabular">{{ winRate }}%</b>
+          <small class="tabular">{{ wins }} 胜</small>
         </article>
         <article>
           <span>最高倍数</span>
-          <b>×{{ bestMultiplier }}</b>
+          <b class="tabular">×{{ bestMultiplier }}</b>
         </article>
         <article>
           <span>累计增减</span>
-          <b :class="{ minus: netScore < 0 }">{{ netScore > 0 ? '+' : '' }}{{ netScore }}</b>
+          <b class="tabular" :class="{ minus: netScore < 0 }">{{ netScore > 0 ? '+' : '' }}{{ netScore }}</b>
         </article>
       </div>
 
@@ -352,21 +387,25 @@ onMounted(load)
             {{ item.label }}
           </button>
         </div>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load">
+          <WzIcon name="refresh" :size="13" />
+          <span>刷新</span>
+        </button>
       </div>
 
       <p v-if="loading" class="state">正在读取战绩…</p>
-      <p v-else-if="error" class="state error">{{ error }}</p>
-      <p v-else-if="!filtered.length" class="state">
-        {{ rows.length ? '这个筛选下还没有记录。' : '还没有已结算的牌局，先回大厅打一局。' }}
-      </p>
+      <WzEmpty
+        v-else-if="!filtered.length"
+        icon="history"
+        :title="rows.length ? '该筛选下暂无记录' : '还没有已结算的斗地主牌局'"
+      />
       <ul v-else class="list">
         <li v-for="row in filtered" :key="row.handId">
-          <span class="date">{{ formatDate(row.endedAt ?? row.startedAt) }}</span>
+          <span class="date tabular">{{ formatDate(row.endedAt ?? row.startedAt) }}</span>
           <span class="role-tag" :class="{ landlord: row.role === 'LANDLORD' }">{{ roleLabel(row) }}</span>
           <span class="result" :class="{ win: row.won }">{{ row.won ? '胜' : '负' }}</span>
-          <span class="meta">底分 {{ row.baseScore }} · 倍数 ×{{ row.multiplier }}</span>
-          <span class="delta" :class="{ minus: (row.finalScore ?? 0) < 0 }">
+          <span class="meta tabular">底分 {{ row.baseScore }} · 倍数 ×{{ row.multiplier }}</span>
+          <span class="delta tabular" :class="{ minus: (row.finalScore ?? 0) < 0 }">
             {{ (row.finalScore ?? 0) > 0 ? '+' : '' }}{{ row.finalScore ?? 0 }}
           </span>
         </li>
@@ -375,41 +414,31 @@ onMounted(load)
 
     <template v-else-if="mode === 'slot'">
       <div class="stats">
+        <article><span>旋转次数</span><b class="tabular">{{ slotTotal }}</b></article>
         <article>
-          <span>旋转次数</span>
-          <b>{{ slotTotal }}</b>
+          <span>中奖次数</span><b class="tabular">{{ slotWins }}</b>
+          <small class="tabular">{{ slotTotal ? Math.round((slotWins / slotTotal) * 100) : 0 }}%</small>
         </article>
-        <article>
-          <span>中奖次数</span>
-          <b>{{ slotWins }}</b>
-          <small>{{ slotTotal ? Math.round((slotWins / slotTotal) * 100) : 0 }}%</small>
-        </article>
-        <article>
-          <span>累计下注</span>
-          <b>{{ slotTotalBet }}</b>
-        </article>
-        <article>
-          <span>净盈亏</span>
-          <b :class="{ minus: slotNet < 0 }">{{ slotNet > 0 ? '+' : '' }}{{ slotNet }}</b>
-        </article>
+        <article><span>累计下注</span><b class="tabular">{{ slotTotalBet }}</b></article>
+        <article><span>净盈亏</span><b class="tabular" :class="{ minus: slotNet < 0 }">{{ slotNet > 0 ? '+' : '' }}{{ slotNet }}</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ slotRows.length }} 局</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!slotRows.length" class="state">还没有老虎机记录，去体验一下吧。</p>
+      <WzEmpty v-else-if="!slotRows.length" icon="slot" title="还没有老虎机记录" />
       <ul v-else class="list">
-        <li v-for="item in slotRows" :key="item.spinId" class="slot-row">
-          <span class="date">{{ formatDate(item.createdAt) }}</span>
-          <span class="role-tag">×{{ item.multiplier }}</span>
+        <li v-for="item in slotRows" :key="item.spinId">
+          <span class="date tabular">{{ formatDate(item.createdAt) }}</span>
+          <span class="role-tag tabular">×{{ item.multiplier }}</span>
           <span class="result" :class="{ win: item.payoutAmount > 0 }">{{ item.payoutAmount > 0 ? '中奖' : '未中' }}</span>
           <span class="meta">
-            {{ item.grid.map((r) => r.map((c) => ICON_MAP[c] ?? c).join('')).join(' / ') }} · 押 {{ item.betAmount }}
+            {{ item.grid.map((r) => r.map((c) => SYMBOL_LABEL[c] ?? c).join('·')).join(' / ') }} · 押 {{ item.betAmount }}
           </span>
-          <span class="delta" :class="{ minus: item.netAmount < 0 }">
+          <span class="delta tabular" :class="{ minus: item.netAmount < 0 }">
             {{ item.netAmount > 0 ? '+' : '' }}{{ item.netAmount }}
           </span>
         </li>
@@ -418,44 +447,37 @@ onMounted(load)
 
     <template v-else-if="mode === 'lottery'">
       <div class="stats">
+        <article><span>投注注数</span><b class="tabular">{{ lotteryTotal }}</b></article>
         <article>
-          <span>投注注数</span>
-          <b>{{ lotteryTotal }}</b>
+          <span>中奖注数</span><b class="tabular">{{ lotteryWins }}</b>
+          <small class="tabular">{{ lotteryTotal ? Math.round((lotteryWins / lotteryTotal) * 100) : 0 }}%</small>
         </article>
-        <article>
-          <span>中奖注数</span>
-          <b>{{ lotteryWins }}</b>
-          <small>{{ lotteryTotal ? Math.round((lotteryWins / lotteryTotal) * 100) : 0 }}%</small>
-        </article>
-        <article>
-          <span>累计投注</span>
-          <b>{{ lotteryTotalBet }}</b>
-        </article>
-        <article>
-          <span>已结算净盈亏</span>
-          <b :class="{ minus: lotteryNet < 0 }">{{ lotteryNet > 0 ? '+' : '' }}{{ lotteryNet }}</b>
-        </article>
+        <article><span>累计投注</span><b class="tabular">{{ lotteryTotalBet }}</b></article>
+        <article><span>已结算净盈亏</span><b class="tabular" :class="{ minus: lotteryNet < 0 }">{{ lotteryNet > 0 ? '+' : '' }}{{ lotteryNet }}</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ lotteryRows.length }} 笔投注</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!lotteryRows.length" class="state">还没有双色球投注记录。</p>
+      <WzEmpty v-else-if="!lotteryRows.length" icon="lottery" title="还没有双色球投注记录" />
       <ul v-else class="list">
         <li v-for="t in lotteryRows" :key="t.ticketId">
-          <span class="date">{{ formatDate(t.createdAt) }}</span>
-          <span class="role-tag">{{ t.issueNo }}</span>
-          <span class="result" :class="{ win: t.status === 'WON' }">
+          <span class="date tabular">{{ formatDate(t.createdAt) }}</span>
+          <span class="role-tag tabular">{{ t.issueNo }}</span>
+          <span class="result" :class="{ win: t.status === 'WON', pending: t.status === 'PENDING' }">
             {{ t.status === 'PENDING' ? '待开奖' : t.status === 'WON' ? '中奖' : '未中' }}
           </span>
-          <span class="meta">
+          <span class="meta tabular">
             红 {{ t.redBalls.map((n) => String(n).padStart(2, '0')).join(' ') }} · 蓝 {{ String(t.blueBall).padStart(2, '0') }} · {{ t.multiple }}倍
           </span>
-          <span class="delta" :class="{ minus: t.status !== 'WON' && t.status !== 'PENDING' }">
-            {{ t.status === 'PENDING' ? `-${t.betAmount}` : t.payoutAmount > 0 ? `+${t.payoutAmount - t.betAmount}` : `-${t.betAmount}` }}
+          <span
+            class="delta tabular"
+            :class="{ minus: t.status !== 'WON' && t.status !== 'PENDING', pending: t.status === 'PENDING' }"
+          >
+            {{ t.status === 'PENDING' ? `-${t.betAmount} (待开)` : t.payoutAmount > 0 ? `+${t.payoutAmount - t.betAmount}` : `-${t.betAmount}` }}
           </span>
         </li>
       </ul>
@@ -463,42 +485,35 @@ onMounted(load)
 
     <template v-else-if="mode === 'roulette'">
       <div class="stats">
+        <article><span>押注笔数</span><b class="tabular">{{ rouletteTotal }}</b></article>
         <article>
-          <span>押注笔数</span>
-          <b>{{ rouletteTotal }}</b>
+          <span>命中笔数</span><b class="tabular">{{ rouletteWins }}</b>
+          <small class="tabular">{{ rouletteTotal ? Math.round((rouletteWins / rouletteTotal) * 100) : 0 }}%</small>
         </article>
-        <article>
-          <span>命中笔数</span>
-          <b>{{ rouletteWins }}</b>
-          <small>{{ rouletteTotal ? Math.round((rouletteWins / rouletteTotal) * 100) : 0 }}%</small>
-        </article>
-        <article>
-          <span>累计押注</span>
-          <b>{{ rouletteTotalBet }}</b>
-        </article>
-        <article>
-          <span>净盈亏</span>
-          <b :class="{ minus: rouletteNet < 0 }">{{ rouletteNet > 0 ? '+' : '' }}{{ rouletteNet }}</b>
-        </article>
+        <article><span>累计押注</span><b class="tabular">{{ rouletteTotalBet }}</b></article>
+        <article><span>已结算净盈亏</span><b class="tabular" :class="{ minus: rouletteNet < 0 }">{{ rouletteNet > 0 ? '+' : '' }}{{ rouletteNet }}</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ rouletteRows.length }} 笔押注</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!rouletteRows.length" class="state">还没有轮盘押注记录。</p>
+      <WzEmpty v-else-if="!rouletteRows.length" icon="roulette" title="还没有轮盘押注记录" />
       <ul v-else class="list">
         <li v-for="b in rouletteRows" :key="b.betId">
-          <span class="date">{{ formatDate(b.createdAt) }}</span>
-          <span class="role-tag">{{ b.roundNo.slice(-4) }}</span>
-          <span class="result" :class="{ win: b.status === 'WON' }">
+          <span class="date tabular">{{ formatDate(b.createdAt) }}</span>
+          <span class="role-tag tabular">{{ b.roundNo.slice(-4) }}</span>
+          <span class="result" :class="{ win: b.status === 'WON', pending: b.status === 'PENDING' }">
             {{ b.status === 'PENDING' ? '待开' : b.status === 'WON' ? '命中' : '未中' }}
           </span>
-          <span class="meta">{{ b.label }} · 赔率 ×{{ b.multiplier }} · 押 {{ b.betAmount }}</span>
-          <span class="delta" :class="{ minus: b.status !== 'WON' && b.status !== 'PENDING' }">
-            {{ b.status === 'PENDING' ? `-${b.betAmount}` : b.payoutAmount > 0 ? `+${b.payoutAmount - b.betAmount}` : `-${b.betAmount}` }}
+          <span class="meta tabular">{{ b.label }} · 赔率 ×{{ b.multiplier }} · 押 {{ b.betAmount }}</span>
+          <span
+            class="delta tabular"
+            :class="{ minus: b.status !== 'WON' && b.status !== 'PENDING', pending: b.status === 'PENDING' }"
+          >
+            {{ b.status === 'PENDING' ? `-${b.betAmount} (待开)` : b.payoutAmount > 0 ? `+${b.payoutAmount - b.betAmount}` : `-${b.betAmount}` }}
           </span>
         </li>
       </ul>
@@ -506,41 +521,31 @@ onMounted(load)
 
     <template v-else-if="mode === 'mahjong'">
       <div class="stats">
+        <article><span>对局数</span><b class="tabular">{{ mjTotal }}</b></article>
         <article>
-          <span>对局数</span>
-          <b>{{ mjTotal }}</b>
+          <span>胡牌胜率</span><b class="tabular">{{ mjTotal ? Math.round((mjWins / mjTotal) * 100) : 0 }}%</b>
+          <small class="tabular">{{ mjWins }} 胜</small>
         </article>
-        <article>
-          <span>胡牌胜率</span>
-          <b>{{ mjTotal ? Math.round((mjWins / mjTotal) * 100) : 0 }}%</b>
-          <small>{{ mjWins }} 胜</small>
-        </article>
-        <article>
-          <span>真人场净盈亏</span>
-          <b :class="{ minus: mjNet < 0 }">{{ mjNet > 0 ? '+' : '' }}{{ mjNet }}</b>
-        </article>
-        <article>
-          <span>练习场次数</span>
-          <b>{{ mahjongRows.filter((m) => m.practice).length }}</b>
-        </article>
+        <article><span>真人场净盈亏</span><b class="tabular" :class="{ minus: mjNet < 0 }">{{ mjNet > 0 ? '+' : '' }}{{ mjNet }}</b></article>
+        <article><span>练习场次数</span><b class="tabular">{{ mahjongRows.filter((m) => m.practice).length }}</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ mahjongRows.length }} 局</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!mahjongRows.length" class="state">还没有麻将对局记录。</p>
+      <WzEmpty v-else-if="!mahjongRows.length" icon="mahjong" title="还没有麻将对局记录" />
       <ul v-else class="list">
         <li v-for="m in mahjongRows" :key="m.id">
-          <span class="date">{{ formatDate(m.createdAt) }}</span>
+          <span class="date tabular">{{ formatDate(m.createdAt) }}</span>
           <span class="role-tag">{{ m.practice ? '练习' : m.roomCode }}</span>
           <span class="result" :class="{ win: m.won }">
             {{ m.winType === 'DRAW' ? '流局' : m.won ? '胡' : '负' }}
           </span>
-          <span class="meta">底分 {{ m.baseScore }} · {{ m.fanSummary || '平胡' }}</span>
-          <span class="delta" :class="{ minus: m.delta < 0 }">
+          <span class="meta tabular">底分 {{ m.baseScore }} · {{ m.fanSummary || '平胡' }}</span>
+          <span class="delta tabular" :class="{ minus: m.delta < 0 }">
             {{ m.delta > 0 ? '+' : '' }}{{ m.delta }}
           </span>
         </li>
@@ -549,40 +554,28 @@ onMounted(load)
 
     <template v-else-if="mode === 'blackjack'">
       <div class="stats">
-        <article>
-          <span>总手数</span>
-          <b>{{ bjTotal }}</b>
-        </article>
-        <article>
-          <span>胜场</span>
-          <b>{{ bjWins }}</b>
-        </article>
-        <article>
-          <span>净盈亏</span>
-          <b :class="{ minus: bjNet < 0 }">{{ bjNet > 0 ? '+' : '' }}{{ bjNet }}</b>
-        </article>
-        <article>
-          <span>胜率</span>
-          <b>{{ bjTotal ? Math.round((bjWins / bjTotal) * 100) : 0 }}%</b>
-        </article>
+        <article><span>总手数</span><b class="tabular">{{ bjTotal }}</b></article>
+        <article><span>胜场</span><b class="tabular">{{ bjWins }}</b></article>
+        <article><span>净盈亏</span><b class="tabular" :class="{ minus: bjNet < 0 }">{{ bjNet > 0 ? '+' : '' }}{{ bjNet }}</b></article>
+        <article><span>胜率</span><b class="tabular">{{ bjTotal ? Math.round((bjWins / bjTotal) * 100) : 0 }}%</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ blackjackRows.length }} 局</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!blackjackRows.length" class="state">还没有 21 点对局记录。</p>
+      <WzEmpty v-else-if="!blackjackRows.length" icon="blackjack" title="还没有 21 点对局记录" />
       <ul v-else class="list">
         <li v-for="b in blackjackRows" :key="b.handId">
-          <span class="date">{{ formatDate(b.createdAt) }}</span>
+          <span class="date tabular">{{ formatDate(b.createdAt) }}</span>
           <span class="role-tag">{{ b.doubled ? '双倍' : '标准' }}</span>
           <span class="result" :class="{ win: b.outcome === 'BLACKJACK' || b.outcome === 'WIN' }">
-            {{ b.outcome === 'BLACKJACK' ? '天胡' : b.outcome === 'WIN' ? '胜' : b.outcome === 'PUSH' ? '和' : b.status === 'PLAYING' ? '进行中' : '负' }}
+            {{ b.outcome === 'BLACKJACK' ? '黑杰克' : b.outcome === 'WIN' ? '胜' : b.outcome === 'PUSH' ? '和' : b.status === 'PLAYING' ? '进行中' : '负' }}
           </span>
-          <span class="meta">我方 {{ b.playerTotal }} 点 vs 庄家 {{ b.status === 'PLAYING' ? '?' : b.dealerTotal }} 点 · 押 {{ b.betAmount }}</span>
-          <span class="delta" :class="{ minus: b.netAmount < 0 }">
+          <span class="meta tabular">我方 {{ b.playerTotal }} 点 vs 庄家 {{ b.status === 'PLAYING' ? '?' : b.dealerTotal }} 点 · 押 {{ b.betAmount }}</span>
+          <span class="delta tabular" :class="{ minus: b.netAmount < 0 }">
             {{ b.netAmount > 0 ? '+' : '' }}{{ b.netAmount }}
           </span>
         </li>
@@ -591,40 +584,28 @@ onMounted(load)
 
     <template v-else-if="mode === 'baccarat'">
       <div class="stats">
-        <article>
-          <span>总局数</span>
-          <b>{{ baccTotal }}</b>
-        </article>
-        <article>
-          <span>净赢局</span>
-          <b>{{ baccProfitRounds }}</b>
-        </article>
-        <article>
-          <span>净盈亏</span>
-          <b :class="{ minus: baccNet < 0 }">{{ baccNet > 0 ? '+' : '' }}{{ baccNet }}</b>
-        </article>
-        <article>
-          <span>盈利占比</span>
-          <b>{{ baccTotal ? Math.round((baccProfitRounds / baccTotal) * 100) : 0 }}%</b>
-        </article>
+        <article><span>总局数</span><b class="tabular">{{ baccTotal }}</b></article>
+        <article><span>净赢局</span><b class="tabular">{{ baccProfitRounds }}</b></article>
+        <article><span>净盈亏</span><b class="tabular" :class="{ minus: baccNet < 0 }">{{ baccNet > 0 ? '+' : '' }}{{ baccNet }}</b></article>
+        <article><span>盈利占比</span><b class="tabular">{{ baccTotal ? Math.round((baccProfitRounds / baccTotal) * 100) : 0 }}%</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ baccaratRows.length }} 局</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!baccaratRows.length" class="state">还没有百家乐对局记录。</p>
+      <WzEmpty v-else-if="!baccaratRows.length" icon="baccarat" title="还没有百家乐对局记录" />
       <ul v-else class="list">
         <li v-for="r in baccaratRows" :key="r.roundId">
-          <span class="date">{{ formatDate(r.createdAt) }}</span>
+          <span class="date tabular">{{ formatDate(r.createdAt) }}</span>
           <span class="role-tag">{{ r.winner === 'BANKER' ? (r.bankerSix ? '庄6' : '庄胜') : r.winner === 'PLAYER' ? '闲胜' : '和局' }}</span>
           <span class="result" :class="{ win: r.netAmount > 0 }">
             {{ r.netAmount > 0 ? '赢' : r.netAmount === 0 ? '平' : '负' }}
           </span>
-          <span class="meta">闲 {{ r.playerPoints }} 点 vs 庄 {{ r.bankerPoints }} 点 · 押 {{ r.totalBet }}</span>
-          <span class="delta" :class="{ minus: r.netAmount < 0 }">
+          <span class="meta tabular">闲 {{ r.playerPoints }} 点 vs 庄 {{ r.bankerPoints }} 点 · 押 {{ r.totalBet }}</span>
+          <span class="delta tabular" :class="{ minus: r.netAmount < 0 }">
             {{ r.netAmount > 0 ? '+' : '' }}{{ r.netAmount }}
           </span>
         </li>
@@ -633,40 +614,28 @@ onMounted(load)
 
     <template v-else-if="mode === 'holdem'">
       <div class="stats">
-        <article>
-          <span>总手数</span>
-          <b>{{ holdemTotal }}</b>
-        </article>
-        <article>
-          <span>胜场</span>
-          <b>{{ holdemWins }}</b>
-        </article>
-        <article>
-          <span>净盈亏</span>
-          <b :class="{ minus: holdemNet < 0 }">{{ holdemNet > 0 ? '+' : '' }}{{ holdemNet }}</b>
-        </article>
-        <article>
-          <span>胜率</span>
-          <b>{{ holdemTotal ? Math.round((holdemWins / holdemTotal) * 100) : 0 }}%</b>
-        </article>
+        <article><span>总手数</span><b class="tabular">{{ holdemTotal }}</b></article>
+        <article><span>胜场</span><b class="tabular">{{ holdemWins }}</b></article>
+        <article><span>净盈亏</span><b class="tabular" :class="{ minus: holdemNet < 0 }">{{ holdemNet > 0 ? '+' : '' }}{{ holdemNet }}</b></article>
+        <article><span>胜率</span><b class="tabular">{{ holdemTotal ? Math.round((holdemWins / holdemTotal) * 100) : 0 }}%</b></article>
       </div>
 
       <div class="toolbar">
         <span>最近 {{ holdemRows.length }} 局</span>
-        <button class="refresh" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="refresh" type="button" :disabled="loading" @click="load"><WzIcon name="refresh" :size="13" /><span>刷新</span></button>
       </div>
 
       <p v-if="loading" class="state">正在读取记录…</p>
-      <p v-else-if="!holdemRows.length" class="state">还没有德州扑克对局记录。</p>
+      <WzEmpty v-else-if="!holdemRows.length" icon="holdem" title="还没有德州扑克对局记录" />
       <ul v-else class="list">
         <li v-for="h in holdemRows" :key="h.handId">
-          <span class="date">{{ formatDate(h.createdAt) }}</span>
+          <span class="date tabular">{{ formatDate(h.createdAt) }}</span>
           <span class="role-tag">{{ h.playerHandLabel || '未摊牌' }}</span>
           <span class="result" :class="{ win: h.outcome === 'WIN' || h.outcome === 'DEALER_FOLD' }">
             {{ h.outcome === 'WIN' || h.outcome === 'DEALER_FOLD' ? '胜' : h.outcome === 'SPLIT' ? '平' : h.outcome === 'FOLD' ? '弃' : h.status === 'PLAYING' ? '进行中' : '负' }}
           </span>
-          <span class="meta">底池 {{ h.potAmount }} · 投入 {{ h.playerInvested }}</span>
-          <span class="delta" :class="{ minus: h.netAmount < 0 }">
+          <span class="meta tabular">底池 {{ h.potAmount }} · 投入 {{ h.playerInvested }}</span>
+          <span class="delta tabular" :class="{ minus: h.netAmount < 0 }">
             {{ h.netAmount > 0 ? '+' : '' }}{{ h.netAmount }}
           </span>
         </li>
@@ -680,23 +649,28 @@ onMounted(load)
             v-for="item in ledgerFilters"
             :key="item.key"
             type="button"
+            role="tab"
+            :aria-selected="ledgerFilter === item.key"
             :class="{ active: ledgerFilter === item.key }"
             @click="ledgerFilter = item.key"
           >
             {{ item.label }}
           </button>
         </div>
-        <span v-if="walletBalance !== null" class="balance-note">当前余额 {{ walletBalance }} 蛙币</span>
+        <button class="refresh" type="button" :disabled="loading" @click="load">
+          <WzIcon name="refresh" :size="13" />
+          <span>刷新</span>
+        </button>
       </div>
 
       <p v-if="loading" class="state">正在读取流水…</p>
-      <p v-else-if="!filteredLedger.length" class="state">该分类下暂无蛙币收支记录。</p>
+      <WzEmpty v-else-if="!filteredLedger.length" icon="wallet" title="该分类下暂无蛙币收支记录" />
       <ul v-else class="list">
         <li v-for="item in filteredLedger" :key="item.id" class="ledger-row">
-          <span class="date">{{ formatDate(item.createdAt) }}</span>
+          <span class="date tabular">{{ formatDate(item.createdAt) }}</span>
           <span class="role-tag">{{ gameLabel(item.gameCode) }}</span>
-          <span class="meta">{{ sourceLabel(item.source) }} · {{ item.remark ?? '—' }}（余额 {{ item.balanceAfter }}）</span>
-          <span class="delta" :class="{ minus: item.delta < 0 }">
+          <span class="meta tabular">{{ sourceLabel(item.source) }} · {{ item.remark ?? '—' }}（余额 {{ item.balanceAfter }}）</span>
+          <span class="delta tabular" :class="{ minus: item.delta < 0 }">
             {{ item.delta > 0 ? '+' : '' }}{{ item.delta }}
           </span>
         </li>
@@ -707,53 +681,66 @@ onMounted(load)
 
 <style scoped>
 .history {
-  max-width: 980px;
+  max-width: 1000px;
   margin: 0 auto;
-  padding: 52px 0 24px;
+  padding: 28px 0 44px;
+  animation: wz-fade-up 220ms var(--ease-snappy);
 }
 
 .head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 22px;
+  gap: 18px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .eyebrow {
-  margin: 0 0 10px;
-  color: var(--gold);
-  font-size: 10px;
-  letter-spacing: 0.22em;
+  margin: 0 0 6px;
+  color: var(--accent-gold);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
 }
 
 h1 {
   margin: 0;
-  font-size: clamp(32px, 4.4vw, 44px);
-  font-weight: 650;
-  letter-spacing: -0.045em;
+  font-size: clamp(26px, 4vw, 36px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
 }
 
 .lede {
-  margin: 10px 0 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.7;
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 .back {
-  flex: none;
-  padding: 8px 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  color: #cfdad4;
-  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
   text-decoration: none;
 }
 
 .back:hover {
-  border-color: var(--gold);
-  color: var(--gold-hi);
+  border-color: var(--border-gold);
+  color: var(--accent-gold-hi);
 }
 
 .mode-switch {
@@ -764,35 +751,37 @@ h1 {
 }
 
 .mode-switch button {
-  padding: 8px 15px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.025);
-  color: var(--muted);
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
   font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .mode-switch button.active {
-  border-color: var(--gold);
-  background: rgba(232, 189, 112, 0.14);
-  color: var(--gold-hi);
-  font-weight: 650;
+  border-color: var(--accent-gold);
+  background: rgba(245, 196, 105, 0.14);
+  color: var(--accent-gold-hi);
 }
 
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(17, 26, 32, 0.82);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   overflow: hidden;
 }
 
 .stats article {
   min-width: 0;
   padding: 16px 18px;
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--border-subtle);
 }
 
 .stats article:last-child {
@@ -801,28 +790,27 @@ h1 {
 
 .stats span {
   display: block;
-  color: var(--faint);
-  font-size: 10px;
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .stats b {
   display: inline-block;
   margin-top: 6px;
-  color: #e8eee9;
-  font-size: 23px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  font-size: 24px;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .stats b.minus {
-  color: #f0857c;
+  color: var(--accent-loss);
 }
 
 .stats small {
   margin-left: 6px;
-  color: var(--faint);
-  font-size: 10px;
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .toolbar {
@@ -830,43 +818,43 @@ h1 {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 22px 0 10px;
-  color: var(--muted);
+  margin: 18px 0 10px;
+  color: var(--text-secondary);
   font-size: 12px;
-}
-
-.balance-note {
-  color: var(--gold-hi);
-  font-variant-numeric: tabular-nums;
 }
 
 .tabs {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .tabs button,
 .refresh {
-  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  border-radius: 7px;
   background: transparent;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .tabs button:hover,
 .refresh:hover:not(:disabled) {
-  color: var(--text);
-  background: rgba(205, 222, 214, 0.07);
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .tabs button.active {
-  border-color: rgba(232, 189, 112, 0.32);
-  background: rgba(232, 189, 112, 0.1);
-  color: var(--gold-hi);
+  border-color: var(--border-gold);
+  background: rgba(245, 196, 105, 0.12);
+  color: var(--accent-gold-hi);
 }
 
 .refresh:disabled {
@@ -876,41 +864,36 @@ h1 {
 
 .state {
   margin: 0;
-  padding: 40px 16px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 10px;
-  color: var(--muted);
+  padding: 36px 16px;
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
   text-align: center;
-  font-size: 12px;
-}
-
-.state.error {
-  color: #f0857c;
-  border-color: rgba(240, 133, 124, 0.3);
+  font-size: 13px;
 }
 
 .list {
   margin: 0;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(17, 26, 32, 0.82);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
   list-style: none;
   overflow: hidden;
 }
 
 .list li {
   display: grid;
-  grid-template-columns: 86px 58px 36px minmax(0, 1fr) auto;
+  grid-template-columns: 92px 68px 46px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 12px 16px;
-  border-bottom: 1px solid rgba(205, 222, 214, 0.06);
-  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
 }
 
 .list li.ledger-row {
-  grid-template-columns: 86px 64px minmax(0, 1fr) auto;
+  grid-template-columns: 92px 72px minmax(0, 1fr) auto;
 }
 
 .list li:last-child {
@@ -918,105 +901,77 @@ h1 {
 }
 
 .date {
-  color: var(--faint);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: 11.5px;
 }
 
 .role-tag {
   justify-self: start;
-  padding: 2px 7px;
-  border: 1px solid rgba(130, 213, 170, 0.24);
-  border-radius: 5px;
-  color: #a9dcc2;
-  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-win);
+  background: var(--accent-win-soft);
+  color: var(--accent-win);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .role-tag.landlord {
-  border-color: rgba(232, 189, 112, 0.4);
-  color: var(--gold-hi);
-  background: rgba(232, 189, 112, 0.08);
+  border-color: var(--border-gold);
+  background: rgba(245, 196, 105, 0.12);
+  color: var(--accent-gold-hi);
 }
 
 .result {
-  justify-self: start;
-  color: #f0857c;
-  font-size: 12px;
+  color: var(--accent-loss);
   font-weight: 700;
 }
 
 .result.win {
-  color: var(--mint);
+  color: var(--accent-win);
+}
+
+.result.pending {
+  color: var(--accent-gold-hi);
 }
 
 .meta {
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
 }
 
 .delta {
-  color: var(--mint);
-  font-size: 13px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  color: var(--accent-win);
+  font-weight: 700;
+  text-align: right;
 }
 
 .delta.minus {
-  color: #f0857c;
+  color: var(--accent-loss);
+}
+
+.delta.pending {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 @media (max-width: 720px) {
-  .history {
-    padding-top: 34px;
-  }
-
-  .head {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .stats article:nth-child(2) {
-    border-right: 0;
+  .stats article {
+    border-bottom: 1px solid var(--border-subtle);
   }
-
-  .stats article:nth-child(1),
-  .stats article:nth-child(2) {
-    border-bottom: 1px solid var(--line);
-  }
-
   .list li,
   .list li.ledger-row {
-    grid-template-columns: 1fr auto;
-    row-gap: 4px;
-    padding: 12px 14px;
+    grid-template-columns: 82px auto 1fr auto;
   }
-
-  .date {
-    grid-column: 1;
-  }
-
-  .role-tag {
-    grid-column: 1;
-  }
-
-  .result {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .meta {
-    grid-column: 1;
-  }
-
-  .delta {
-    grid-column: 2;
-    grid-row: 2 / span 2;
-    align-self: end;
+  .list li .meta {
+    grid-column: 1 / -1;
+    white-space: normal;
   }
 }
 </style>

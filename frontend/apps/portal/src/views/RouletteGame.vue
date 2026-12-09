@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Client } from '@stomp/stompjs'
-import { authState, currentToken, isLoggedIn, updateCoinBalance } from '../lib/auth'
+import {
+  WzBadge,
+  WzButton,
+  WzCard,
+  WzChipSelector,
+  WzEmpty,
+  WzFairVerifier,
+  WzIcon,
+  createClientReqId,
+  useServerClock
+} from '@wz/ui'
+import GameShell from '../components/GameShell.vue'
+import { authState, isLoggedIn, updateCoinBalance } from '../lib/auth'
+import { ensureGameAuth, formatShortTime, syncGameBalance } from '../lib/gameAuth'
 import { ApiError, http } from '../lib/http'
-import coinIcon from '../assets/coin.png'
+import { useStompChannel } from '../lib/stomp'
 
 interface RoundView {
   roundId: string
@@ -33,9 +45,6 @@ interface RouletteStateView {
   minBet: number
   maxBet: number
   maxPayout: number
-  bettingSeconds?: number
-  spinningSeconds?: number
-  resultSeconds?: number
   chipPresets: number[]
   wheelOrder: number[]
   serverTimeMs: number
@@ -84,17 +93,16 @@ const selectedChip = ref(50)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const wsConnected = ref(false)
-const clockOffsetMs = ref(0)
-const nowMs = ref(Date.now())
 const wheelAngle = ref(0)
+const wheelTransitionMs = ref(0)
 const spinningRoundNo = ref('')
+const revealReadyRoundNo = ref('')
 const verifyOpenId = ref<string | null>(null)
-const verifyStatus = ref<Record<string, string>>({})
+const recordTab = ref<'bets' | 'rounds'>('bets')
 
-let stompClient: Client | null = null
-let tickTimer: number | undefined
+const clock = useServerClock(500)
 let pollTimer: number | undefined
+let revealTimer: number | undefined
 
 const loggedIn = computed(() => isLoggedIn() && !!authState.user)
 const round = computed(() => state.value?.round ?? null)
@@ -102,26 +110,18 @@ const wheelNumbers = computed(() => (state.value?.wheelOrder?.length ? state.val
 const areaTotals = computed(() => state.value?.areaTotals ?? {})
 const recentHistory = computed(() => state.value?.recentHistory ?? [])
 
-const betRemainSec = computed(() => {
-  const closeAt = round.value?.betCloseAtMs
-  if (!closeAt) return 0
-  return Math.max(0, Math.ceil((closeAt - nowMs.value) / 1000))
-})
+const betRemainSec = computed(() => clock.remainSeconds(round.value?.betCloseAtMs))
+const settleRemainSec = computed(() => clock.remainSeconds(round.value?.settleAtMs))
+const nextRoundRemainSec = computed(() => clock.remainSeconds(round.value?.nextRoundAtMs))
 
-const settleRemainSec = computed(() => {
-  const settleAt = round.value?.settleAtMs
-  if (!settleAt) return 0
-  return Math.max(0, Math.ceil((settleAt - nowMs.value) / 1000))
-})
+const canBet = computed(() => !!state.value?.enabled && round.value?.status === 'BETTING' && betRemainSec.value > 0)
 
-const nextRoundRemainSec = computed(() => {
-  const nextAt = round.value?.nextRoundAtMs
-  if (!nextAt) return 0
-  return Math.max(0, Math.ceil((nextAt - nowMs.value) / 1000))
-})
-
-const canBet = computed(() => {
-  return !!state.value?.enabled && round.value?.status === 'BETTING' && betRemainSec.value > 0
+const resultRevealed = computed(() => {
+  const r = round.value
+  if (!r || r.winningNumber === null) return false
+  if (r.status === 'SETTLED') return true
+  if (r.status === 'SPINNING') return revealReadyRoundNo.value === r.roundNo || settleRemainSec.value <= 0
+  return false
 })
 
 const myCurrentRoundBets = computed(() => {
@@ -129,9 +129,7 @@ const myCurrentRoundBets = computed(() => {
   if (!rId) return {} as Record<string, number>
   const map: Record<string, number> = {}
   for (const bet of myBets.value) {
-    if (bet.roundId === rId) {
-      map[bet.betKey] = (map[bet.betKey] ?? 0) + bet.betAmount
-    }
+    if (bet.roundId === rId) map[bet.betKey] = (map[bet.betKey] ?? 0) + bet.betAmount
   }
   return map
 })
@@ -168,7 +166,6 @@ const wheelSectors = computed(() => {
     const startDeg = idx * step - step / 2 - 90
     const endDeg = startDeg + step
     const midDeg = idx * step - 90
-
     const startRad = (startDeg * Math.PI) / 180
     const endRad = (endDeg * Math.PI) / 180
     const midRad = (midDeg * Math.PI) / 180
@@ -185,7 +182,7 @@ const wheelSectors = computed(() => {
     const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rOuter} ${rOuter} 0 0 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${rInner} ${rInner} 0 0 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`
     const tx = 160 + rText * Math.cos(midRad)
     const ty = 160 + rText * Math.sin(midRad)
-    const fill = num === 0 ? '#1c6b4d' : RED_SET.has(num) ? '#a82d2a' : '#1b242c'
+    const fill = num === 0 ? '#145b40' : RED_SET.has(num) ? '#a62632' : '#18222c'
     return { num, d, tx, ty, rotate: idx * step, fill }
   })
 })
@@ -217,9 +214,7 @@ function numberColor(n: number | null): 'green' | 'red' | 'black' {
 }
 
 function isWinningKey(betKey: string): boolean {
-  if (!round.value || round.value.status === 'BETTING' || round.value.winningNumber === null) {
-    return false
-  }
+  if (!resultRevealed.value || !round.value || round.value.winningNumber === null) return false
   const n = round.value.winningNumber
   if (betKey === `STRAIGHT:${n}`) return true
   if (n === 0) return false
@@ -237,19 +232,38 @@ function isWinningKey(betKey: string): boolean {
   }
 }
 
-function createReqId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return `rl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+function positionWheelImmediate(winningNumber: number) {
+  const nums = wheelNumbers.value
+  const idx = nums.indexOf(winningNumber)
+  if (idx < 0) return
+  const step = 360 / nums.length
+  const targetMod = (360 - ((idx * step) % 360)) % 360
+  const baseTurns = Math.floor(wheelAngle.value / 360) * 360
+  wheelTransitionMs.value = 0
+  wheelAngle.value = baseTurns + targetMod
+}
+
+function spinWheelTo(winningNumber: number, durationMs: number, roundNo: string) {
+  const nums = wheelNumbers.value
+  const idx = nums.indexOf(winningNumber)
+  if (idx < 0) return
+  const step = 360 / nums.length
+  const targetMod = (360 - ((idx * step) % 360)) % 360
+  const baseTurns = Math.floor(wheelAngle.value / 360) * 360
+  const safeDuration = Math.max(1200, Math.min(6800, durationMs))
+  wheelTransitionMs.value = safeDuration
+  wheelAngle.value = baseTurns + 360 * 3 + targetMod
+  if (revealTimer) window.clearTimeout(revealTimer)
+  revealTimer = window.setTimeout(() => {
+    revealReadyRoundNo.value = roundNo
+  }, safeDuration)
 }
 
 function applyState(next: RouletteStateView) {
   const prevStatus = state.value?.round?.status
   const prevRoundNo = state.value?.round?.roundNo
   state.value = next
-  clockOffsetMs.value = next.serverTimeMs - Date.now()
-  nowMs.value = Date.now() + clockOffsetMs.value
+  clock.syncServerTime(next.serverTimeMs)
   if (next.chipPresets?.length && !next.chipPresets.includes(selectedChip.value)) {
     selectedChip.value = next.chipPresets[0]
   }
@@ -257,93 +271,63 @@ function applyState(next: RouletteStateView) {
   const r = next.round
   if (r && r.status === 'SPINNING' && r.winningNumber !== null && spinningRoundNo.value !== r.roundNo) {
     spinningRoundNo.value = r.roundNo
-    spinWheelTo(r.winningNumber)
+    const remainMs = r.settleAtMs ? Math.max(1500, r.settleAtMs - next.serverTimeMs - 200) : 5500
+    spinWheelTo(r.winningNumber, remainMs, r.roundNo)
   } else if (r && r.status === 'SETTLED' && r.winningNumber !== null && spinningRoundNo.value !== r.roundNo) {
     spinningRoundNo.value = r.roundNo
-    spinWheelTo(r.winningNumber)
+    revealReadyRoundNo.value = r.roundNo
+    positionWheelImmediate(r.winningNumber)
   }
 
   if (r && r.status === 'SETTLED' && (prevStatus !== 'SETTLED' || prevRoundNo !== r.roundNo)) {
-    refreshPersonalData()
+    void refreshPersonalData()
   }
 }
 
-function spinWheelTo(winningNumber: number) {
-  const nums = wheelNumbers.value
-  const idx = nums.indexOf(winningNumber)
-  if (idx < 0) return
-  const step = 360 / nums.length
-  const targetMod = (360 - ((idx * step) % 360)) % 360
-  const baseTurns = Math.floor(wheelAngle.value / 360) * 360
-  wheelAngle.value = baseTurns + 360 * 3 + targetMod
-}
+const stomp = useStompChannel<RouletteStateView>('/topic/roulette/state', applyState)
 
 async function fetchState() {
   try {
-    const data = await http<RouletteStateView>('/api/roulette/state')
-    applyState(data)
+    applyState(await http<RouletteStateView>('/api/roulette/state'))
   } catch (e) {
-    if (!state.value) {
-      error.value = e instanceof ApiError ? e.message : '轮盘数据加载失败'
-    }
+    if (!state.value) error.value = e instanceof ApiError ? e.message : '轮盘数据加载失败'
   }
 }
 
 async function refreshPersonalData() {
   if (!loggedIn.value) return
+  await syncGameBalance()
   try {
-    const [me, bets] = await Promise.all([
-      http<{ coin: number }>('/api/auth/me'),
-      http<BetView[]>('/api/roulette/bets?limit=30')
-    ])
-    updateCoinBalance(me.coin)
-    myBets.value = bets
+    myBets.value = await http<BetView[]>('/api/roulette/bets?limit=30')
   } catch {
-    // ignore silent refresh failure
+    // silent
   }
 }
 
 async function betOn(betType: string, betNumber: number | null = null) {
-  if (!loggedIn.value) {
-    router.push({ path: '/login', query: { redirect: '/games/roulette' } })
-    return
-  }
-  if (!canBet.value || busy.value) {
-    return
-  }
+  if (!ensureGameAuth(router, '/games/roulette')) return
+  if (!canBet.value || busy.value) return
   error.value = ''
   notice.value = ''
   busy.value = true
   try {
     const res = await http<PlaceBetResult>('/api/roulette/bets', {
-      body: {
-        betType,
-        betNumber,
-        betAmount: selectedChip.value,
-        clientReqId: createReqId()
-      }
+      body: { betType, betNumber, betAmount: selectedChip.value, clientReqId: createClientReqId('rl') }
     })
     updateCoinBalance(res.balanceAfter)
-    if (state.value) {
-      state.value.areaTotals = res.areaTotals
-    }
+    if (state.value) state.value.areaTotals = res.areaTotals
     myBets.value = [res.bet, ...myBets.value].slice(0, 30)
-    notice.value = `已押 ${res.bet.label} ${res.bet.betAmount} 蛙币`
+    notice.value = `已押注 ${res.bet.label} · ${res.bet.betAmount} 蛙币`
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : '押注失败，请稍后重试'
+    error.value = e instanceof ApiError ? e.message : '下注失败'
   } finally {
     busy.value = false
   }
 }
 
 async function rebetLastRound() {
-  if (!loggedIn.value) {
-    router.push({ path: '/login', query: { redirect: '/games/roulette' } })
-    return
-  }
-  if (!lastRoundBets.value.length || !canBet.value || busy.value) {
-    return
-  }
+  if (!ensureGameAuth(router, '/games/roulette')) return
+  if (!canBet.value || busy.value || !lastRoundBets.value.length) return
   error.value = ''
   notice.value = ''
   busy.value = true
@@ -354,566 +338,416 @@ async function rebetLastRound() {
           betType: b.betType,
           betNumber: b.betNumber,
           betAmount: b.betAmount,
-          clientReqId: createReqId()
+          clientReqId: createClientReqId('rl')
         }))
       }
     })
     updateCoinBalance(res.balanceAfter)
-    if (state.value) {
-      state.value.areaTotals = res.areaTotals
-    }
+    if (state.value) state.value.areaTotals = res.areaTotals
     myBets.value = [...res.bets, ...myBets.value].slice(0, 30)
-    notice.value = `已续押上局 ${res.bets.length} 笔押注`
+    notice.value = `已一键续押 ${res.bets.length} 项`
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : '续押失败，请稍后重试'
+    error.value = e instanceof ApiError ? e.message : '续押失败'
   } finally {
     busy.value = false
   }
 }
 
-function connectWs() {
-  const token = currentToken()
-  if (!token) return
-  const wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  const client = new Client({
-    brokerURL: `${wsProto}://${window.location.host}/ws`,
-    connectHeaders: {
-      Authorization: `Bearer ${token}`
-    },
-    reconnectDelay: 4000,
-    onConnect: () => {
-      wsConnected.value = true
-      client.subscribe('/topic/roulette/state', (frame) => {
-        try {
-          const payload = JSON.parse(frame.body) as RouletteStateView
-          applyState(payload)
-        } catch {
-          // ignore malformed frame
-        }
-      })
-    },
-    onWebSocketClose: () => {
-      wsConnected.value = false
-    },
-    onStompError: () => {
-      wsConnected.value = false
-    }
-  })
-  client.activate()
-  stompClient = client
-}
-
-async function verifySeed(item: RoundView) {
-  if (!item.serverSeed) return
-  if (!window.crypto?.subtle) {
-    verifyStatus.value[item.roundId] = '当前浏览器上下文不支持 WebCrypto SHA-256（需 HTTPS 或 localhost）'
-    return
-  }
-  try {
-    const hex = item.serverSeed.trim()
-    const bytes = new Uint8Array(hex.length / 2)
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-    }
-    const digest = await window.crypto.subtle.digest('SHA-256', bytes)
-    const computed = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-    verifyStatus.value[item.roundId] =
-      computed.toLowerCase() === item.seedCommit.toLowerCase()
-        ? '✓ 哈希一致：落点数字由开盘前承诺种子派生'
-        : '✗ 哈希不一致'
-  } catch {
-    verifyStatus.value[item.roundId] = '校验失败'
-  }
-}
-
 onMounted(async () => {
-  await fetchState()
-  await refreshPersonalData()
-  if (loggedIn.value) {
-    connectWs()
-  }
-  tickTimer = window.setInterval(() => {
-    nowMs.value = Date.now() + clockOffsetMs.value
-  }, 500)
+  await Promise.all([fetchState(), refreshPersonalData()])
+  stomp.connect()
+  clock.start()
   pollTimer = window.setInterval(() => {
-    if (!wsConnected.value) {
-      fetchState()
-    }
+    if (!stomp.connected.value) void fetchState()
   }, 2000)
 })
 
-watch(loggedIn, (val) => {
-  if (val && !stompClient) {
-    connectWs()
-    refreshPersonalData()
-  }
-})
-
 onUnmounted(() => {
-  if (tickTimer) window.clearInterval(tickTimer)
+  clock.stop()
   if (pollTimer) window.clearInterval(pollTimer)
-  if (stompClient) {
-    stompClient.deactivate()
-    stompClient = null
-  }
+  if (revealTimer) window.clearTimeout(revealTimer)
 })
 </script>
 
 <template>
-  <section class="roulette-page">
-    <header class="page-head">
-      <div>
-        <p class="eyebrow">SHARED TABLE · EUROPEAN SINGLE ZERO</p>
-        <h1>幸运轮盘</h1>
-        <p class="lede">
-          百人同屏欧式 37 格定时场，{{ state?.bettingSeconds ?? 45 }} 秒下注 + {{ state?.spinningSeconds ?? 8 }} 秒旋转开奖 + {{ state?.resultSeconds ?? 8 }} 秒结果展示。
-        </p>
-      </div>
-      <div class="head-actions">
-        <span class="ws-pill" :class="{ on: wsConnected }">
-          <i></i>{{ wsConnected ? 'WS 实时同步' : '轮询同步中' }}
-        </span>
-        <router-link class="ghost-link" to="/history">查看战绩与流水</router-link>
-        <router-link class="ghost-link" to="/">返回大厅</router-link>
-      </div>
-    </header>
+  <GameShell
+    title="幸运轮盘"
+    subtitle="欧式单零 37 格轮盘 · 多玩家同桌同步 · 承诺后开奖"
+    icon="roulette"
+    max-width="1060px"
+    :enabled="state?.enabled ?? true"
+    :error="error"
+    :notice="notice"
+    :ws-connected="stomp.connected.value"
+    history-title="押注与验算"
+    rules-title="赔率说明"
+  >
+    <div class="roulette-cinema">
+      <WzCard variant="felt" class="wheel-card">
+        <div class="round-head">
+          <span class="tabular">期次 <strong>{{ round?.roundNo ?? '—' }}</strong></span>
+          <WzBadge :tone="round?.status === 'BETTING' ? 'win' : round?.status === 'SPINNING' ? 'gold' : 'neutral'" dot pulse>
+            <template v-if="round?.status === 'BETTING'">下注中 · {{ betRemainSec }}s</template>
+            <template v-else-if="round?.status === 'SPINNING'">转盘转动中 · {{ settleRemainSec }}s</template>
+            <template v-else>已开奖 · 下局 {{ nextRoundRemainSec }}s</template>
+          </WzBadge>
+        </div>
 
-    <section v-if="round" class="status-bar">
-      <div class="status-left">
-        <span class="round-tag">第 {{ round.roundNo }} 局</span>
-        <strong v-if="round.status === 'BETTING'" class="phase betting">
-          下注中 · 剩余 {{ betRemainSec }}s
-        </strong>
-        <strong v-else-if="round.status === 'SPINNING'" class="phase spinning">
-          封盘旋转开奖中 · {{ settleRemainSec }}s
-        </strong>
-        <strong v-else class="phase settled">
-          本局开奖：{{ round.winningNumber }}（{{ round.winningColor === 'RED' ? '红' : round.winningColor === 'BLACK' ? '黑' : '绿 0' }}）· 下一局 {{ nextRoundRemainSec }}s
-        </strong>
-        <span class="pool-meta">全桌 {{ round.betCount }} 笔 · 总注 {{ round.totalBet }} 蛙币</span>
-      </div>
-      <div class="status-right">
-        <span>余额 <img :src="coinIcon" class="coin-icon" alt="" /><b>{{ loggedIn ? (authState.user?.coin ?? 0) : '未登录' }}</b></span>
-        <span class="commit-tag" :title="round.seedCommit">Hash {{ round.seedCommit.slice(0, 14) }}…</span>
-      </div>
-    </section>
-
-    <div v-if="state && !state.enabled" class="maintenance-banner" role="alert">
-      幸运轮盘当前维护暂停中，请稍后再试或先体验其他玩法。
-    </div>
-
-    <div class="roulette-layout">
-      <div class="wheel-card">
-        <div class="wheel-wrap">
-          <div class="pointer" aria-hidden="true">▼</div>
-          <svg viewBox="0 0 320 320" class="wheel-svg" role="img" aria-label="欧式轮盘">
-            <circle cx="160" cy="160" r="154" fill="#182329" stroke="#e8bd70" stroke-width="4" />
-            <g
+        <div class="wheel-bowl">
+          <div class="wheel-wrap">
+            <div class="wheel-pointer" aria-hidden="true">▼</div>
+            <svg
+              class="wheel-svg"
+              viewBox="0 0 320 320"
               :style="{
                 transform: `rotate(${wheelAngle}deg)`,
-                transformOrigin: '160px 160px',
-                transition: 'transform 6.8s cubic-bezier(0.12, 0.82, 0.2, 1)'
+                transition: wheelTransitionMs > 0 ? `transform ${wheelTransitionMs}ms cubic-bezier(0.12, 0.82, 0.2, 1)` : 'none'
               }"
             >
-              <g v-for="s in wheelSectors" :key="s.num">
-                <path :d="s.d" :fill="s.fill" stroke="rgba(242, 212, 154, 0.28)" stroke-width="0.9" />
+              <defs>
+                <radialGradient id="brass-turret" cx="50%" cy="45%" r="55%">
+                  <stop offset="0%" stop-color="#ffe7a8" />
+                  <stop offset="55%" stop-color="#c98e26" />
+                  <stop offset="100%" stop-color="#614209" />
+                </radialGradient>
+              </defs>
+              <circle cx="160" cy="160" r="154" fill="none" stroke="rgba(245, 196, 105, 0.62)" stroke-width="4" />
+              <g v-for="sec in wheelSectors" :key="sec.num">
+                <path :d="sec.d" :fill="sec.fill" stroke="rgba(255,255,255,0.18)" stroke-width="1" />
                 <text
-                  :x="s.tx"
-                  :y="s.ty"
-                  fill="#f3f5f1"
-                  font-size="9.2"
-                  font-weight="700"
+                  :x="sec.tx"
+                  :y="sec.ty"
+                  fill="#f8f5ec"
+                  font-size="10.5"
+                  font-weight="800"
                   text-anchor="middle"
                   dominant-baseline="central"
-                  :transform="`rotate(${s.rotate}, ${s.tx}, ${s.ty})`"
+                  :transform="`rotate(${sec.rotate}, ${sec.tx}, ${sec.ty})`"
                 >
-                  {{ s.num }}
+                  {{ sec.num }}
                 </text>
               </g>
-            </g>
-            <circle cx="160" cy="160" r="56" fill="#0f181d" stroke="#e8bd70" stroke-width="2.5" />
-          </svg>
-          <div class="wheel-center">
-            <template v-if="round?.status !== 'BETTING' && round?.winningNumber !== null && round?.winningNumber !== undefined">
-              <span class="win-num" :class="numberColor(round.winningNumber)">{{ round.winningNumber }}</span>
-              <small>{{ round.status === 'SPINNING' ? '开奖落点' : '已结算' }}</small>
-            </template>
-            <template v-else>
-              <span class="idle-num">{{ betRemainSec }}s</span>
-              <small>请押注</small>
-            </template>
+              <circle cx="160" cy="160" r="62" fill="#0d151b" stroke="url(#brass-turret)" stroke-width="4" />
+              <!-- 黄铜中心十字转轴 -->
+              <line x1="112" y1="160" x2="208" y2="160" stroke="url(#brass-turret)" stroke-width="5" stroke-linecap="round" opacity="0.45" />
+              <line x1="160" y1="112" x2="160" y2="208" stroke="url(#brass-turret)" stroke-width="5" stroke-linecap="round" opacity="0.45" />
+            </svg>
+
+            <div class="wheel-center tabular">
+              <template v-if="resultRevealed && round && round.winningNumber !== null">
+                <span class="win-num" :class="numberColor(round.winningNumber)">{{ round.winningNumber }}</span>
+                <small>{{ round.winningColor === 'RED' ? '红' : round.winningColor === 'BLACK' ? '黑' : '绿零' }}</small>
+              </template>
+              <template v-else-if="round?.status === 'SPINNING'">
+                <span class="spin-text">转盘中</span>
+                <small>{{ settleRemainSec }}s</small>
+              </template>
+              <template v-else>
+                <span class="spin-text">{{ betRemainSec }}s</span>
+                <small>点击下注</small>
+              </template>
+            </div>
           </div>
         </div>
 
-        <div class="road-panel">
-          <div class="road-head">
-            <span>最近 20 期路单</span>
-            <small>红 {{ colorCounts.red }} · 黑 {{ colorCounts.black }} · 零 {{ colorCounts.green }}</small>
+        <div class="road-strip">
+          <div class="road-counts tabular">
+            <span class="rc red">红 {{ colorCounts.red }}</span>
+            <span class="rc black">黑 {{ colorCounts.black }}</span>
+            <span class="rc green">0 {{ colorCounts.green }}</span>
           </div>
           <div class="road-dots">
             <span
               v-for="item in recentHistory"
               :key="item.roundId"
-              class="road-dot"
+              class="road-dot tabular"
               :class="numberColor(item.winningNumber)"
-              :title="`${item.roundNo} 期`"
             >
               {{ item.winningNumber }}
             </span>
-            <span v-if="!recentHistory.length" class="empty">等待首局结算</span>
           </div>
         </div>
-      </div>
+      </WzCard>
 
-      <div class="table-card">
+      <WzCard class="board-card">
         <div class="chip-bar">
-          <span class="chip-title">选择筹码</span>
-          <div class="chip-list">
-            <button
-              v-for="chip in state?.chipPresets ?? [10, 50, 100, 200, 500]"
-              :key="chip"
-              type="button"
-              class="chip-btn"
-              :class="{ active: selectedChip === chip }"
-              @click="selectedChip = chip"
-            >
-              {{ chip }}
-            </button>
-          </div>
-          <button
-            type="button"
-            class="rebet-btn"
-            :disabled="!lastRoundBets.length || !canBet || busy"
-            @click="rebetLastRound"
+          <WzChipSelector
+            v-model="selectedChip"
+            :options="state?.chipPresets ?? [10, 50, 100, 200, 500]"
+            chip-style
+            label="筹码"
+            :disabled="busy"
           >
-            续押上局
-          </button>
+            <template #actions>
+              <WzButton size="sm" variant="secondary" :disabled="!canBet || busy || !lastRoundBets.length" @click="rebetLastRound">
+                <WzIcon name="refresh" :size="13" />
+                <span>续押上局</span>
+              </WzButton>
+            </template>
+          </WzChipSelector>
         </div>
 
-        <div class="felt">
-          <div class="number-board">
+        <div class="felt-scroll">
+          <div class="felt-grid">
             <button
               type="button"
-              class="cell zero"
-              :class="{ hit: isWinningKey('STRAIGHT:0') }"
-              :disabled="loggedIn ? !canBet || busy : false"
+              class="zero-cell"
+              :class="{ hit: isWinningKey('STRAIGHT:0'), mine: !!myCurrentRoundBets['STRAIGHT:0'] }"
+              :disabled="!canBet || busy"
               @click="betOn('STRAIGHT', 0)"
             >
               <strong>0</strong>
-              <span v-if="areaTotals['STRAIGHT:0']" class="pool-badge">桌 {{ areaTotals['STRAIGHT:0'] }}</span>
-              <span v-if="myCurrentRoundBets['STRAIGHT:0']" class="mine-badge">我 {{ myCurrentRoundBets['STRAIGHT:0'] }}</span>
+              <span v-if="areaTotals['STRAIGHT:0']" class="cell-tot tabular">{{ areaTotals['STRAIGHT:0'] }}</span>
+              <span v-if="myCurrentRoundBets['STRAIGHT:0']" class="cell-me tabular">我{{ myCurrentRoundBets['STRAIGHT:0'] }}</span>
             </button>
 
-            <div class="grid-3x12">
-              <template v-for="(rowNums, rIdx) in boardRows" :key="rIdx">
+            <div class="numbers-grid">
+              <template v-for="(row, rIdx) in boardRows" :key="rIdx">
                 <button
-                  v-for="num in rowNums"
+                  v-for="num in row"
                   :key="num"
                   type="button"
-                  class="cell num"
-                  :class="[numberColor(num), { hit: isWinningKey(`STRAIGHT:${num}`) }]"
-                  :disabled="loggedIn ? !canBet || busy : false"
+                  class="num-cell tabular"
+                  :class="[numberColor(num), { hit: isWinningKey(`STRAIGHT:${num}`), mine: !!myCurrentRoundBets[`STRAIGHT:${num}`] }]"
+                  :disabled="!canBet || busy"
                   @click="betOn('STRAIGHT', num)"
                 >
                   <strong>{{ num }}</strong>
-                  <span v-if="areaTotals[`STRAIGHT:${num}`]" class="pool-badge">{{ areaTotals[`STRAIGHT:${num}`] }}</span>
-                  <span v-if="myCurrentRoundBets[`STRAIGHT:${num}`]" class="mine-badge">{{ myCurrentRoundBets[`STRAIGHT:${num}`] }}</span>
+                  <span v-if="myCurrentRoundBets[`STRAIGHT:${num}`]" class="cell-me">我{{ myCurrentRoundBets[`STRAIGHT:${num}`] }}</span>
                 </button>
               </template>
             </div>
           </div>
-
-          <div class="dozen-row">
-            <button
-              v-for="d in dozenBets"
-              :key="d.type"
-              type="button"
-              class="outside-btn"
-              :class="{ hit: isWinningKey(d.type) }"
-              :disabled="loggedIn ? !canBet || busy : false"
-              @click="betOn(d.type)"
-            >
-              <strong>{{ d.label }} <em>{{ d.mult }}</em></strong>
-              <span class="sub-totals">
-                <i v-if="areaTotals[d.type]">桌 {{ areaTotals[d.type] }}</i>
-                <b v-if="myCurrentRoundBets[d.type]">我 {{ myCurrentRoundBets[d.type] }}</b>
-              </span>
-            </button>
-          </div>
-
-          <div class="outside-row">
-            <button
-              v-for="o in outsideBets"
-              :key="o.type"
-              type="button"
-              class="outside-btn"
-              :class="[o.color ?? '', { hit: isWinningKey(o.type) }]"
-              :disabled="loggedIn ? !canBet || busy : false"
-              @click="betOn(o.type)"
-            >
-              <strong>{{ o.label }} <em>{{ o.mult }}</em></strong>
-              <span class="sub-totals">
-                <i v-if="areaTotals[o.type]">桌 {{ areaTotals[o.type] }}</i>
-                <b v-if="myCurrentRoundBets[o.type]">我 {{ myCurrentRoundBets[o.type] }}</b>
-              </span>
-            </button>
-          </div>
         </div>
 
-        <p v-if="notice" class="notice-ok">{{ notice }}</p>
-        <p v-if="error" class="error-box" role="alert">
-          {{ error }}
-          <router-link v-if="error.includes('不足')" to="/recharge" class="inline-link">去充值 ↗</router-link>
-        </p>
-
-        <div class="bottom-grid">
-          <section v-if="loggedIn" class="sub-card">
-            <header class="sub-head">
-              <h3>我的近期押注</h3>
-              <span>单局上限 {{ state?.maxBet ?? 1000 }} 币</span>
-            </header>
-            <p v-if="!myBets.length" class="empty">点击上方盘面任意格子或红黑区即可押注。</p>
-            <ul v-else class="bet-list">
-              <li v-for="b in myBets.slice(0, 8)" :key="b.betId">
-                <span class="b-round">{{ b.roundNo.slice(-4) }}</span>
-                <span class="b-label">{{ b.label }}</span>
-                <span class="b-amt">押 {{ b.betAmount }}</span>
-                <span
-                  class="b-status"
-                  :class="{ won: b.status === 'WON', lost: b.status === 'LOST', pending: b.status === 'PENDING' }"
-                >
-                  {{ b.status === 'PENDING' ? '待开' : b.status === 'WON' ? `+${b.payoutAmount}` : '未中' }}
-                </span>
-              </li>
-            </ul>
-          </section>
-
-          <section class="sub-card">
-            <header class="sub-head">
-              <h3>已结算局次与公平验证</h3>
-              <span>最近 {{ Math.min(recentHistory.length, 6) }} 局</span>
-            </header>
-            <p v-if="!recentHistory.length" class="empty">暂无已结算记录。</p>
-            <ul v-else class="bet-list">
-              <li v-for="item in recentHistory.slice(0, 6)" :key="item.roundId" class="verify-item">
-                <div class="v-row">
-                  <span class="b-round">{{ item.roundNo.slice(-4) }}</span>
-                  <span class="road-dot sm" :class="numberColor(item.winningNumber)">{{ item.winningNumber }}</span>
-                  <span class="b-amt">总押 {{ item.totalBet }} · 派 {{ item.totalPayout }}</span>
-                  <button
-                    type="button"
-                    class="verify-toggle"
-                    @click="verifyOpenId = verifyOpenId === item.roundId ? null : item.roundId"
-                  >
-                    {{ verifyOpenId === item.roundId ? '收起' : '验证' }}
-                  </button>
-                </div>
-                <div v-if="verifyOpenId === item.roundId" class="verify-drawer">
-                  <p><strong>Commit：</strong><code>{{ item.seedCommit }}</code></p>
-                  <p><strong>Seed：</strong><code>{{ item.serverSeed }}</code></p>
-                  <div class="verify-actions">
-                    <button type="button" class="mini-verify" @click="verifySeed(item)">核验 SHA-256</button>
-                    <span v-if="verifyStatus[item.roundId]" class="verify-msg">{{ verifyStatus[item.roundId] }}</span>
-                  </div>
-                </div>
-              </li>
-            </ul>
-          </section>
+        <div class="dozen-row">
+          <button
+            v-for="d in dozenBets"
+            :key="d.type"
+            type="button"
+            class="outside-cell"
+            :class="{ hit: isWinningKey(d.type), mine: !!myCurrentRoundBets[d.type] }"
+            :disabled="!canBet || busy"
+            @click="betOn(d.type)"
+          >
+            <strong>{{ d.label }}</strong>
+            <small>{{ d.mult }}<template v-if="myCurrentRoundBets[d.type]"> · 我 {{ myCurrentRoundBets[d.type] }}</template></small>
+          </button>
         </div>
-      </div>
+
+        <div class="outside-row">
+          <button
+            v-for="o in outsideBets"
+            :key="o.type"
+            type="button"
+            class="outside-cell"
+            :class="[o.color, { hit: isWinningKey(o.type), mine: !!myCurrentRoundBets[o.type] }]"
+            :disabled="!canBet || busy"
+            @click="betOn(o.type)"
+          >
+            <strong>{{ o.label }}</strong>
+            <small>{{ o.mult }}<template v-if="myCurrentRoundBets[o.type]"> · 我 {{ myCurrentRoundBets[o.type] }}</template></small>
+          </button>
+        </div>
+      </WzCard>
     </div>
-  </section>
+
+    <template #history>
+      <div class="drawer-tabs">
+        <button type="button" :class="{ active: recordTab === 'bets' }" @click="recordTab = 'bets'">我的押注</button>
+        <button type="button" :class="{ active: recordTab === 'rounds' }" @click="recordTab = 'rounds'">往期开奖验算</button>
+      </div>
+
+      <template v-if="recordTab === 'bets'">
+        <div v-if="myBets.length" class="list-stack">
+          <div v-for="b in myBets" :key="b.betId" class="item-card bet-row">
+            <div>
+              <strong>{{ b.label }}</strong>
+              <small class="tabular">{{ b.roundNo.slice(-4) }} · ×{{ b.multiplier }} · {{ formatShortTime(b.createdAt) }}</small>
+            </div>
+            <div class="bet-right tabular">
+              <span>押 {{ b.betAmount }}</span>
+              <WzBadge :tone="b.status === 'WON' ? 'win' : b.status === 'PENDING' ? 'gold' : 'neutral'">
+                {{ b.status === 'PENDING' ? '待开奖' : b.status === 'WON' ? `+${b.payoutAmount}` : '未中' }}
+              </WzBadge>
+            </div>
+          </div>
+        </div>
+        <WzEmpty v-else icon="roulette" title="暂无押注记录" />
+      </template>
+
+      <template v-else>
+        <div v-if="recentHistory.length" class="list-stack">
+          <div v-for="r in recentHistory" :key="r.roundId" class="item-card">
+            <div class="round-item-top">
+              <span class="road-dot tabular" :class="numberColor(r.winningNumber)">{{ r.winningNumber }}</span>
+              <div class="round-item-meta">
+                <strong class="tabular">{{ r.roundNo }}</strong>
+                <small class="tabular">{{ r.winnerCount }} 人命中 · 派奖 {{ r.totalPayout }}</small>
+              </div>
+              <button type="button" class="verify-btn" @click="verifyOpenId = verifyOpenId === r.roundId ? null : r.roundId">
+                {{ verifyOpenId === r.roundId ? '收起' : '验算' }}
+              </button>
+            </div>
+            <div v-if="verifyOpenId === r.roundId" class="round-verify">
+              <WzFairVerifier encoding="hex" :seed-commit="r.seedCommit" :server-seed="r.serverSeed" />
+            </div>
+          </div>
+        </div>
+        <WzEmpty v-else icon="roulette" title="暂无历史开奖" />
+      </template>
+    </template>
+
+    <template #rules>
+      <div class="rules-copy">
+        <p>欧式单零轮盘包含 0–36 共 37 个号码格，支持直接押注单个数字或外围组合区。</p>
+        <ul>
+          <li><strong>直注单号（0–36）</strong>：命中赔率 36×（净赚 35 倍）。</li>
+          <li><strong>三打（1–12 / 13–24 / 25–36）</strong>：命中赔率 3×（0 不算在内）。</li>
+          <li><strong>大小 / 单双 / 红黑</strong>：命中赔率 2×（0 不算在内）。</li>
+          <li>每局开始前锁定 <code>seedCommit</code>，开奖结算后可在抽屉内公开验算 <code>serverSeed</code>。</li>
+        </ul>
+      </div>
+    </template>
+  </GameShell>
 </template>
 
 <style scoped>
-.roulette-page { padding: 36px 0 36px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 20px; flex-wrap: wrap; }
-.eyebrow { margin: 0 0 8px; color: var(--gold); font-size: 10px; letter-spacing: 0.2em; }
-h1 { margin: 0; font-size: clamp(30px, 4.2vw, 42px); letter-spacing: -0.04em; }
-.lede { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
-.head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.ws-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px;
-  border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--muted);
-}
-.ws-pill i { width: 7px; height: 7px; border-radius: 50%; background: #d89b6c; }
-.ws-pill.on { border-color: rgba(130, 213, 170, 0.35); color: var(--mint); }
-.ws-pill.on i { background: var(--mint); }
-.ghost-link {
-  padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 8px;
-  color: #d2ddd7; font-size: 12px; text-decoration: none;
-}
-.ghost-link:hover { border-color: var(--gold); color: var(--gold-hi); }
-
-.status-bar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-  margin-bottom: 20px; padding: 14px 18px; border: 1px solid rgba(232, 189, 112, 0.28);
-  border-radius: 14px; background: linear-gradient(125deg, rgba(23, 34, 41, 0.96), rgba(18, 42, 33, 0.9));
-}
-.status-left { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.round-tag {
-  padding: 4px 10px; border: 1px solid rgba(232, 189, 112, 0.45); border-radius: 999px;
-  background: rgba(232, 189, 112, 0.12); color: var(--gold-hi); font-size: 12px; font-weight: 700;
-}
-.phase { font-size: 14.5px; font-variant-numeric: tabular-nums; }
-.phase.betting { color: var(--mint); }
-.phase.spinning { color: var(--gold-hi); }
-.phase.settled { color: #a8d7ff; }
-.pool-meta { color: var(--muted); font-size: 12px; }
-.status-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
-.status-right b { color: var(--gold-hi); font-variant-numeric: tabular-nums; }
-.coin-icon { width: 14px; height: 14px; margin: 0 3px; vertical-align: -2px; }
-.commit-tag { font-family: ui-monospace, monospace; font-size: 11px; color: var(--faint); }
-
-.maintenance-banner {
-  margin-bottom: 18px; padding: 12px 15px; border: 1px solid rgba(240, 133, 124, 0.4);
-  border-radius: 10px; background: rgba(180, 35, 24, 0.14); color: #f4a49d; font-size: 12.5px;
+.roulette-cinema {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.45fr);
+  gap: 16px;
+  align-items: start;
 }
 
-.roulette-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; align-items: start; }
-.wheel-card {
-  padding: 20px; border: 1px solid var(--line-strong); border-radius: 16px;
-  background: linear-gradient(160deg, #121d24, #0b1318);
+.wheel-card { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.round-head { width: 100%; display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--text-secondary); }
+.round-head strong { color: var(--text-primary); }
+
+.wheel-bowl {
+  padding: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(245, 196, 105, 0.32);
+  background:
+    radial-gradient(circle at 50% 45%, #3d2215 0%, #201009 70%, #120804 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(255, 224, 178, 0.18),
+    inset 0 -8px 20px rgba(0, 0, 0, 0.72),
+    0 20px 44px rgba(0, 0, 0, 0.65);
 }
-.wheel-wrap { position: relative; width: 290px; height: 290px; margin: 0 auto; }
-.pointer {
-  position: absolute; top: -6px; left: 50%; transform: translateX(-50%); z-index: 3;
-  color: var(--gold-hi); font-size: 20px; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+
+.wheel-wrap { position: relative; width: 264px; height: 264px; display: grid; place-items: center; }
+.wheel-pointer {
+  position: absolute; top: -10px; left: 50%; transform: translateX(-50%); z-index: 4;
+  color: var(--accent-gold-hi); font-size: 18px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85), 0 0 12px rgba(245, 196, 105, 0.65);
 }
-.wheel-svg { width: 100%; height: 100%; display: block; }
+.wheel-svg { width: 100%; height: 100%; filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.65)); }
 .wheel-center {
-  position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; pointer-events: none;
+  position: absolute; width: 92px; height: 92px; border-radius: 50%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 35% 30%, #1a2632, #090e14);
+  border: 2.5px solid rgba(245, 196, 105, 0.65);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  text-align: center;
 }
-.win-num {
-  font-size: 28px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums;
-}
-.win-num.red { color: #ff8e88; }
-.win-num.black { color: #e2ebe6; }
-.win-num.green { color: var(--mint); }
-.idle-num { font-size: 22px; font-weight: 700; color: var(--gold-hi); font-variant-numeric: tabular-nums; }
-.wheel-center small { margin-top: 4px; color: var(--muted); font-size: 11px; }
+.win-num { font-size: 28px; font-weight: 800; line-height: 1; }
+.win-num.red { color: var(--accent-loss); }
+.win-num.green { color: var(--accent-win); }
+.win-num.black { color: var(--text-primary); }
+.spin-text { font-size: 15px; font-weight: 700; color: var(--accent-gold-hi); }
+.wheel-center small { margin-top: 3px; color: var(--text-muted); font-size: 11px; }
 
-.road-panel { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-.road-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 12px; }
-.road-head small { color: var(--faint); font-size: 11px; }
-.road-dots { display: flex; flex-wrap: wrap; gap: 6px; }
-.road-dot {
-  width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%;
-  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: #fff;
-}
-.road-dot.sm { width: 22px; height: 22px; font-size: 10px; }
-.road-dot.red { background: #a82d2a; border: 1px solid #e06a64; }
-.road-dot.black { background: #1d2730; border: 1px solid #4c5d6a; }
-.road-dot.green { background: #1c6b4d; border: 1px solid #59c496; }
+.road-strip { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.road-counts { display: flex; justify-content: center; gap: 12px; font-size: 11.5px; font-weight: 600; }
+.rc.red { color: #ff8c96; }
+.rc.black { color: var(--text-secondary); }
+.rc.green { color: var(--accent-win); }
+.road-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+.road-dot { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 11px; font-weight: 700; color: #fff; }
+.road-dot.red { background: #b12936; }
+.road-dot.black { background: #1e2934; border: 1px solid var(--border-default); }
+.road-dot.green { background: #166546; }
 
-.table-card {
-  padding: 20px; border: 1px solid var(--line-strong); border-radius: 16px;
-  background: linear-gradient(160deg, #121d24, #0d161b);
+.board-card {
+  display: flex; flex-direction: column; gap: 14px;
+  border-color: rgba(245, 196, 105, 0.22);
+  background:
+    radial-gradient(540px 260px at 50% 45%, rgba(28, 124, 82, 0.24), transparent 72%),
+    linear-gradient(175deg, #0b261b 0%, #071610 100%);
 }
-.chip-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-.chip-title { color: var(--muted); font-size: 12px; }
-.chip-list { display: flex; flex-wrap: wrap; gap: 7px; }
-.chip-btn {
-  min-width: 46px; height: 36px; padding: 0 10px; border: 2px dashed rgba(232, 189, 112, 0.45);
-  border-radius: 999px; background: rgba(232, 189, 112, 0.08); color: var(--gold-hi);
-  font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer;
+.felt-scroll { overflow-x: auto; padding-bottom: 4px; }
+.felt-grid {
+  display: grid; grid-template-columns: 50px minmax(520px, 1fr); gap: 6px;
+  padding: 10px; border-radius: 14px; border: 1.5px solid rgba(245, 196, 105, 0.34);
+  background: rgba(4, 14, 10, 0.42);
 }
-.chip-btn.active { border-style: solid; border-color: var(--gold-hi); background: var(--gold-hi); color: var(--ink); }
-.rebet-btn {
-  margin-left: auto; padding: 8px 14px; border: 1px solid rgba(130, 213, 170, 0.4);
-  border-radius: 8px; background: rgba(130, 213, 170, 0.1); color: var(--mint);
-  font-size: 12px; font-weight: 600; cursor: pointer;
+.zero-cell {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  border-radius: 10px; border: 1px solid rgba(46, 229, 157, 0.5);
+  background: linear-gradient(180deg, #1b7854, #104e36); color: #fff; font-weight: 800; cursor: pointer;
 }
-.rebet-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.numbers-grid { display: grid; grid-template-columns: repeat(12, minmax(38px, 1fr)); gap: 5px; }
+.num-cell {
+  position: relative;
+  min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border-radius: 8px; border: 1px solid rgba(245, 196, 105, 0.22); color: #fff; font-size: 13.5px; font-weight: 800; cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+.num-cell.red { background: linear-gradient(180deg, #ab2a37, #7a1923); }
+.num-cell.black { background: linear-gradient(180deg, #212c38, #121922); }
+.num-cell:hover:not(:disabled), .zero-cell:hover:not(:disabled), .outside-cell:hover:not(:disabled) {
+  border-color: var(--accent-gold-hi);
+  transform: translateY(-1px);
+}
+.num-cell.hit, .zero-cell.hit, .outside-cell.hit {
+  border-color: var(--accent-gold-hi);
+  box-shadow: 0 0 0 2.5px rgba(245, 196, 105, 0.8), 0 0 22px rgba(245, 196, 105, 0.48);
+  animation: wz-win-burst 1.2s ease infinite;
+}
+.num-cell.mine, .zero-cell.mine, .outside-cell.mine { border-color: var(--accent-gold); }
+.cell-tot, .cell-me { font-size: 9.5px; color: var(--accent-gold-hi); }
 
-.felt {
-  padding: 14px; border: 1px solid rgba(130, 213, 170, 0.2); border-radius: 12px;
-  background: linear-gradient(145deg, #113428, #0e2920);
-}
-.number-board { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 6px; }
-.grid-3x12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; }
-.cell {
-  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  min-height: 46px; padding: 4px 2px; border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 7px; color: #f4f6f2; font-size: 13px; cursor: pointer;
-  transition: transform 120ms ease, border-color 120ms ease;
-}
-.cell:hover:not(:disabled) { transform: translateY(-1px); border-color: var(--gold-hi); }
-.cell:disabled { opacity: 0.72; cursor: not-allowed; }
-.cell.zero { background: #1a6648; }
-.cell.num.red { background: #9b2a27; }
-.cell.num.black { background: #1a232b; }
-.cell.hit { border: 2px solid var(--gold-hi); box-shadow: 0 0 14px rgba(242, 212, 154, 0.55); }
-.pool-badge, .mine-badge {
-  font-size: 9px; line-height: 1.1; padding: 1px 4px; border-radius: 4px; font-variant-numeric: tabular-nums;
-}
-.pool-badge { background: rgba(0, 0, 0, 0.45); color: #dce6e0; margin-top: 2px; }
-.mine-badge { background: var(--gold-hi); color: var(--ink); font-weight: 700; margin-top: 1px; }
-
-.dozen-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
-.outside-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
-.outside-btn {
+.dozen-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.outside-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.outside-cell {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  min-height: 44px; padding: 6px; border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 7px; background: rgba(11, 23, 19, 0.55); color: #eef3ef; font-size: 12px; cursor: pointer;
+  min-height: 50px; padding: 6px 4px; border-radius: 10px; border: 1px solid rgba(245, 196, 105, 0.28);
+  background: rgba(6, 18, 13, 0.56); color: var(--text-primary); font-size: 12.5px; cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) ease;
 }
-.outside-btn.red { background: rgba(155, 42, 39, 0.85); }
-.outside-btn.black { background: rgba(24, 33, 41, 0.9); }
-.outside-btn em { font-style: normal; color: var(--gold-hi); font-size: 11px; margin-left: 3px; }
-.outside-btn.hit { border: 2px solid var(--gold-hi); box-shadow: 0 0 12px rgba(242, 212, 154, 0.45); }
-.outside-btn:disabled { opacity: 0.72; cursor: not-allowed; }
-.sub-totals { display: flex; gap: 6px; font-size: 10px; }
-.sub-totals i { font-style: normal; color: #c7d6ce; }
-.sub-totals b { color: var(--gold-hi); }
+.outside-cell.red { background: linear-gradient(180deg, rgba(164, 38, 50, 0.58), rgba(112, 22, 32, 0.62)); }
+.outside-cell.black { background: linear-gradient(180deg, rgba(32, 44, 56, 0.88), rgba(18, 24, 32, 0.92)); }
+.outside-cell small { color: var(--accent-gold-hi); font-size: 10.5px; font-weight: 600; }
 
-.notice-ok {
-  margin: 12px 0 0; padding: 9px 12px; border: 1px solid rgba(130, 213, 170, 0.35);
-  border-radius: 8px; background: rgba(130, 213, 170, 0.1); color: var(--mint); font-size: 12px;
+.drawer-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.drawer-tabs button {
+  flex: 1; height: 32px; border-radius: var(--radius-pill); border: 1px solid var(--border-default);
+  background: var(--bg-inset); color: var(--text-secondary); font-size: 12.5px; font-weight: 600; cursor: pointer;
 }
-.error-box {
-  margin: 12px 0 0; padding: 9px 12px; border: 1px solid rgba(240, 133, 124, 0.35);
-  border-radius: 8px; background: rgba(180, 35, 24, 0.12); color: #f0857c; font-size: 12px;
+.drawer-tabs button.active { border-color: var(--border-gold); background: rgba(245, 196, 105, 0.14); color: var(--accent-gold-hi); }
+.list-stack { display: flex; flex-direction: column; gap: 8px; }
+.item-card { padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-inset); }
+.bet-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bet-row strong { display: block; font-size: 13px; }
+.bet-row small { color: var(--text-muted); font-size: 11px; }
+.bet-right { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.round-item-top { display: flex; align-items: center; gap: 10px; }
+.round-item-meta { flex: 1; min-width: 0; }
+.round-item-meta strong { display: block; font-size: 12.5px; }
+.round-item-meta small { color: var(--text-muted); font-size: 11px; }
+.verify-btn {
+  padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border-default);
+  background: rgba(255, 255, 255, 0.04); color: var(--text-secondary); font-size: 11px; cursor: pointer;
 }
-.inline-link { margin-left: 10px; color: var(--gold-hi); text-decoration: underline; }
+.round-verify { margin-top: 10px; }
+.rules-copy p, .rules-copy li { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+.rules-copy ul { padding-left: 18px; }
 
-.bottom-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 18px; }
-.sub-card { padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 255, 255, 0.02); }
-.sub-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.sub-head h3 { margin: 0; font-size: 13px; }
-.sub-head span { color: var(--faint); font-size: 11px; }
-.empty { color: var(--faint); font-size: 11.5px; margin: 4px 0; }
-.bet-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.bet-list li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.025); }
-.bet-list li.verify-item { flex-direction: column; align-items: stretch; }
-.v-row { display: flex; align-items: center; gap: 8px; }
-.b-round { color: var(--faint); font-family: ui-monospace, monospace; font-size: 11px; }
-.b-label { color: var(--text); }
-.b-amt { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.b-status { font-weight: 700; font-size: 11.5px; }
-.b-status.won { color: var(--mint); }
-.b-status.lost { color: var(--faint); }
-.b-status.pending { color: var(--gold); }
-.verify-toggle {
-  padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 5px;
-  background: transparent; color: var(--muted); font-size: 10.5px; cursor: pointer;
+@media (max-width: 960px) {
+  .roulette-cinema { grid-template-columns: 1fr; }
 }
-.verify-drawer { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 11px; color: var(--muted); }
-.verify-drawer p { margin: 3px 0; word-break: break-all; }
-.verify-drawer code { color: #d5e2dc; }
-.verify-actions { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
-.mini-verify {
-  padding: 3px 8px; border: 1px solid rgba(232, 189, 112, 0.45); border-radius: 5px;
-  background: rgba(232, 189, 112, 0.1); color: var(--gold-hi); font-size: 10.5px; cursor: pointer;
-}
-.verify-msg { color: var(--mint); }
-
-@media (max-width: 1020px) {
-  .roulette-layout { grid-template-columns: 1fr; }
-  .number-board { grid-template-columns: 1fr; }
-  .grid-3x12 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 640px) {
   .outside-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 </style>

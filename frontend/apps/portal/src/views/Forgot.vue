@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import AuthLayout from '../components/AuthLayout.vue'
+import CaptchaField from '../components/CaptchaField.vue'
 import { http, ApiError } from '../lib/http'
 import { useCaptcha } from '../lib/captcha'
 import { validateCaptcha, validateConfirm, validatePassword } from '../lib/validate'
@@ -17,7 +19,7 @@ const done = ref(false)
 const sending = ref(false)
 const submitting = ref(false)
 
-const { captchaId, question, answer, refresh } = useCaptcha()
+const { captchaId, question, answer, loading: captchaLoading, refresh } = useCaptcha()
 
 async function sendCode() {
   if (sending.value) {
@@ -72,6 +74,7 @@ async function submit() {
     })
     done.value = true
   } catch (error) {
+    notice.value = ''
     serverError.value = error instanceof ApiError ? error.message : '重置失败，请稍后重试'
   } finally {
     submitting.value = false
@@ -86,129 +89,124 @@ async function backToStepOne() {
   await refresh()
 }
 
-refresh()
+onMounted(() => {
+  void refresh()
+})
 </script>
 
 <template>
-  <section class="auth-page">
-    <div class="auth-card">
-      <header class="auth-head">
-        <h1>找回密码</h1>
-        <p>向账号绑定的邮箱发送验证码，验证后设置新密码。</p>
-      </header>
+  <AuthLayout
+    kicker="安全重置"
+    title="找回密码"
+    subtitle="向账号绑定的邮箱发送验证码，验证后设置新密码。"
+  >
+    <template v-if="done">
+      <p class="form-ok">密码已重置，请使用新密码登录。</p>
+      <router-link class="submit as-link" :to="{ path: '/login', query: { redirect } }">
+        前往登录
+      </router-link>
+    </template>
 
-      <template v-if="done">
-        <p class="form-ok">密码已重置，请使用新密码登录。</p>
-        <router-link class="submit as-link" :to="{ path: '/login', query: { redirect } }">
-          前往登录
-        </router-link>
-      </template>
+    <template v-else>
+      <p v-if="serverError" class="form-alert" role="alert">{{ serverError }}</p>
+      <p v-if="notice" class="form-ok">{{ notice }}</p>
 
-      <template v-else>
-        <p v-if="serverError" class="form-alert">{{ serverError }}</p>
-        <p v-if="notice" class="form-ok">{{ notice }}</p>
+      <form v-if="step === 1" novalidate @submit.prevent="sendCode">
+        <div class="field" :class="{ invalid: errors.account }">
+          <label for="account">账号</label>
+          <input
+            id="account"
+            v-model="form.account"
+            placeholder="用户名或邮箱"
+            autocomplete="username"
+            autofocus
+            @input="errors.account = ''"
+          />
+          <p v-if="errors.account" class="error">{{ errors.account }}</p>
+        </div>
 
-        <form v-if="step === 1" novalidate @submit.prevent="sendCode">
-          <div class="field" :class="{ invalid: errors.account }">
-            <label for="account">账号</label>
-            <input
-              id="account"
-              v-model="form.account"
-              placeholder="用户名或邮箱"
-              autocomplete="username"
-              autofocus
-            />
-            <p v-if="errors.account" class="error">{{ errors.account }}</p>
-          </div>
+        <CaptchaField
+          v-model="answer"
+          :question="question"
+          :loading="captchaLoading"
+          :error="errors.captcha"
+          @update:model-value="errors.captcha = ''"
+          @refresh="refresh"
+        />
 
-          <div class="field" :class="{ invalid: errors.captcha }">
-            <label for="captcha">验证码</label>
-            <div class="captcha-row">
-              <span class="captcha-question">{{ question || '加载中…' }}</span>
-              <input
-                id="captcha"
-                v-model="answer"
-                inputmode="numeric"
-                placeholder="答案"
-                autocomplete="off"
-              />
-              <button class="captcha-refresh" type="button" title="换一题" @click="refresh">↻</button>
-            </div>
-            <p v-if="errors.captcha" class="error">{{ errors.captcha }}</p>
-          </div>
+        <button class="submit" type="submit" :disabled="sending">
+          {{ sending ? '发送中…' : '发送验证码' }}
+        </button>
+      </form>
 
-          <button class="submit" type="submit" :disabled="sending">
-            {{ sending ? '发送中…' : '发送验证码' }}
-          </button>
-        </form>
+      <form v-else novalidate @submit.prevent="submit">
+        <div class="field">
+          <label for="account-readonly">账号</label>
+          <input id="account-readonly" :value="form.account" disabled />
+        </div>
 
-        <form v-else novalidate @submit.prevent="submit">
-          <div class="field">
-            <label for="account-readonly">账号</label>
-            <input id="account-readonly" :value="form.account" disabled />
-          </div>
+        <div class="field" :class="{ invalid: errors.code }">
+          <label for="code">邮箱验证码</label>
+          <input
+            id="code"
+            v-model="form.code"
+            inputmode="numeric"
+            maxlength="6"
+            placeholder="6 位数字"
+            autocomplete="one-time-code"
+            autofocus
+            @input="errors.code = ''"
+          />
+          <p v-if="errors.code" class="error">{{ errors.code }}</p>
+        </div>
 
-          <div class="field" :class="{ invalid: errors.code }">
-            <label for="code">邮箱验证码</label>
-            <input
-              id="code"
-              v-model="form.code"
-              inputmode="numeric"
-              maxlength="6"
-              placeholder="6 位数字"
-              autocomplete="one-time-code"
-              autofocus
-            />
-            <p v-if="errors.code" class="error">{{ errors.code }}</p>
-          </div>
+        <div class="field" :class="{ invalid: errors.password }">
+          <label for="password">新密码</label>
+          <input
+            id="password"
+            v-model="form.password"
+            type="password"
+            placeholder="至少 8 位，需含字母和数字"
+            autocomplete="new-password"
+            @input="errors.password = ''"
+          />
+          <p v-if="errors.password" class="error">{{ errors.password }}</p>
+        </div>
 
-          <div class="field" :class="{ invalid: errors.password }">
-            <label for="password">新密码</label>
-            <input
-              id="password"
-              v-model="form.password"
-              type="password"
-              placeholder="至少 8 位，需含字母和数字"
-              autocomplete="new-password"
-            />
-            <p v-if="errors.password" class="error">{{ errors.password }}</p>
-          </div>
+        <div class="field" :class="{ invalid: errors.confirm }">
+          <label for="confirm">确认新密码</label>
+          <input
+            id="confirm"
+            v-model="form.confirm"
+            type="password"
+            placeholder="再次输入新密码"
+            autocomplete="new-password"
+            @input="errors.confirm = ''"
+          />
+          <p v-if="errors.confirm" class="error">{{ errors.confirm }}</p>
+        </div>
 
-          <div class="field" :class="{ invalid: errors.confirm }">
-            <label for="confirm">确认新密码</label>
-            <input
-              id="confirm"
-              v-model="form.confirm"
-              type="password"
-              placeholder="再次输入新密码"
-              autocomplete="new-password"
-            />
-            <p v-if="errors.confirm" class="error">{{ errors.confirm }}</p>
-          </div>
+        <button class="submit" type="submit" :disabled="submitting">
+          {{ submitting ? '提交中…' : '重置密码' }}
+        </button>
+        <button class="resend" type="button" @click="backToStepOne">
+          没收到？重新获取验证码
+        </button>
+      </form>
+    </template>
 
-          <button class="submit" type="submit" :disabled="submitting">
-            {{ submitting ? '提交中…' : '重置密码' }}
-          </button>
-          <button class="resend" type="button" @click="backToStepOne">
-            没收到？重新获取验证码
-          </button>
-        </form>
-      </template>
-
-      <p v-if="!done" class="auth-foot">
-        想起密码了？
-        <router-link class="link" :to="{ path: '/login', query: { redirect } }">返回登录</router-link>
-      </p>
-    </div>
-  </section>
+    <template v-if="!done" #footer>
+      想起密码了？
+      <router-link class="link" :to="{ path: '/login', query: { redirect } }">返回登录</router-link>
+    </template>
+  </AuthLayout>
 </template>
 
 <style scoped>
 .as-link {
-  display: block;
-  text-align: center;
+  display: grid;
+  place-items: center;
   text-decoration: none;
-  line-height: 1.4;
 }
 
 .resend {
@@ -217,18 +215,17 @@ refresh()
   padding: 9px 0;
   border: none;
   background: transparent;
-  color: #8f9dad;
+  color: var(--text-secondary);
   font-size: 12.5px;
   cursor: pointer;
-  font-family: inherit;
 }
 
 .resend:hover {
-  color: #cfa663;
+  color: var(--accent-gold-hi);
 }
 
 .field input:disabled {
-  color: #6f7d8c;
+  color: var(--text-muted);
   background: rgba(255, 255, 255, 0.03);
 }
 </style>

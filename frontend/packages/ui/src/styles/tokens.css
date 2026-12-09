@@ -1,0 +1,92 @@
+:root {
+  color-scheme: dark;
+
+  /* Canvas & Surface Hierarchy (Refined Obsidian + Emerald-Gold) */
+  --bg-canvas: #070a0e;
+  --bg-surface: #0e141b;
+  --bg-elevated: #141d27;
+  --bg-inset: #0a0f15;
+  --bg-glass: rgba(9, 13, 18, 0.78);
+
+  /* Focused Felt Surfaces */
+  --felt-deep: #0b241c;
+  --felt-mid: #113529;
+  --felt-glow: #1b523e;
+
+  /* Soft Hairline Borders */
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-gold: rgba(245, 196, 105, 0.42);
+  --border-win: rgba(46, 229, 157, 0.38);
+  --border-loss: rgba(255, 93, 108, 0.38);
+
+  /* Text */
+  --text-primary: #f2f6f4;
+  --text-secondary: #92a39e;
+  --text-muted: #5d6e69;
+  --text-ink: #1a1207;
+
+  /* Accents */
+  --accent-gold: #f5c469;
+  --accent-gold-hi: #ffe3a6;
+  --accent-gold-deep: #c48a34;
+  --accent-win: #2ee59d;
+  --accent-win-soft: rgba(46, 229, 157, 0.13);
+  --accent-loss: #ff5d6c;
+  --accent-loss-soft: rgba(255, 93, 108, 0.13);
+  --accent-info: #5bb8ff;
+  --accent-info-soft: rgba(91, 184, 255, 0.13);
+  --accent-warn: #ffb454;
+  --accent-warn-soft: rgba(255, 180, 84, 0.13);
+
+  /* Typography */
+  --font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  /* Spacing & Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.56);
+  --shadow-gold: 0 10px 28px rgba(245, 196, 105, 0.22);
+
+  /* Motion */
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 320ms;
+
+  /* Z-index layers */
+  --z-sticky: 40;
+  --z-dropdown: 60;
+  --z-drawer: 80;
+  --z-modal: 100;
+  --z-toast: 120;
+
+  /* Compatibility aliases */
+  --bg: var(--bg-canvas);
+  --bg-deep: var(--bg-inset);
+  --surface: var(--bg-surface);
+  --surface-raised: var(--bg-elevated);
+  --line: var(--border-subtle);
+  --line-strong: var(--border-default);
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --faint: var(--text-muted);
+  --gold: var(--accent-gold);
+  --gold-hi: var(--accent-gold-hi);
+  --gold-deep: var(--accent-gold-deep);
+  --felt: var(--felt-mid);
+  --felt-hi: var(--felt-glow);
+  --mint: var(--accent-win);
+  --ice: var(--accent-info);
+  --ink: var(--text-ink);
+  --radius: var(--radius-md);
+}

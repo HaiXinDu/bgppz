@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { WzIcon } from '@wz/ui'
+import AuthLayout from '../components/AuthLayout.vue'
+import CaptchaField from '../components/CaptchaField.vue'
 import { http, ApiError } from '../lib/http'
 import { saveSession, type Session } from '../lib/auth'
 import { useCaptcha } from '../lib/captcha'
@@ -26,8 +29,9 @@ const form = reactive({
 const errors = reactive({ username: '', email: '', password: '', confirm: '', captcha: '' })
 const serverError = ref('')
 const submitting = ref(false)
+const showPassword = ref(false)
 
-const { captchaId, question, answer, refresh } = useCaptcha()
+const { captchaId, question, answer, loading: captchaLoading, refresh } = useCaptcha()
 const redirect = computed(() => route.query.redirect)
 
 function validate(): boolean {
@@ -66,99 +70,105 @@ async function submit() {
   }
 }
 
-refresh()
+onMounted(() => {
+  void refresh()
+})
 </script>
 
 <template>
-  <section class="auth-page">
-    <div class="auth-card">
-      <header class="auth-head">
-        <h1>注册</h1>
-        <p>邮箱用于找回密码，请填写真实地址。</p>
-      </header>
+  <AuthLayout
+    kicker="注册即赠初始蛙币"
+    title="注册"
+    subtitle="邮箱用于找回密码，请填写真实地址。"
+  >
+    <p v-if="serverError" class="form-alert" role="alert">{{ serverError }}</p>
 
-      <p v-if="serverError" class="form-alert">{{ serverError }}</p>
+    <form novalidate @submit.prevent="submit">
+      <div class="field" :class="{ invalid: errors.username }">
+        <label for="username">用户名</label>
+        <input
+          id="username"
+          v-model="form.username"
+          placeholder="3~32 位字母、数字或下划线"
+          autocomplete="username"
+          autofocus
+          @input="errors.username = ''"
+        />
+        <p v-if="errors.username" class="error">{{ errors.username }}</p>
+      </div>
 
-      <form novalidate @submit.prevent="submit">
-        <div class="field" :class="{ invalid: errors.username }">
-          <label for="username">用户名</label>
-          <input
-            id="username"
-            v-model="form.username"
-            placeholder="3~32 位字母、数字或下划线"
-            autocomplete="username"
-            autofocus
-          />
-          <p v-if="errors.username" class="error">{{ errors.username }}</p>
-        </div>
+      <div class="field" :class="{ invalid: errors.email }">
+        <label for="email">邮箱</label>
+        <input
+          id="email"
+          v-model="form.email"
+          type="email"
+          placeholder="you@example.com"
+          autocomplete="email"
+          @input="errors.email = ''"
+        />
+        <p v-if="errors.email" class="error">{{ errors.email }}</p>
+      </div>
 
-        <div class="field" :class="{ invalid: errors.email }">
-          <label for="email">邮箱</label>
-          <input
-            id="email"
-            v-model="form.email"
-            type="email"
-            placeholder="you@example.com"
-            autocomplete="email"
-          />
-          <p v-if="errors.email" class="error">{{ errors.email }}</p>
-        </div>
+      <div class="field">
+        <label for="nickname">昵称<span class="optional">（可选）</span></label>
+        <input id="nickname" v-model="form.nickname" placeholder="牌桌上显示的名字" />
+      </div>
 
-        <div class="field">
-          <label for="nickname">昵称<span class="optional">（可选）</span></label>
-          <input id="nickname" v-model="form.nickname" placeholder="牌桌上显示的名字" />
-        </div>
-
-        <div class="field" :class="{ invalid: errors.password }">
-          <label for="password">密码</label>
+      <div class="field" :class="{ invalid: errors.password }">
+        <label for="password">密码</label>
+        <div class="input-wrap">
           <input
             id="password"
             v-model="form.password"
-            type="password"
+            :type="showPassword ? 'text' : 'password'"
             placeholder="至少 8 位，需含字母和数字"
             autocomplete="new-password"
+            @input="errors.password = ''"
           />
-          <p v-if="errors.password" class="error">{{ errors.password }}</p>
-          <p v-else class="hint">8~64 位，同时包含字母和数字</p>
+          <button
+            type="button"
+            class="pwd-toggle"
+            :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+            @click="showPassword = !showPassword"
+          >
+            <WzIcon :name="showPassword ? 'eye-off' : 'eye'" :size="15" />
+          </button>
         </div>
+        <p v-if="errors.password" class="error">{{ errors.password }}</p>
+        <p v-else class="hint">8~64 位，同时包含字母和数字</p>
+      </div>
 
-        <div class="field" :class="{ invalid: errors.confirm }">
-          <label for="confirm">确认密码</label>
-          <input
-            id="confirm"
-            v-model="form.confirm"
-            type="password"
-            placeholder="再次输入密码"
-            autocomplete="new-password"
-          />
-          <p v-if="errors.confirm" class="error">{{ errors.confirm }}</p>
-        </div>
+      <div class="field" :class="{ invalid: errors.confirm }">
+        <label for="confirm">确认密码</label>
+        <input
+          id="confirm"
+          v-model="form.confirm"
+          :type="showPassword ? 'text' : 'password'"
+          placeholder="再次输入密码"
+          autocomplete="new-password"
+          @input="errors.confirm = ''"
+        />
+        <p v-if="errors.confirm" class="error">{{ errors.confirm }}</p>
+      </div>
 
-        <div class="field" :class="{ invalid: errors.captcha }">
-          <label for="captcha">验证码</label>
-          <div class="captcha-row">
-            <span class="captcha-question">{{ question || '加载中…' }}</span>
-            <input
-              id="captcha"
-              v-model="answer"
-              inputmode="numeric"
-              placeholder="答案"
-              autocomplete="off"
-            />
-            <button class="captcha-refresh" type="button" title="换一题" @click="refresh">↻</button>
-          </div>
-          <p v-if="errors.captcha" class="error">{{ errors.captcha }}</p>
-        </div>
+      <CaptchaField
+        v-model="answer"
+        :question="question"
+        :loading="captchaLoading"
+        :error="errors.captcha"
+        @update:model-value="errors.captcha = ''"
+        @refresh="refresh"
+      />
 
-        <button class="submit" type="submit" :disabled="submitting">
-          {{ submitting ? '注册中…' : '注册并登录' }}
-        </button>
-      </form>
+      <button class="submit" type="submit" :disabled="submitting">
+        {{ submitting ? '注册中…' : '注册并登录' }}
+      </button>
+    </form>
 
-      <p class="auth-foot">
-        已有账号？
-        <router-link class="link" :to="{ path: '/login', query: { redirect } }">前往登录</router-link>
-      </p>
-    </div>
-  </section>
+    <template #footer>
+      已有账号？
+      <router-link class="link" :to="{ path: '/login', query: { redirect } }">前往登录</router-link>
+    </template>
+  </AuthLayout>
 </template>

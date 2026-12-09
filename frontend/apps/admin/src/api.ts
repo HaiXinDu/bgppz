@@ -296,29 +296,6 @@ export interface RouletteAdminRound {
   winnerCount: number
 }
 
-export interface MahjongAdminTable {
-  tableId: string
-  roomCode: string
-  status: string
-  roundNo: number
-  baseScore: number
-  practice: boolean
-  humans: number
-  occupied: number
-}
-
-export interface MahjongAdminMatch {
-  id: number
-  roomCode: string
-  roundNo: number
-  practice: boolean
-  baseScore: number
-  winType: string
-  fanSummary: string | null
-  multiplier: number
-  endedAt: string | null
-}
-
 export interface RoleOption {
   code: string
   name: string

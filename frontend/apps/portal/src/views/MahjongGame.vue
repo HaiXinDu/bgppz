@@ -1,10 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Client } from '@stomp/stompjs'
-import { authState, currentToken, isLoggedIn, updateCoinBalance } from '../lib/auth'
+import {
+  WzBadge,
+  WzButton,
+  WzChipSelector,
+  WzEmpty,
+  WzFairVerifier,
+  WzIcon,
+  useServerClock
+} from '@wz/ui'
+import GameShell from '../components/GameShell.vue'
+import MahjongMeldGroup from '../components/mahjong/MahjongMeldGroup.vue'
+import MahjongSeatPlaque from '../components/mahjong/MahjongSeatPlaque.vue'
+import MahjongTile from '../components/mahjong/MahjongTile.vue'
+import { authState, isLoggedIn, updateCoinBalance } from '../lib/auth'
+import { ensureGameAuth, syncGameBalance } from '../lib/gameAuth'
 import { ApiError, http } from '../lib/http'
-import coinIcon from '../assets/coin.png'
+import { useStompChannel } from '../lib/stomp'
 
 interface FanGuideItem {
   name: string
@@ -86,6 +99,7 @@ interface MahjongTableView {
 
 const CN_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九']
 const SUIT_LABEL: Record<string, string> = { W: '万', T: '条', B: '筒' }
+const WINDS = ['东', '南', '西', '北']
 
 const router = useRouter()
 const config = ref<MahjongConfigView | null>(null)
@@ -94,23 +108,17 @@ const table = ref<MahjongTableView | null>(null)
 const baseScore = ref(5)
 const roomCodeInput = ref('')
 const selectedIndex = ref<number | null>(null)
+const hoveredTile = ref<string | null>(null)
+const settleCollapsed = ref(false)
 const busy = ref(false)
 const error = ref('')
-const wsConnected = ref(false)
-const clockOffsetMs = ref(0)
-const nowMs = ref(Date.now())
-const verifyMessage = ref('')
 
-let stompClient: Client | null = null
-let tickTimer: number | undefined
+const clock = useServerClock(500)
 let pollTimer: number | undefined
 
 const loggedIn = computed(() => isLoggedIn() && !!authState.user)
-
-const turnRemainSec = computed(() => {
-  if (!table.value || !table.value.turnDeadlineMs) return 0
-  return Math.max(0, Math.ceil((table.value.turnDeadlineMs - nowMs.value) / 1000))
-})
+const turnRemainSec = computed(() => clock.remainSeconds(table.value?.turnDeadlineMs))
+const isEnabled = computed(() => config.value?.enabled ?? true)
 
 function relativeSeat(offset: number): SeatView | null {
   if (!table.value || table.value.mySeat < 0) return null
@@ -123,62 +131,67 @@ const rightSeat = computed(() => relativeSeat(1))
 const topSeat = computed(() => relativeSeat(2))
 const leftSeat = computed(() => relativeSeat(3))
 
+function windForSeat(seatIndex: number | undefined): string {
+  if (seatIndex === undefined || !table.value) return '东'
+  const offset = (seatIndex - table.value.dealerSeat + 4) % 4
+  return WINDS[offset] ?? '东'
+}
+
+function isLatestDiscard(seatIndex: number | undefined, idx: number, total: number): boolean {
+  if (seatIndex === undefined || !table.value) return false
+  return table.value.phase !== 'WAITING' && table.value.lastDiscardSeat === seatIndex && idx === total - 1
+}
+
 const isMyTurn = computed(() => {
   return !!table.value && table.value.phase === 'PLAYING' && table.value.currentSeat === table.value.mySeat
 })
 
+/**
+ * 将新摸入的那张牌单独抽出置于最右侧，避免在有序手牌中间撕开间距。
+ */
 const myHandEntries = computed(() => {
   const hand = mySeatView.value?.hand ?? []
   const drawn = isMyTurn.value ? table.value?.lastDrawnTile : null
-  let markedDrawn = false
-  return hand.map((code, idx) => {
-    const isDrawn = !!drawn && !markedDrawn && code === drawn && idx === hand.lastIndexOf(drawn)
-    if (isDrawn) markedDrawn = true
-    return { code, idx, isDrawn }
-  })
+  const drawnIdx = drawn ? hand.lastIndexOf(drawn) : -1
+  const entries = hand.map((code, idx) => ({ code, idx, isDrawn: idx === drawnIdx }))
+  if (drawnIdx >= 0 && drawnIdx < entries.length - 1) {
+    const [picked] = entries.splice(drawnIdx, 1)
+    entries.push(picked)
+  }
+  return entries
 })
 
-function suitClass(code: string): string {
-  if (code.startsWith('W')) return 'suit-w'
-  if (code.startsWith('T')) return 'suit-t'
-  if (code.startsWith('B')) return 'suit-b'
-  return ''
-}
-
-function tileRankText(code: string): string {
-  const n = Number(code.slice(1))
-  return CN_NUMS[n - 1] ?? code.slice(1)
-}
-
-function tileSuitText(code: string): string {
-  return SUIT_LABEL[code[0]] ?? code[0]
-}
+const activeHighlightTile = computed(() => {
+  if (hoveredTile.value) return hoveredTile.value
+  if (selectedIndex.value !== null && mySeatView.value?.hand[selectedIndex.value]) {
+    return mySeatView.value.hand[selectedIndex.value]
+  }
+  return null
+})
 
 function tileFullLabel(code: string): string {
-  return tileRankText(code) + tileSuitText(code)
-}
-
-function meldTypeLabel(type: string): string {
-  switch (type) {
-    case 'PONG': return '碰'
-    case 'CONCEALED_KONG': return '暗杠'
-    case 'ADD_KONG': return '补杠'
-    case 'EXPOSED_KONG': return '明杠'
-    default: return type
-  }
+  const n = Number(code.slice(1))
+  const rankText = CN_NUMS[n - 1] ?? code.slice(1)
+  return rankText + (SUIT_LABEL[code[0]] ?? code[0])
 }
 
 function applyTableView(next: MahjongTableView | null) {
+  const prevPhase = table.value?.phase
+  const prevRound = table.value?.roundNo
   table.value = next
   if (next) {
-    clockOffsetMs.value = next.serverTimeMs - Date.now()
-    nowMs.value = Date.now() + clockOffsetMs.value
+    clock.syncServerTime(next.serverTimeMs)
     if (next.myCoin !== null && next.myCoin !== undefined) {
       updateCoinBalance(next.myCoin)
     }
     selectedIndex.value = null
+    if (next.phase !== 'SETTLED' || prevPhase !== 'SETTLED' || prevRound !== next.roundNo) {
+      settleCollapsed.value = false
+    }
   }
 }
+
+const stomp = useStompChannel<MahjongTableView>('/user/queue/mahjong', applyTableView)
 
 async function loadLobby() {
   try {
@@ -196,12 +209,9 @@ async function loadLobby() {
   }
 
   if (loggedIn.value) {
+    await syncGameBalance()
     try {
-      const [me, active] = await Promise.all([
-        http<{ coin: number }>('/api/auth/me'),
-        http<MahjongTableView | null>('/api/mahjong/tables/active')
-      ])
-      updateCoinBalance(me.coin)
+      const active = await http<MahjongTableView | null>('/api/mahjong/tables/active')
       if (active) {
         applyTableView(active)
       }
@@ -212,16 +222,12 @@ async function loadLobby() {
 }
 
 async function enterTable(call: () => Promise<MahjongTableView>) {
-  if (!loggedIn.value) {
-    router.push({ path: '/login', query: { redirect: '/games/mahjong' } })
-    return
-  }
+  if (!ensureGameAuth(router, '/games/mahjong')) return
+  if (!isEnabled.value) return
   error.value = ''
-  verifyMessage.value = ''
   busy.value = true
   try {
-    const view = await call()
-    applyTableView(view)
+    applyTableView(await call())
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '进入麻将桌失败'
   } finally {
@@ -267,7 +273,6 @@ async function readyNextRound() {
   if (!table.value || busy.value) return
   busy.value = true
   error.value = ''
-  verifyMessage.value = ''
   try {
     applyTableView(await http<MahjongTableView>(`/api/mahjong/tables/${table.value.tableId}/ready`, { body: {} }))
   } catch (e) {
@@ -278,21 +283,24 @@ async function readyNextRound() {
 }
 
 async function leaveTable() {
-  if (!table.value) return
+  if (!table.value || busy.value) return
+  busy.value = true
+  error.value = ''
   try {
     await http(`/api/mahjong/tables/${table.value.tableId}/leave`, { body: {} })
-  } catch {
-    // ignore
+    table.value = null
+    await loadLobby()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : '离开牌桌失败，请稍后重试'
+  } finally {
+    busy.value = false
   }
-  table.value = null
-  verifyMessage.value = ''
-  await loadLobby()
 }
 
 function onTileClick(idx: number, code: string) {
   if (!isMyTurn.value || busy.value) return
   if (selectedIndex.value === idx) {
-    doDiscard(code)
+    void doDiscard(code)
   } else {
     selectedIndex.value = idx
   }
@@ -349,720 +357,1258 @@ async function doClaim(action: string) {
   error.value = ''
   try {
     applyTableView(
-      await http<MahjongTableView>(`/api/mahjong/tables/${table.value.tableId}/claim`, { body: { action } })
+      await http<MahjongTableView>(`/api/mahjong/tables/${table.value.tableId}/claim`, {
+        body: { action }
+      })
     )
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : '操作失败'
+    error.value = e instanceof ApiError ? e.message : '响应操作失败'
   } finally {
     busy.value = false
   }
 }
 
-async function verifySeed() {
-  if (!table.value?.serverSeed || !table.value?.seedCommit) return
-  if (!window.crypto?.subtle) {
-    verifyMessage.value = '当前环境不支持 WebCrypto SHA-256（需 HTTPS 或 localhost）'
-    return
-  }
-  try {
-    const hex = table.value.serverSeed.trim()
-    const bytes = new Uint8Array(hex.length / 2)
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
-    }
-    const digest = await window.crypto.subtle.digest('SHA-256', bytes)
-    const computed = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('')
-    verifyMessage.value =
-      computed.toLowerCase() === table.value.seedCommit.toLowerCase()
-        ? '✓ 牌墙种子核验通过：SHA-256(serverSeed) == seedCommit'
-        : '✗ 哈希不一致'
-  } catch {
-    verifyMessage.value = '核验失败'
+function claimLabel(action: string): string {
+  switch (action) {
+    case 'HU': return '胡'
+    case 'KONG': return '明杠'
+    case 'PONG': return '碰'
+    case 'PASS': return '过'
+    default: return action
   }
 }
 
-function connectWs() {
-  const token = currentToken()
-  if (!token) return
-  const wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  const client = new Client({
-    brokerURL: `${wsProto}://${window.location.host}/ws`,
-    connectHeaders: {
-      Authorization: `Bearer ${token}`
-    },
-    reconnectDelay: 4000,
-    onConnect: () => {
-      wsConnected.value = true
-      client.subscribe('/user/queue/mahjong', (frame) => {
-        try {
-          const payload = JSON.parse(frame.body) as MahjongTableView
-          applyTableView(payload)
-        } catch {
-          // ignore
-        }
-      })
-    },
-    onWebSocketClose: () => {
-      wsConnected.value = false
-    },
-    onStompError: () => {
-      wsConnected.value = false
+async function pollStep() {
+  if (document.hidden) return
+  if (table.value && !stomp.connected.value) {
+    try {
+      applyTableView(await http<MahjongTableView>(`/api/mahjong/tables/${table.value.tableId}`))
+    } catch {
+      // ignore polling error
     }
-  })
-  client.activate()
-  stompClient = client
+  } else if (!table.value) {
+    try {
+      waitingTables.value = await http<WaitingTableSummary[]>('/api/mahjong/tables')
+    } catch {
+      // ignore
+    }
+  }
 }
+
+watch(loggedIn, (val) => {
+  if (val) stomp.connect()
+  else stomp.disconnect()
+})
 
 onMounted(async () => {
   await loadLobby()
-  if (loggedIn.value) {
-    connectWs()
-  }
-  tickTimer = window.setInterval(() => {
-    nowMs.value = Date.now() + clockOffsetMs.value
-  }, 500)
-  pollTimer = window.setInterval(async () => {
-    if (table.value && !wsConnected.value && loggedIn.value) {
-      try {
-        applyTableView(await http<MahjongTableView>(`/api/mahjong/tables/${table.value.tableId}`))
-      } catch {
-        // ignore
-      }
-    } else if (!table.value) {
-      try {
-        waitingTables.value = await http<WaitingTableSummary[]>('/api/mahjong/tables')
-      } catch {
-        // ignore
-      }
-    }
-  }, 1500)
-})
-
-watch(loggedIn, (val) => {
-  if (val && !stompClient) {
-    connectWs()
-  }
+  if (loggedIn.value) stomp.connect()
+  clock.start()
+  pollTimer = window.setInterval(pollStep, 1500)
 })
 
 onUnmounted(() => {
-  if (tickTimer) window.clearInterval(tickTimer)
+  clock.stop()
   if (pollTimer) window.clearInterval(pollTimer)
-  if (stompClient) {
-    stompClient.deactivate()
-    stompClient = null
-  }
 })
 </script>
 
 <template>
-  <section class="mj-page">
-    <header class="page-head">
-      <div>
-        <p class="eyebrow">FOUR-PLAYER MAHJONG · TUI DAO HU</p>
-        <h1>欢乐麻将 · 经典推倒胡</h1>
-        <p class="lede">
-          108 张万条筒纯推倒胡，支持自摸、点炮、碰杠、门前清/七对/碰碰胡/清一色番型与人机补位。
-        </p>
+  <GameShell
+    title="欢乐麻将 · 推倒胡"
+    subtitle="108 张万条筒纯牌型 · 碰杠胡与自摸 · 支持四人房、人机秒开与全盘验牌"
+    icon="mahjong"
+    :enabled="isEnabled"
+    :error="error"
+    :ws-connected="stomp.connected.value"
+    :compact="!!table"
+    :max-width="table ? '1180px' : '1020px'"
+    rules-title="番型表与规则"
+  >
+    <!-- 大厅选房模式 -->
+    <div v-if="!table" class="mj-lobby-stack">
+      <div class="mj-hero-card">
+        <div class="lobby-head">
+          <div>
+            <span class="kicker">TUI DAO HU · 4 PLAYERS</span>
+            <h2>四人推倒胡选房</h2>
+          </div>
+          <WzBadge tone="gold" class="tabular">单局封顶 {{ config?.maxPayout ?? 50000 }} 蛙币</WzBadge>
+        </div>
+
+        <WzChipSelector
+          v-model="baseScore"
+          :options="config?.basePresets ?? [1, 2, 5, 10, 20, 50]"
+          label="底分"
+          unit="币"
+          :disabled="busy || !isEnabled"
+        />
+
+        <div class="entry-grid">
+          <WzButton variant="primary" size="lg" :disabled="busy || !isEnabled" @click="startPractice">
+            <WzIcon name="bot" :size="16" />
+            <span>人机练习 · 秒开</span>
+          </WzButton>
+          <WzButton variant="emerald" size="lg" :disabled="busy || !isEnabled" @click="quickJoin">
+            <WzIcon name="play" :size="16" />
+            <span>快速匹配 · 真人场</span>
+          </WzButton>
+        </div>
+
+        <div class="friend-row">
+          <input
+            v-model="roomCodeInput"
+            maxlength="6"
+            inputmode="numeric"
+            placeholder="输入 6 位麻将房号"
+            class="room-input tabular"
+            :disabled="busy || !isEnabled"
+            @keyup.enter="joinByCode()"
+          />
+          <WzButton variant="secondary" :disabled="busy || !isEnabled" @click="joinByCode()">加入房间</WzButton>
+          <WzButton variant="ghost" :disabled="busy || !isEnabled" @click="createFriendRoom">创建好友房</WzButton>
+        </div>
       </div>
-      <div class="head-actions">
-        <span v-if="loggedIn" class="coin-chip">
-          <img :src="coinIcon" class="coin-icon" alt="" />{{ authState.user?.coin ?? 0 }} 蛙币
-        </span>
-        <router-link class="ghost-link" to="/history">查看战绩与流水</router-link>
-        <router-link class="ghost-link" to="/">返回大厅</router-link>
-      </div>
-    </header>
 
-    <div v-if="config && !config.enabled" class="maintenance-banner" role="alert">
-      欢乐麻将当前维护暂停中，请稍后再试。
-    </div>
-
-    <p v-if="error" class="error-box" role="alert">
-      {{ error }}
-      <router-link v-if="error.includes('不足')" to="/recharge" class="inline-link">去充值 ↗</router-link>
-    </p>
-
-    <!-- 大厅入口模式 -->
-    <div v-if="!table" class="mj-lobby">
-      <div class="lobby-main">
-        <div class="entry-card">
-          <div class="entry-head">
+      <div class="waiting-card">
+        <div class="wait-head">
+          <h3>正在等人的麻将桌</h3>
+          <span class="side-count tabular">{{ waitingTables.length }} 桌</span>
+        </div>
+        <div v-if="waitingTables.length" class="wait-list">
+          <div v-for="w in waitingTables" :key="w.tableId" class="wait-row">
             <div>
-              <p class="kicker">选择底分 · 4 人开桌</p>
-              <h2>经典推倒胡（108 张）</h2>
+              <strong class="tabular">房号 {{ w.roomCode }}</strong>
+              <small class="tabular">底分 {{ w.baseScore }} 蛙币 · {{ w.humans }}/4 人</small>
             </div>
-            <span class="seat-tag">●●●● 4人桌</span>
-          </div>
-
-          <div class="base-picker">
-            <span>底分</span>
-            <button
-              v-for="b in config?.basePresets ?? [1, 2, 5, 10, 20, 50]"
-              :key="b"
-              type="button"
-              class="base-pill"
-              :class="{ active: baseScore === b }"
-              @click="baseScore = b"
-            >
-              {{ b }}
-            </button>
-            <small>蛙币 / 番</small>
-          </div>
-
-          <div class="entry-actions">
-            <button type="button" class="cta primary" :disabled="busy" @click="startPractice">
-              <strong>人机练习 · 秒开</strong>
-              <small>1 人 + 3 智能机器人，不扣蛙币</small>
-            </button>
-            <button type="button" class="cta gold" :disabled="busy" @click="quickJoin">
-              <strong>快速匹配 · 真人场</strong>
-              <small>底分 {{ baseScore }} 蛙币 · 自动匹配牌友</small>
-            </button>
-          </div>
-
-          <div class="friend-row">
-            <div class="code-box">
-              <input
-                v-model="roomCodeInput"
-                maxlength="6"
-                inputmode="numeric"
-                placeholder="输入 6 位麻将房号"
-                @keyup.enter="joinByCode()"
-              />
-              <button type="button" class="mini-btn" :disabled="busy" @click="joinByCode()">加入房间</button>
-            </div>
-            <button type="button" class="mini-btn outline" :disabled="busy" @click="createFriendRoom">
-              创建好友房
-            </button>
+            <WzButton size="sm" variant="emerald" :disabled="busy || !isEnabled" @click="joinByCode(w.roomCode)">
+              加入
+            </WzButton>
           </div>
         </div>
-
-        <div class="panel" style="margin-top: 16px;">
-          <div class="panel-head">
-            <h3>正在等人的麻将桌</h3>
-            <span>{{ waitingTables.length }} 桌</span>
-          </div>
-          <p v-if="!waitingTables.length" class="empty">暂无等待中的真人麻将桌，可直接开一局或选人机练习。</p>
-          <ul v-else class="wait-list">
-            <li v-for="w in waitingTables" :key="w.tableId">
-              <span class="room-code">{{ w.roomCode }}</span>
-              <span>{{ w.seated }}/4 人 · 底分 {{ w.baseScore }} 蛙币</span>
-              <button type="button" class="mini-btn" :disabled="busy" @click="joinByCode(w.roomCode)">加入</button>
-            </li>
-          </ul>
-        </div>
+        <WzEmpty v-else icon="mahjong" title="暂无等待中的真人麻将桌" description="可先用「人机练习」秒开体验，或创建好友房邀请牌友。" />
       </div>
-
-      <aside class="lobby-side">
-        <div class="panel">
-          <h3>推倒胡番型表</h3>
-          <ul class="fan-list">
-            <li v-for="f in config?.fanGuide ?? []" :key="f.name">
-              <div class="fan-top">
-                <strong>{{ f.name }}</strong>
-                <span>{{ f.fan }}</span>
-              </div>
-              <p>{{ f.rule }}</p>
-            </li>
-          </ul>
-        </div>
-      </aside>
     </div>
 
-    <!-- 牌桌对战模式 -->
-    <div v-else class="mj-table-wrap">
-      <div class="table-top-bar">
-        <div class="t-meta">
-          <span class="room-pill">房号 {{ table.roomCode }}</span>
-          <span v-if="table.practice" class="mode-pill practice">人机练习（免蛙币）</span>
-          <span v-else class="mode-pill real">真人蛙币场 · 底分 {{ table.baseScore }}</span>
-          <span class="wall-pill">第 {{ Math.max(1, table.roundNo) }} 局 · 余牌 {{ table.wallRemaining }} 张</span>
-          <span class="ws-pill" :class="{ on: wsConnected }">{{ wsConnected ? '实时' : '轮询' }}</span>
-        </div>
-        <div class="t-ops">
-          <button
-            v-if="table.status === 'WAITING'"
-            type="button"
-            class="mini-btn gold"
-            :disabled="busy"
-            @click="fillBotsAndStart"
-          >
-            补齐人机立即开局
-          </button>
-          <button type="button" class="mini-btn danger" @click="leaveTable">离开牌桌</button>
-        </div>
-      </div>
-
-      <div class="felt-table">
-        <!-- 对家（上） -->
-        <div class="seat-box seat-top" :class="{ active: table.phase === 'PLAYING' && table.currentSeat === topSeat?.seat }">
-          <div class="seat-head">
-            <strong>{{ topSeat?.occupied ? topSeat.nickname : '等待入座…' }}</strong>
-            <span v-if="topSeat?.seat === table.dealerSeat" class="dealer-tag">庄</span>
-            <span class="score-tag">{{ topSeat?.score ?? 0 }}</span>
+    <!-- 2.5D 四人麻将牌桌模式 -->
+    <div v-else class="mj-wood-rail">
+      <div class="mj-felt-table">
+        <!-- 顶部浮动信息与离开按钮 -->
+        <div class="corner-hud">
+          <div class="room-pill tabular">
+            <span class="rp-code">房号 {{ table.roomCode }}</span>
+            <span>{{ table.practice ? '人机练习' : `底分 ${table.baseScore} 币` }}</span>
           </div>
-          <div class="opp-backs">
-            <i v-for="n in topSeat?.handSize ?? 0" :key="n" class="tile-back sm"></i>
-          </div>
-          <div v-if="topSeat?.melds.length" class="meld-row">
-            <span v-for="(m, i) in topSeat.melds" :key="i" class="meld-chip">
-              {{ meldTypeLabel(m.type) }} {{ tileFullLabel(m.tile) }}
-            </span>
-          </div>
-          <div class="river">
-            <span v-for="(d, i) in topSeat?.discards ?? []" :key="i" class="river-tile" :class="suitClass(d)">
-              {{ tileFullLabel(d) }}
-            </span>
+          <div class="hud-right-tools">
+            <button
+              v-if="table.phase === 'SETTLED' && settleCollapsed"
+              type="button"
+              class="corner-btn gold"
+              @click="settleCollapsed = false"
+            >
+              查看结算
+            </button>
+            <button type="button" class="corner-btn" :disabled="busy" @click="leaveTable">离开牌桌</button>
           </div>
         </div>
 
-        <div class="middle-row">
+        <!-- 对家（北/上方，鸣牌与立牌同一行防止下推） -->
+        <div class="seat-top-area">
+          <div class="top-seat-row">
+            <MahjongSeatPlaque
+              :seat="topSeat"
+              :wind="windForSeat(topSeat?.seat)"
+              :is-dealer="!!topSeat && table.dealerSeat === topSeat.seat"
+              :active="table.currentSeat === topSeat?.seat"
+              align="center"
+            />
+            <div v-if="topSeat?.handSize" class="opp-rack-top" aria-hidden="true">
+              <span v-for="n in Math.min(topSeat.handSize, 14)" :key="n" class="back-tile-top"></span>
+            </div>
+            <MahjongMeldGroup
+              v-if="topSeat?.melds.length"
+              :melds="topSeat.melds"
+              :hovered-tile="activeHighlightTile"
+              compact
+              @hover-tile="hoveredTile = $event"
+            />
+          </div>
+        </div>
+
+        <!-- 中央对弈空间：左家 + (3×3 牌河与罗盘) + 右家 -->
+        <div class="table-middle">
           <!-- 上家（左） -->
-          <div class="seat-box seat-side" :class="{ active: table.phase === 'PLAYING' && table.currentSeat === leftSeat?.seat }">
-            <div class="seat-head">
-              <strong>{{ leftSeat?.occupied ? leftSeat.nickname : '等待入座…' }}</strong>
-              <span v-if="leftSeat?.seat === table.dealerSeat" class="dealer-tag">庄</span>
-              <span class="score-tag">{{ leftSeat?.score ?? 0 }}</span>
+          <div class="seat-side left">
+            <MahjongSeatPlaque
+              :seat="leftSeat"
+              :wind="windForSeat(leftSeat?.seat)"
+              :is-dealer="!!leftSeat && table.dealerSeat === leftSeat.seat"
+              :active="table.currentSeat === leftSeat?.seat"
+            />
+            <div v-if="leftSeat?.handSize" class="opp-rack-side" aria-hidden="true">
+              <span v-for="n in Math.min(leftSeat.handSize, 13)" :key="n" class="back-tile-side"></span>
             </div>
-            <div class="opp-backs">
-              <i v-for="n in leftSeat?.handSize ?? 0" :key="n" class="tile-back sm"></i>
-            </div>
-            <div v-if="leftSeat?.melds.length" class="meld-row">
-              <span v-for="(m, i) in leftSeat.melds" :key="i" class="meld-chip">
-                {{ meldTypeLabel(m.type) }} {{ tileFullLabel(m.tile) }}
-              </span>
-            </div>
-            <div class="river">
-              <span v-for="(d, i) in leftSeat?.discards ?? []" :key="i" class="river-tile" :class="suitClass(d)">
-                {{ tileFullLabel(d) }}
-              </span>
-            </div>
+            <MahjongMeldGroup
+              v-if="leftSeat?.melds.length"
+              :melds="leftSeat.melds"
+              :hovered-tile="activeHighlightTile"
+              compact
+              @hover-tile="hoveredTile = $event"
+            />
           </div>
 
-          <!-- 中央指示区 -->
-          <div class="center-compass">
-            <template v-if="table.status === 'WAITING'">
-              <p class="compass-title">等待牌友就位（{{ table.seats.filter((s) => s.occupied).length }}/4）</p>
-              <p class="compass-sub">把房号 <b>{{ table.roomCode }}</b> 分享给好友，或点击上方「补齐人机立即开局」</p>
-            </template>
-            <template v-else-if="table.phase === 'PLAYING'">
-              <span class="turn-badge">
-                {{ isMyTurn ? '轮到你出牌' : `等待 ${table.seats[table.currentSeat]?.nickname ?? ''} 出牌` }}
-              </span>
-              <strong class="timer">{{ turnRemainSec }}s</strong>
-              <div v-if="table.lastDiscardTile" class="last-discard">
-                <span>最新出牌</span>
-                <div class="mj-tile md" :class="suitClass(table.lastDiscardTile)">
-                  <b>{{ tileRankText(table.lastDiscardTile) }}</b>
-                  <small>{{ tileSuitText(table.lastDiscardTile) }}</small>
-                </div>
+          <!-- 3×3 牌河与中央东南西北罗盘 -->
+          <div class="center-playfield">
+            <!-- 对家牌河 -->
+            <div class="river river-north" :class="{ active: table.currentSeat === topSeat?.seat }">
+              <MahjongTile
+                v-for="(t, i) in topSeat?.discards ?? []"
+                :key="`n-${i}`"
+                :code="t"
+                size="river"
+                :highlighted="activeHighlightTile === t"
+                :latest="isLatestDiscard(topSeat?.seat, i, topSeat?.discards.length ?? 0)"
+                @hover="hoveredTile = $event"
+              />
+            </div>
+
+            <!-- 上家牌河 -->
+            <div class="river river-west" :class="{ active: table.currentSeat === leftSeat?.seat }">
+              <MahjongTile
+                v-for="(t, i) in leftSeat?.discards ?? []"
+                :key="`w-${i}`"
+                :code="t"
+                size="river"
+                :highlighted="activeHighlightTile === t"
+                :latest="isLatestDiscard(leftSeat?.seat, i, leftSeat?.discards.length ?? 0)"
+                @hover="hoveredTile = $event"
+              />
+            </div>
+
+            <!-- 正中央黄铜风位罗盘 -->
+            <div class="wind-compass">
+              <span class="cw cw-n" :class="{ on: table.currentSeat === topSeat?.seat }">{{ windForSeat(topSeat?.seat) }}</span>
+              <span class="cw cw-e" :class="{ on: table.currentSeat === rightSeat?.seat }">{{ windForSeat(rightSeat?.seat) }}</span>
+              <span class="cw cw-s" :class="{ on: table.currentSeat === mySeatView?.seat }">{{ windForSeat(mySeatView?.seat) }}</span>
+              <span class="cw cw-w" :class="{ on: table.currentSeat === leftSeat?.seat }">{{ windForSeat(leftSeat?.seat) }}</span>
+
+              <div class="compass-core">
+                <template v-if="table.phase === 'WAITING'">
+                  <span class="compass-status">等待开局</span>
+                  <small class="compass-wall tabular">第 {{ table.roundNo }} 局</small>
+                </template>
+                <template v-else-if="table.phase === 'SETTLED'">
+                  <span class="compass-status">本局结算</span>
+                  <small class="compass-wall tabular">余 {{ table.wallRemaining }} 张</small>
+                </template>
+                <template v-else>
+                  <strong class="compass-timer tabular" :class="{ urgent: turnRemainSec <= 5 }">{{ turnRemainSec }}</strong>
+                  <span class="compass-status">
+                    {{
+                      table.phase === 'CLAIMING'
+                        ? '碰杠胡响应'
+                        : isMyTurn
+                          ? '轮到你出牌'
+                          : `${table.seats[table.currentSeat]?.nickname ?? '对手'}出牌`
+                    }}
+                  </span>
+                  <small class="compass-wall tabular">第 {{ table.roundNo }} 局 · 余 {{ table.wallRemaining }}</small>
+                </template>
               </div>
-            </template>
-            <template v-else-if="table.phase === 'CLAIMING'">
-              <span class="turn-badge claim">碰 / 杠 / 胡 响应中</span>
-              <strong class="timer">{{ turnRemainSec }}s</strong>
-              <div v-if="table.lastDiscardTile" class="last-discard">
-                <span>{{ table.seats[table.lastDiscardSeat ?? 0]?.nickname }} 打出</span>
-                <div class="mj-tile md" :class="suitClass(table.lastDiscardTile)">
-                  <b>{{ tileRankText(table.lastDiscardTile) }}</b>
-                  <small>{{ tileSuitText(table.lastDiscardTile) }}</small>
-                </div>
-              </div>
-            </template>
-            <template v-else>
-              <span class="turn-badge settled">本局已结算</span>
-              <p class="compass-sub">
-                {{
-                  table.winType === 'DRAW'
-                    ? '流局和牌'
-                    : `${table.seats[table.winnerSeat ?? 0]?.nickname} ${table.winType === 'ZIMO' ? '自摸' : '接炮胡牌'} · ${table.fanNames.join(' ')} (×${table.multiplier})`
-                }}
-              </p>
-            </template>
+
+              <WzButton
+                v-if="table.phase === 'WAITING' && table.seats.filter((s) => s.occupied).length < 4"
+                variant="primary"
+                size="sm"
+                class="fill-bots-btn"
+                :disabled="busy"
+                @click="fillBotsAndStart"
+              >
+                补齐机器人开局
+              </WzButton>
+            </div>
+
+            <!-- 下家牌河 -->
+            <div class="river river-east" :class="{ active: table.currentSeat === rightSeat?.seat }">
+              <MahjongTile
+                v-for="(t, i) in rightSeat?.discards ?? []"
+                :key="`e-${i}`"
+                :code="t"
+                size="river"
+                :highlighted="activeHighlightTile === t"
+                :latest="isLatestDiscard(rightSeat?.seat, i, rightSeat?.discards.length ?? 0)"
+                @hover="hoveredTile = $event"
+              />
+            </div>
+
+            <!-- 自家牌河 -->
+            <div class="river river-south" :class="{ active: table.currentSeat === mySeatView?.seat }">
+              <MahjongTile
+                v-for="(t, i) in mySeatView?.discards ?? []"
+                :key="`s-${i}`"
+                :code="t"
+                size="river"
+                :highlighted="activeHighlightTile === t"
+                :latest="isLatestDiscard(mySeatView?.seat, i, mySeatView?.discards.length ?? 0)"
+                @hover="hoveredTile = $event"
+              />
+            </div>
           </div>
 
           <!-- 下家（右） -->
-          <div class="seat-box seat-side" :class="{ active: table.phase === 'PLAYING' && table.currentSeat === rightSeat?.seat }">
-            <div class="seat-head">
-              <strong>{{ rightSeat?.occupied ? rightSeat.nickname : '等待入座…' }}</strong>
-              <span v-if="rightSeat?.seat === table.dealerSeat" class="dealer-tag">庄</span>
-              <span class="score-tag">{{ rightSeat?.score ?? 0 }}</span>
+          <div class="seat-side right">
+            <MahjongSeatPlaque
+              :seat="rightSeat"
+              :wind="windForSeat(rightSeat?.seat)"
+              :is-dealer="!!rightSeat && table.dealerSeat === rightSeat.seat"
+              :active="table.currentSeat === rightSeat?.seat"
+              align="right"
+            />
+            <div v-if="rightSeat?.handSize" class="opp-rack-side" aria-hidden="true">
+              <span v-for="n in Math.min(rightSeat.handSize, 13)" :key="n" class="back-tile-side"></span>
             </div>
-            <div class="opp-backs">
-              <i v-for="n in rightSeat?.handSize ?? 0" :key="n" class="tile-back sm"></i>
-            </div>
-            <div v-if="rightSeat?.melds.length" class="meld-row">
-              <span v-for="(m, i) in rightSeat.melds" :key="i" class="meld-chip">
-                {{ meldTypeLabel(m.type) }} {{ tileFullLabel(m.tile) }}
-              </span>
-            </div>
-            <div class="river">
-              <span v-for="(d, i) in rightSeat?.discards ?? []" :key="i" class="river-tile" :class="suitClass(d)">
-                {{ tileFullLabel(d) }}
-              </span>
-            </div>
+            <MahjongMeldGroup
+              v-if="rightSeat?.melds.length"
+              :melds="rightSeat.melds"
+              :hovered-tile="activeHighlightTile"
+              compact
+              @hover-tile="hoveredTile = $event"
+            />
           </div>
         </div>
 
-        <!-- 自己（下） -->
-        <div class="my-area" :class="{ active: isMyTurn }">
-          <div class="my-head">
-            <div class="my-info">
-              <strong>{{ mySeatView?.nickname ?? '我' }}</strong>
-              <span v-if="mySeatView?.seat === table.dealerSeat" class="dealer-tag">庄</span>
-              <span class="score-tag">局累计 {{ mySeatView?.score ?? 0 }}</span>
-              <span v-if="table.tingTiles.length" class="ting-tag">
-                听牌：{{ table.tingTiles.map(tileFullLabel).join('、') }}
-              </span>
-            </div>
-
-            <div v-if="mySeatView?.melds.length" class="meld-row">
-              <span v-for="(m, i) in mySeatView.melds" :key="i" class="meld-chip">
-                {{ meldTypeLabel(m.type) }} {{ tileFullLabel(m.tile) }}
-              </span>
+        <!-- 听牌提示与悬浮操作印章 -->
+        <div class="floating-dock">
+          <div v-if="table.tingTiles.length" class="ting-tray">
+            <span class="ting-badge">听</span>
+            <div class="ting-tiles">
+              <MahjongTile
+                v-for="t in table.tingTiles"
+                :key="t"
+                :code="t"
+                size="tiny"
+                :highlighted="activeHighlightTile === t"
+                @hover="hoveredTile = $event"
+              />
             </div>
           </div>
 
-          <div v-if="mySeatView?.discards.length" class="river mine">
-            <span v-for="(d, i) in mySeatView.discards" :key="i" class="river-tile" :class="suitClass(d)">
-              {{ tileFullLabel(d) }}
-            </span>
+          <div
+            v-if="(isMyTurn && (table.canZimo || table.legalKongs.length || selectedIndex !== null)) || table.pendingActions.length"
+            class="seal-actions"
+          >
+            <template v-if="isMyTurn">
+              <button v-if="table.canZimo" type="button" class="seal-btn seal-win" :disabled="busy" @click="doZimo">
+                自摸胡
+              </button>
+              <button
+                v-for="k in table.legalKongs"
+                :key="k"
+                type="button"
+                class="seal-btn seal-kong"
+                :disabled="busy"
+                @click="doKong(k)"
+              >
+                杠 {{ tileFullLabel(k) }}
+              </button>
+              <button
+                v-if="selectedIndex !== null && mySeatView?.hand[selectedIndex]"
+                type="button"
+                class="seal-btn seal-discard"
+                :disabled="busy"
+                @click="doDiscard(mySeatView.hand[selectedIndex])"
+              >
+                打出 {{ tileFullLabel(mySeatView.hand[selectedIndex]) }}
+              </button>
+            </template>
+
+            <template v-if="table.pendingActions.length">
+              <button
+                v-for="act in table.pendingActions"
+                :key="act"
+                type="button"
+                class="seal-btn"
+                :class="act === 'HU' ? 'seal-win' : act === 'KONG' ? 'seal-kong' : act === 'PONG' ? 'seal-pong' : 'seal-pass'"
+                :disabled="busy"
+                @click="doClaim(act)"
+              >
+                {{ claimLabel(act) }}
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- 自己信息与直立手牌台（同一水平行：左铭牌 · 中手牌 · 右鸣牌） -->
+        <div class="my-seat-dock">
+          <div class="my-plaque-col">
+            <MahjongSeatPlaque
+              :seat="mySeatView"
+              :wind="windForSeat(mySeatView?.seat)"
+              :is-dealer="!!mySeatView && table.dealerSeat === mySeatView.seat"
+              :active="table.currentSeat === mySeatView?.seat"
+            />
           </div>
 
-          <!-- 行动按钮 -->
-          <div v-if="isMyTurn && (table.canZimo || table.legalKongs.length || selectedIndex !== null)" class="action-bar">
-            <button v-if="table.canZimo" type="button" class="act-btn hu" :disabled="busy" @click="doZimo">
-              自摸胡
-            </button>
-            <button
-              v-for="k in table.legalKongs"
-              :key="k"
-              type="button"
-              class="act-btn kong"
-              :disabled="busy"
-              @click="doKong(k)"
-            >
-              杠 {{ tileFullLabel(k) }}
-            </button>
-            <button
-              v-if="selectedIndex !== null && myHandEntries[selectedIndex]"
-              type="button"
-              class="act-btn discard"
-              :disabled="busy"
-              @click="doDiscard(myHandEntries[selectedIndex].code)"
-            >
-              打出 {{ tileFullLabel(myHandEntries[selectedIndex].code) }}
-            </button>
-          </div>
-
-          <div v-if="table.phase === 'CLAIMING' && table.pendingActions.length" class="action-bar">
-            <button
-              v-for="act in table.pendingActions"
-              :key="act"
-              type="button"
-              class="act-btn"
-              :class="{
-                hu: act === 'HU',
-                kong: act === 'KONG',
-                pong: act === 'PONG',
-                pass: act === 'PASS'
-              }"
-              :disabled="busy"
-              @click="doClaim(act)"
-            >
-              {{ act === 'HU' ? '胡' : act === 'KONG' ? '明杠' : act === 'PONG' ? '碰' : '过' }}
-            </button>
-          </div>
-
-          <!-- 我的手牌 -->
-          <div class="hand-rack">
-            <button
+          <div class="my-hand-rack">
+            <MahjongTile
               v-for="entry in myHandEntries"
               :key="`${entry.idx}-${entry.code}`"
-              type="button"
-              class="mj-tile lg"
-              :class="[
-                suitClass(entry.code),
-                { selected: selectedIndex === entry.idx, drawn: entry.isDrawn, clickable: isMyTurn }
-              ]"
+              :code="entry.code"
+              size="hand"
+              :interactive="isMyTurn && !busy"
+              :selected="selectedIndex === entry.idx"
+              :drawn="entry.isDrawn"
+              :highlighted="activeHighlightTile === entry.code"
               :disabled="!isMyTurn || busy"
               @click="onTileClick(entry.idx, entry.code)"
-            >
-              <b>{{ tileRankText(entry.code) }}</b>
-              <small>{{ tileSuitText(entry.code) }}</small>
-              <em v-if="entry.isDrawn">摸</em>
-            </button>
+              @hover="hoveredTile = $event"
+            />
+          </div>
+
+          <MahjongMeldGroup
+            v-if="mySeatView?.melds.length"
+            :melds="mySeatView.melds"
+            :hovered-tile="activeHighlightTile"
+            compact
+            @hover-tile="hoveredTile = $event"
+          />
+        </div>
+
+        <!-- 居中玻璃态结算弹窗 -->
+        <div v-if="table.phase === 'SETTLED' && !settleCollapsed" class="settle-overlay">
+          <div class="settle-modal">
+            <div class="settle-head">
+              <h3>
+                {{
+                  table.winType === 'DRAW'
+                    ? '荒庄流局'
+                    : `${table.seats[table.winnerSeat ?? 0]?.nickname ?? '胜者'} ${table.winType === 'ZIMO' ? '自摸胡' : '点炮胡'} · ×${table.multiplier}`
+                }}
+              </h3>
+              <div v-if="table.fanNames.length" class="fan-tags">
+                <WzBadge v-for="f in table.fanNames" :key="f" tone="gold">{{ f }}</WzBadge>
+              </div>
+            </div>
+
+            <div class="settle-seats">
+              <div v-for="s in table.seats" :key="s.seat" class="settle-seat">
+                <div class="ss-top">
+                  <strong>{{ s.nickname ?? `座位 ${s.seat + 1}` }}</strong>
+                  <span class="tabular" :class="{ win: s.delta > 0, loss: s.delta < 0 }">
+                    {{ s.delta > 0 ? '+' : '' }}{{ s.delta }}
+                  </span>
+                </div>
+                <div class="ss-hand">
+                  <MahjongTile
+                    v-for="(t, i) in s.hand"
+                    :key="i"
+                    :code="t"
+                    size="tiny"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <WzFairVerifier
+              v-if="table.seedCommit"
+              encoding="hex"
+              :seed-commit="table.seedCommit"
+              :server-seed="table.serverSeed"
+              title="本局麻将牌墙 SHA-256 验算"
+            />
+
+            <div class="settle-actions">
+              <WzButton variant="primary" :disabled="busy" @click="readyNextRound">再来一局</WzButton>
+              <WzButton variant="ghost" @click="settleCollapsed = true">查看桌面</WzButton>
+              <WzButton variant="secondary" :disabled="busy" @click="leaveTable">返回大厅</WzButton>
+            </div>
           </div>
         </div>
       </div>
-
-      <!-- 结算面板 -->
-      <section v-if="table.status === 'SETTLED'" class="settle-panel">
-        <div class="settle-head">
-          <div>
-            <h3>
-              {{
-                table.winType === 'DRAW'
-                  ? '本局流局'
-                  : `${table.seats[table.winnerSeat ?? 0]?.nickname} 获胜（${table.winType === 'ZIMO' ? '自摸' : '接炮'}）`
-              }}
-            </h3>
-            <p class="settle-sub">
-              番型：{{ table.fanNames.join(' · ') || '平胡' }} · 倍数 ×{{ table.multiplier }}
-            </p>
-          </div>
-          <div class="settle-btns">
-            <button
-              type="button"
-              class="mini-btn gold"
-              :disabled="busy || !!mySeatView?.ready"
-              @click="readyNextRound"
-            >
-              {{ mySeatView?.ready ? '已准备，等待其他玩家…' : '再来一局' }}
-            </button>
-            <button type="button" class="mini-btn" @click="leaveTable">返回大厅</button>
-          </div>
-        </div>
-
-        <ul class="settle-seats">
-          <li v-for="s in table.seats" :key="s.seat">
-            <div class="ss-top">
-              <strong>{{ s.nickname }}</strong>
-              <span v-if="s.seat === table.winnerSeat" class="win-tag">胜出</span>
-              <span class="ss-delta" :class="{ plus: s.delta > 0, minus: s.delta < 0 }">
-                {{ s.delta > 0 ? `+${s.delta}` : s.delta }}
-              </span>
-            </div>
-            <div class="ss-hand">
-              <span v-for="(m, mi) in s.melds" :key="`m-${mi}`" class="meld-chip">
-                {{ meldTypeLabel(m.type) }} {{ tileFullLabel(m.tile) }}
-              </span>
-              <span v-for="(c, ci) in s.hand" :key="`h-${ci}`" class="river-tile" :class="suitClass(c)">
-                {{ tileFullLabel(c) }}
-              </span>
-            </div>
-          </li>
-        </ul>
-
-        <div v-if="table.serverSeed" class="seed-box">
-          <span>Commit：<code>{{ table.seedCommit }}</code></span>
-          <span>Seed：<code>{{ table.serverSeed }}</code></span>
-          <button type="button" class="mini-btn" @click="verifySeed">核验发牌种子</button>
-          <span v-if="verifyMessage" class="verify-ok">{{ verifyMessage }}</span>
-        </div>
-      </section>
     </div>
-  </section>
+
+    <template #rules>
+      <div class="fan-guide">
+        <div v-for="item in config?.fanGuide ?? []" :key="item.name" class="fan-item">
+          <div class="fi-top">
+            <strong>{{ item.name }}</strong>
+            <WzBadge tone="gold">{{ item.fan }}</WzBadge>
+          </div>
+          <small>{{ item.rule }}</small>
+        </div>
+      </div>
+    </template>
+  </GameShell>
 </template>
 
 <style scoped>
-.mj-page { padding: 34px 0 36px; }
-.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 20px; flex-wrap: wrap; }
-.eyebrow { margin: 0 0 8px; color: var(--gold); font-size: 10px; letter-spacing: 0.2em; }
-h1 { margin: 0; font-size: clamp(28px, 4vw, 40px); letter-spacing: -0.04em; }
-.lede { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; }
-.head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.coin-chip {
-  display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px;
-  border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.03);
-  color: var(--gold-hi); font-size: 12px; font-variant-numeric: tabular-nums;
-}
-.coin-icon { width: 14px; height: 14px; }
-.ghost-link {
-  padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 8px;
-  color: #d2ddd7; font-size: 12px; text-decoration: none;
-}
-.ghost-link:hover { border-color: var(--gold); color: var(--gold-hi); }
-
-.maintenance-banner {
-  margin-bottom: 16px; padding: 11px 14px; border: 1px solid rgba(240, 133, 124, 0.4);
-  border-radius: 9px; background: rgba(180, 35, 24, 0.14); color: #f4a49d; font-size: 12.5px;
-}
-.error-box {
-  margin: 0 0 16px; padding: 10px 13px; border: 1px solid rgba(240, 133, 124, 0.35);
-  border-radius: 8px; background: rgba(180, 35, 24, 0.12); color: #f0857c; font-size: 12.5px;
-}
-.inline-link { margin-left: 10px; color: var(--gold-hi); text-decoration: underline; }
-
-.mj-lobby { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.8fr); gap: 22px; align-items: start; }
-.entry-card {
-  padding: 24px; border: 1px solid rgba(130, 213, 170, 0.24); border-radius: 16px;
-  background: linear-gradient(135deg, #13281f, #112228);
-}
-.entry-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.kicker { margin: 0 0 5px; color: var(--mint); font-size: 11px; }
-.entry-head h2 { margin: 0; font-size: 20px; }
-.seat-tag { color: var(--gold-hi); font-size: 11px; }
-.base-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 16px 0; font-size: 12px; color: var(--muted); }
-.base-pill {
-  min-width: 38px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px;
-  background: rgba(255, 255, 255, 0.03); color: var(--text); font-size: 12px; cursor: pointer;
-}
-.base-pill.active { border-color: var(--gold-hi); background: var(--gold-hi); color: var(--ink); font-weight: 700; }
-.entry-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.cta {
-  display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 10px;
-  text-align: left; cursor: pointer; border: 1px solid transparent;
-}
-.cta.primary { background: rgba(130, 213, 170, 0.14); border-color: rgba(130, 213, 170, 0.45); color: var(--text); }
-.cta.gold { background: var(--gold-hi); border-color: var(--gold-hi); color: var(--ink); }
-.cta strong { font-size: 14px; }
-.cta small { font-size: 11px; opacity: 0.8; }
-.cta:disabled { opacity: 0.55; cursor: not-allowed; }
-.friend-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-.code-box { display: flex; flex: 1; gap: 7px; min-width: 220px; }
-.code-box input {
-  flex: 1; height: 36px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 8px;
-  background: rgba(7, 13, 17, 0.72); color: var(--text); font-size: 12.5px;
+.mj-lobby-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
-.panel { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: rgba(17, 26, 32, 0.85); }
-.panel h3 { margin: 0 0 10px; font-size: 14px; }
-.panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.panel-head span { color: var(--faint); font-size: 11px; }
-.empty { color: var(--faint); font-size: 12px; margin: 4px 0; }
-.wait-list, .fan-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.wait-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
-.room-code { color: var(--gold-hi); font-weight: 700; font-family: ui-monospace, monospace; }
-.fan-list li { padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.025); }
-.fan-top { display: flex; justify-content: space-between; font-size: 12.5px; }
-.fan-top span { color: var(--gold-hi); font-weight: 700; }
-.fan-list p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
-
-.mini-btn {
-  padding: 7px 12px; border: 1px solid var(--line-strong); border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05); color: var(--text); font-size: 12px; cursor: pointer;
-}
-.mini-btn.gold { border-color: var(--gold-hi); background: var(--gold-hi); color: var(--ink); font-weight: 700; }
-.mini-btn.danger { border-color: rgba(240, 133, 124, 0.45); color: #f4a49d; }
-.mini-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.table-top-bar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
-  margin-bottom: 14px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: rgba(17, 26, 32, 0.9);
-}
-.t-meta, .t-ops { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.room-pill { padding: 4px 10px; border-radius: 999px; background: rgba(232, 189, 112, 0.14); color: var(--gold-hi); font-size: 12px; font-weight: 700; }
-.mode-pill { padding: 4px 10px; border-radius: 999px; font-size: 11px; }
-.mode-pill.practice { background: rgba(130, 213, 170, 0.14); color: var(--mint); }
-.mode-pill.real { background: rgba(124, 199, 255, 0.14); color: var(--ice); }
-.wall-pill { color: var(--muted); font-size: 12px; }
-.ws-pill { padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 10.5px; color: var(--muted); }
-.ws-pill.on { border-color: rgba(130, 213, 170, 0.4); color: var(--mint); }
-
-.felt-table {
-  display: flex; flex-direction: column; gap: 12px; padding: 16px;
-  border: 1px solid rgba(130, 213, 170, 0.22); border-radius: 16px;
-  background: radial-gradient(circle at 50% 45%, #164434, #0d271e);
-}
-.seat-box {
-  padding: 10px 12px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 11px;
-  background: rgba(8, 17, 14, 0.56);
-}
-.seat-box.active, .my-area.active { border-color: var(--gold-hi); box-shadow: 0 0 18px rgba(242, 212, 154, 0.2); }
-.seat-top { width: min(100%, 480px); margin: 0 auto; }
-.middle-row { display: grid; grid-template-columns: minmax(0, 1fr) 240px minmax(0, 1fr); gap: 12px; align-items: stretch; }
-.seat-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin-bottom: 6px; }
-.dealer-tag { padding: 1px 6px; border-radius: 4px; background: var(--gold-hi); color: var(--ink); font-size: 10px; font-weight: 700; }
-.score-tag { margin-left: auto; color: var(--gold); font-size: 11px; font-variant-numeric: tabular-nums; }
-
-.opp-backs { display: flex; flex-wrap: wrap; gap: 3px; min-height: 18px; }
-.tile-back.sm {
-  width: 12px; height: 18px; border-radius: 3px; display: inline-block;
-  background: linear-gradient(145deg, #277355, #184e39); border: 1px solid rgba(255, 255, 255, 0.25);
-}
-.meld-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-.meld-chip {
-  padding: 2px 7px; border: 1px solid rgba(232, 189, 112, 0.35); border-radius: 5px;
-  background: rgba(232, 189, 112, 0.1); color: var(--gold-hi); font-size: 11px;
-}
-.river { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
-.river-tile {
-  padding: 2px 5px; border-radius: 4px; background: #f1efe7; font-size: 10.5px; font-weight: 700;
+.mj-hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 26px;
+  border-radius: 26px;
+  border: 1px solid rgba(245, 196, 105, 0.16);
+  background:
+    radial-gradient(620px 240px at 50% 10%, rgba(30, 128, 86, 0.24), transparent 70%),
+    linear-gradient(175deg, #0b261b 0%, #071610 100%);
+  box-shadow: var(--shadow-lg);
 }
 
-.center-compass {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-  padding: 14px; border: 1px solid rgba(232, 189, 112, 0.25); border-radius: 12px;
-  background: rgba(7, 15, 13, 0.72); text-align: center;
+.lobby-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
-.compass-title { margin: 0; font-size: 13px; color: var(--gold-hi); }
-.compass-sub { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
-.turn-badge { padding: 3px 10px; border-radius: 999px; background: rgba(130, 213, 170, 0.15); color: var(--mint); font-size: 11.5px; }
-.turn-badge.claim { background: rgba(232, 189, 112, 0.18); color: var(--gold-hi); }
-.turn-badge.settled { background: rgba(124, 199, 255, 0.15); color: var(--ice); }
-.timer { font-size: 24px; color: var(--gold-hi); font-variant-numeric: tabular-nums; }
-.last-discard { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
 
-.my-area {
-  padding: 14px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
-  background: rgba(8, 17, 14, 0.68);
+.kicker {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--accent-gold);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
 }
-.my-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.my-info { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
-.ting-tag { padding: 2px 9px; border-radius: 999px; background: rgba(232, 189, 112, 0.16); color: var(--gold-hi); font-size: 11.5px; }
 
-.action-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-.act-btn {
-  padding: 8px 16px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 700; cursor: pointer;
+.lobby-head h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
 }
-.act-btn.hu { background: linear-gradient(135deg, #ff7d75, #cf342e); color: #fff; }
-.act-btn.kong { background: #3b82f6; color: #fff; }
-.act-btn.pong { background: #10b981; color: #0b1e16; }
-.act-btn.discard { background: var(--gold-hi); color: var(--ink); }
-.act-btn.pass { background: rgba(255, 255, 255, 0.12); color: var(--text); }
 
-.hand-rack { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.mj-tile {
-  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  border: 1px solid #c9c3b4; border-bottom: 4px solid #b3ad9c; border-radius: 7px;
-  background: linear-gradient(180deg, #faf8f2, #e9e4d5); user-select: none;
+.entry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
-.mj-tile.md { width: 42px; height: 56px; }
-.mj-tile.lg { width: 46px; height: 64px; cursor: default; transition: transform 120ms ease; }
-.mj-tile.lg.clickable { cursor: pointer; }
-.mj-tile.lg.clickable:hover { transform: translateY(-4px); }
-.mj-tile.lg.selected { transform: translateY(-12px); border-color: var(--gold-deep); box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45); }
-.mj-tile.lg.drawn { margin-left: 10px; }
-.mj-tile b { font-size: 16px; line-height: 1.05; }
-.mj-tile small { font-size: 11.5px; font-weight: 700; }
-.mj-tile em {
-  position: absolute; top: -7px; right: -4px; padding: 0 4px; border-radius: 4px;
-  background: var(--gold); color: var(--ink); font-style: normal; font-size: 9px; font-weight: 700;
-}
-.suit-w { color: #b92424; }
-.suit-t { color: #197343; }
-.suit-b { color: #1c5ea8; }
 
-.settle-panel {
-  margin-top: 16px; padding: 18px; border: 1px solid rgba(232, 189, 112, 0.35);
-  border-radius: 14px; background: rgba(17, 26, 32, 0.92);
+.friend-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
-.settle-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
-.settle-head h3 { margin: 0; font-size: 17px; color: var(--gold-hi); }
-.settle-sub { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
-.settle-btns { display: flex; gap: 8px; }
-.settle-seats { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.settle-seats li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.02); }
-.ss-top { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 13px; }
-.win-tag { padding: 1px 6px; border-radius: 4px; background: rgba(130, 213, 170, 0.16); color: var(--mint); font-size: 10.5px; }
-.ss-delta { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
-.ss-delta.plus { color: var(--mint); }
-.ss-delta.minus { color: #f0857c; }
-.ss-hand { display: flex; flex-wrap: wrap; gap: 4px; }
-.seed-box {
-  margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11px; color: var(--muted);
-}
-.seed-box code { color: #d5e2dc; word-break: break-all; }
-.verify-ok { color: var(--mint); }
 
-@media (max-width: 960px) {
-  .mj-lobby { grid-template-columns: 1fr; }
-  .middle-row { grid-template-columns: 1fr; }
-  .entry-actions { grid-template-columns: 1fr; }
-  .settle-seats { grid-template-columns: 1fr; }
+.room-input {
+  flex: 1;
+  min-width: 150px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: rgba(6, 16, 12, 0.58);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.waiting-card {
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.wait-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.wait-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.side-count {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.wait-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wait-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.wait-row strong {
+  display: block;
+  font-size: 13px;
+}
+
+.wait-row small {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+/* 红木翡翠 2.5D 四人麻将台 */
+.mj-wood-rail {
+  padding: 10px;
+  border-radius: 32px;
+  border: 1px solid rgba(245, 196, 105, 0.28);
+  background: linear-gradient(155deg, #4a2a19 0%, #27140b 48%, #160a06 100%);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 224, 178, 0.16),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
+    0 24px 56px rgba(0, 0, 0, 0.65);
+}
+
+.mj-felt-table {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  height: clamp(490px, calc(100dvh - 134px), 690px);
+  min-height: 0;
+  padding: 10px 16px 12px;
+  border-radius: 24px;
+  border: 1.5px solid rgba(245, 196, 105, 0.3);
+  background:
+    radial-gradient(560px 320px at 50% 44%, rgba(42, 184, 122, 0.24), transparent 72%),
+    radial-gradient(960px 560px at 50% 50%, rgba(14, 68, 46, 0.64), transparent 82%),
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
+    linear-gradient(175deg, #0b2d20 0%, #061710 100%);
+  box-shadow: inset 0 0 0 1px rgba(245, 196, 105, 0.1), inset 0 22px 54px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.corner-hud {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  right: 14px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.room-pill,
+.hud-right-tools {
+  pointer-events: auto;
+}
+
+.room-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 196, 105, 0.22);
+  background: rgba(4, 12, 9, 0.56);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.rp-code {
+  color: var(--accent-gold-hi);
+  font-weight: 800;
+}
+
+.hud-right-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.corner-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(4, 12, 9, 0.56);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.corner-btn:hover:not(:disabled) {
+  border-color: var(--border-gold);
+  color: var(--accent-gold-hi);
+}
+
+.corner-btn.gold {
+  border-color: var(--accent-gold);
+  color: var(--accent-gold-hi);
+}
+
+/* 对家区 */
+.seat-top-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.top-seat-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.opp-rack-top {
+  display: inline-flex;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: rgba(3, 10, 7, 0.35);
+}
+
+.back-tile-top {
+  width: 20px;
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-top: 3px solid #299465;
+  background: linear-gradient(180deg, #1b7d53 0%, #104d33 100%);
+  box-shadow: 0 2px 0 #07281a;
+}
+
+/* 中央三列空间 */
+.table-middle {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 165px minmax(0, 1fr) 165px;
+  align-items: center;
+  gap: 8px;
+}
+
+.seat-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.seat-side.left {
+  align-items: flex-start;
+}
+
+.seat-side.right {
+  align-items: flex-end;
+}
+
+.opp-rack-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(3, 10, 7, 0.32);
+}
+
+.back-tile-side {
+  width: 28px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 4px solid #299465;
+  background: linear-gradient(90deg, #1b7d53 0%, #104d33 100%);
+  box-shadow: 0 2px 0 #07281a;
+}
+
+/* 3x3 牌河与中心罗盘 */
+.center-playfield {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 144px minmax(110px, 1fr);
+  grid-template-rows: minmax(46px, auto) 144px minmax(46px, auto);
+  grid-template-areas:
+    '. north .'
+    'west compass east'
+    '. south .';
+  align-items: center;
+  justify-items: center;
+  gap: 6px;
+}
+
+.river {
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  gap: 4px;
+  min-height: 40px;
+  padding: 2px;
+}
+
+.river-north {
+  grid-area: north;
+  align-self: end;
+}
+
+.river-south {
+  grid-area: south;
+  align-self: start;
+}
+
+.river-west {
+  grid-area: west;
+  grid-template-columns: repeat(4, auto);
+  justify-self: end;
+}
+
+.river-east {
+  grid-area: east;
+  grid-template-columns: repeat(4, auto);
+  justify-self: start;
+}
+
+/* 正中东南西北罗盘 */
+.wind-compass {
+  grid-area: compass;
+  position: relative;
+  width: 144px;
+  height: 144px;
+  display: grid;
+  place-items: center;
+  border-radius: 20px;
+  border: 2px solid rgba(245, 196, 105, 0.38);
+  background:
+    radial-gradient(circle, #13281e 0%, #08120e 82%);
+  box-shadow:
+    inset 0 0 22px rgba(0, 0, 0, 0.72),
+    0 12px 28px rgba(0, 0, 0, 0.55);
+}
+
+.cw {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(240, 245, 242, 0.42);
+  font-size: 11px;
+  font-weight: 800;
+  transition: all 180ms ease;
+}
+
+.cw.on {
+  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold));
+  color: var(--text-ink);
+  box-shadow: 0 0 14px rgba(245, 196, 105, 0.65);
+}
+
+.cw-n { top: 6px; left: 50%; transform: translateX(-50%); }
+.cw-s { bottom: 6px; left: 50%; transform: translateX(-50%); }
+.cw-w { left: 6px; top: 50%; transform: translateY(-50%); }
+.cw-e { right: 6px; top: 50%; transform: translateY(-50%); }
+
+.compass-core {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  padding: 0 20px;
+}
+
+.compass-timer {
+  font-size: 28px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--accent-gold-hi);
+  text-shadow: 0 0 16px rgba(245, 196, 105, 0.45);
+}
+
+.compass-timer.urgent {
+  color: #ff6b78;
+  text-shadow: 0 0 16px rgba(255, 93, 108, 0.6);
+}
+
+.compass-status {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.compass-wall {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.fill-bots-btn {
+  position: absolute;
+  bottom: -16px;
+  z-index: 6;
+  white-space: nowrap;
+}
+
+/* 悬浮听牌与印章操作按钮（绝对浮在牌河下方、手牌上方，不占固定行高） */
+.floating-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+
+.ting-tray,
+.seal-actions {
+  pointer-events: auto;
+}
+
+.ting-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(46, 229, 157, 0.45);
+  background: rgba(6, 20, 14, 0.85);
+  backdrop-filter: blur(8px);
+}
+
+.ting-badge {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-win);
+  color: var(--text-ink);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.ting-tiles {
+  display: flex;
+  gap: 4px;
+}
+
+.seal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.seal-btn {
+  height: 42px;
+  padding: 0 22px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(245, 196, 105, 0.6);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.55), 0 8px 20px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms var(--ease-snappy), filter 140ms ease;
+}
+
+.seal-btn:hover:not(:disabled) {
+  transform: translateY(-2px) scale(1.04);
+  filter: brightness(1.08);
+}
+
+.seal-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.seal-win {
+  border-color: #ffe291;
+  background: linear-gradient(165deg, #e83b4a 0%, #a41928 100%);
+  animation: wz-win-burst 1.4s ease infinite;
+}
+
+.seal-kong {
+  border-color: #ffe291;
+  background: linear-gradient(165deg, #1d8a5c 0%, #0e5235 100%);
+}
+
+.seal-pong {
+  border-color: #ffe291;
+  background: linear-gradient(165deg, #2572c4 0%, #14437a 100%);
+}
+
+.seal-discard {
+  border-color: #fff0b8;
+  background: linear-gradient(180deg, #ffe291 0%, var(--accent-gold) 100%);
+  color: var(--text-ink);
+}
+
+.seal-pass {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(12, 18, 24, 0.86);
+  color: var(--text-secondary);
+}
+
+/* 自家前排手牌台（同一水平行） */
+.my-seat-dock {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: nowrap;
+  padding-top: 2px;
+}
+
+.my-plaque-col {
+  flex: none;
+  padding-bottom: 6px;
+}
+
+.my-hand-rack {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 4px;
+  padding: 18px 6px 2px;
+  overflow-x: auto;
+}
+
+/* 居中结算遮罩弹窗 */
+.settle-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(4, 8, 12, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.settle-modal {
+  width: min(640px, 100%);
+  max-height: 90%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px;
+  border-radius: 22px;
+  border: 1.5px solid rgba(245, 196, 105, 0.55);
+  background: radial-gradient(480px 140px at 50% 0%, rgba(245, 196, 105, 0.14), rgba(9, 13, 17, 0.96));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  animation: wz-pop 200ms var(--ease-snappy);
+}
+
+.settle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settle-head h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--accent-gold-hi);
+}
+
+.fan-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settle-seats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.settle-seat {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.ss-top {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+
+.ss-top .win { color: var(--accent-win); font-weight: 700; }
+.ss-top .loss { color: var(--accent-loss); font-weight: 700; }
+
+.ss-hand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.settle-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fan-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fan-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.fi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.fan-item small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+@media (max-height: 820px) and (min-width: 641px) {
+  .mj-felt-table {
+    padding: 8px 14px 10px;
+  }
+
+  .center-playfield {
+    grid-template-columns: minmax(100px, 1fr) 128px minmax(100px, 1fr);
+    grid-template-rows: minmax(40px, auto) 128px minmax(40px, auto);
+    gap: 4px;
+  }
+
+  .wind-compass {
+    width: 128px;
+    height: 128px;
+  }
+
+  .compass-timer {
+    font-size: 24px;
+  }
+
+  .floating-dock {
+    bottom: 82px;
+  }
+
+  .my-hand-rack {
+    padding: 12px 4px 2px;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 980px) {
+  .corner-hud {
+    position: static;
+    pointer-events: auto;
+  }
+
+  .my-seat-dock {
+    flex-wrap: wrap;
+  }
+
+  .table-middle {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .seat-side {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .opp-rack-side {
+    display: none;
+  }
+
+  .center-playfield {
+    grid-template-columns: minmax(0, 1fr) 144px minmax(0, 1fr);
+    grid-template-rows: auto 144px auto;
+  }
+
+  .wind-compass {
+    width: 144px;
+    height: 144px;
+  }
+}
+
+@media (max-width: 640px) {
+  .mj-wood-rail {
+    padding: 5px;
+    border-radius: 22px;
+  }
+
+  .mj-felt-table {
+    height: auto;
+    min-height: 540px;
+    padding: 12px;
+    border-radius: 18px;
+  }
+
+  .floating-dock {
+    position: static;
+    transform: none;
+    max-width: 100%;
+    pointer-events: auto;
+  }
+
+  .entry-grid,
+  .settle-seats {
+    grid-template-columns: 1fr;
+  }
+
+  .opp-rack-top {
+    display: none;
+  }
+
+  .center-playfield {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    grid-template-areas:
+      'north'
+      'compass'
+      'west'
+      'east'
+      'south';
+  }
+
+  .river-west,
+  .river-east {
+    grid-template-columns: repeat(6, auto);
+    justify-self: center;
+  }
 }
 </style>
