@@ -24,6 +24,13 @@
         <module>platform-deal</module>
         <module>platform-ai</module>
         <module>platform-score</module>
+        <module>platform-slot</module>
+        <module>platform-lottery</module>
+        <module>platform-roulette</module>
+        <module>platform-mahjong</module>
+        <module>platform-blackjack</module>
+        <module>platform-baccarat</module>
+        <module>platform-holdem</module>
         <module>platform-room</module>
         <module>platform-admin</module>
         <module>platform-stats</module>
@@ -67,6 +74,41 @@
             <dependency>
                 <groupId>com.wz</groupId>
                 <artifactId>platform-score</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-slot</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-lottery</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-roulette</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-mahjong</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-blackjack</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-baccarat</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-holdem</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * 蛙币账户出口。余额与流水落库，排行榜同步由实现负责；
- * 牌桌只依赖本接口，测试可用 noop。
+ * 各游戏模块只依赖本接口，测试可用 noop。
  */
 public interface CoinLedger {
 
@@ -28,9 +28,26 @@ public interface CoinLedger {
 
     List<Entry> recent(long userId, int limit);
 
+    default List<Entry> recent(long userId, String gameCode, int limit) {
+        return recent(userId, limit);
+    }
+
+    default int debit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+        throw new UnsupportedOperationException("debit not implemented");
+    }
+
+    default int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+        throw new UnsupportedOperationException("credit not implemented");
+    }
+
+    default int betAndSettle(long userId, int betAmount, int payoutAmount, String gameCode,
+                             String bizId, Long refId, String remark) {
+        throw new UnsupportedOperationException("betAndSettle not implemented");
+    }
+
     record Entry(String id, long userId, int delta, int balanceAfter, String source,
-                 Long tableId, Long handId, Integer roundNo, String operator,
-                 String remark, LocalDateTime createdAt) {
+                 String gameCode, String bizId, Long tableId, Long handId, Integer roundNo,
+                 String operator, String remark, LocalDateTime createdAt) {
     }
 
     static CoinLedger noop() {
@@ -74,6 +91,27 @@ public interface CoinLedger {
             @Override
             public List<Entry> recent(long userId, int limit) {
                 return List.of();
+            }
+
+            @Override
+            public List<Entry> recent(long userId, String gameCode, int limit) {
+                return List.of();
+            }
+
+            @Override
+            public int debit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                return Integer.MAX_VALUE;
+            }
+
+            @Override
+            public int betAndSettle(long userId, int betAmount, int payoutAmount, String gameCode,
+                                    String bizId, Long refId, String remark) {
+                return Integer.MAX_VALUE;
             }
         };
     }

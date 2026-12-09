@@ -51,6 +51,18 @@ public class AuthFilter extends OncePerRequestFilter {
                 || under(path, "/api/hands")
                 || under(path, "/api/leaderboard/me")
                 || under(path, "/api/auth/me")
+                || under(path, "/api/wallet")
+                || (under(path, "/api/slot") && !path.equals("/api/slot/config"))
+                || (under(path, "/api/lottery")
+                        && !path.equals("/api/lottery/config")
+                        && !path.equals("/api/lottery/issues"))
+                || (under(path, "/api/roulette")
+                        && !path.equals("/api/roulette/state")
+                        && !path.equals("/api/roulette/history"))
+                || (under(path, "/api/mahjong") && !path.equals("/api/mahjong/config"))
+                || (under(path, "/api/blackjack") && !path.equals("/api/blackjack/config"))
+                || (under(path, "/api/baccarat") && !path.equals("/api/baccarat/config"))
+                || (under(path, "/api/holdem") && !path.equals("/api/holdem/config"))
                 || path.equals("/api/auth/handoff")
                 || (under(path, "/api/recharge") && !rechargeCallback);
         if (!sysPath && !adminPath && !playerPath) {

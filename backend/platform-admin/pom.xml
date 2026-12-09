@@ -38,6 +38,18 @@
             <artifactId>platform-score</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-lottery</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-roulette</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-mahjong</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>

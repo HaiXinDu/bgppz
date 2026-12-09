@@ -20,6 +20,8 @@ public enum ErrorCode {
     TABLE_FULL(42204, "牌桌已满"),
     INSUFFICIENT_COIN(42205, "蛙币不足"),
     POLICY_CONFLICT(42210, "发牌策略存在重叠"),
+    GAME_DISABLED(42220, "该游戏暂未开放或已暂停"),
+    BET_OUT_OF_RANGE(42221, "下注金额超出允许范围"),
     INTERNAL(50000, "服务器内部错误");
 
     private final int code;

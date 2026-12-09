@@ -22,6 +22,17 @@ platform:
     datacenter-id: ${NODE_DATACENTER_ID:1}
   coin:
     register-gift: ${REGISTER_GIFT_COIN:1000}
+  lottery:
+    issue-seconds: ${LOTTERY_ISSUE_SECONDS:300}
+    close-before-seconds: ${LOTTERY_CLOSE_BEFORE_SECONDS:15}
+    scheduler-enabled: ${LOTTERY_SCHEDULER_ENABLED:true}
+  roulette:
+    betting-seconds: ${ROULETTE_BETTING_SECONDS:45}
+    spinning-seconds: ${ROULETTE_SPINNING_SECONDS:8}
+    result-seconds: ${ROULETTE_RESULT_SECONDS:8}
+    scheduler-enabled: ${ROULETTE_SCHEDULER_ENABLED:true}
+  mahjong:
+    scheduler-enabled: ${MAHJONG_SCHEDULER_ENABLED:true}
   recharge:
     enabled: ${RECHARGE_ENABLED:false}
     api-base-url: ${PARTNER_API_BASE_URL:http://10.1.16.29:5173}

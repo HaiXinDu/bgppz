@@ -27,7 +27,7 @@ public class LeaderboardController {
     }
 
     @GetMapping
-    public ApiResult<List<Map<String, Object>>> top(@RequestParam(defaultValue = "ddzz") String gameCode,
+    public ApiResult<List<Map<String, Object>>> top(@RequestParam(defaultValue = "global") String gameCode,
                                                     @RequestParam(defaultValue = "20") int limit,
                                                     @RequestParam(defaultValue = "total") String period) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
@@ -38,7 +38,7 @@ public class LeaderboardController {
     }
 
     @GetMapping("/me")
-    public ApiResult<Map<String, Object>> me(@RequestParam(defaultValue = "ddzz") String gameCode,
+    public ApiResult<Map<String, Object>> me(@RequestParam(defaultValue = "global") String gameCode,
                                              @RequestAttribute(value = "userId", required = false) Long userId) {
         Map<String, Object> body = new LinkedHashMap<>();
         long id = userId == null ? -1 : userId;

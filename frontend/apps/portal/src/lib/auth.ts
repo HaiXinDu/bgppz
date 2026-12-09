@@ -118,6 +118,16 @@ export function clearSession(): void {
   authState.user = null
 }
 
+export function updateCoinBalance(coin: number): void {
+  if (!authState.user) return
+  authState.user.coin = coin
+  if (sessionStorage.getItem(KEYS.token)) {
+    sessionStorage.setItem(KEYS.coin, String(coin))
+  } else if (localStorage.getItem(KEYS.token)) {
+    localStorage.setItem(KEYS.coin, String(coin))
+  }
+}
+
 export function logout(): void {
   clearSession()
 }

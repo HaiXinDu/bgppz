@@ -215,12 +215,108 @@ export interface CoinLedgerEntry {
   delta: number
   balanceAfter: number
   source: string
+  gameCode?: string | null
+  bizId?: string | null
   tableId: number | null
   handId: number | null
   roundNo: number | null
   operator: string | null
   remark: string | null
   createdAt: string | null
+}
+
+export interface AdminGameItem {
+  gameCode: string
+  name: string
+  category: string
+  routePath: string
+  description: string
+  enabled: boolean
+  comingSoon: boolean
+  minBet: number
+  maxBet: number
+  maxPayout: number
+  sortNo: number
+  rounds: number
+  uniquePlayers: number
+  totalBet: number
+  totalPayout: number
+  houseNet: number
+  actualRtp: number
+}
+
+export interface LotteryAdminIssue {
+  issueId: string
+  issueNo: string
+  status: string
+  closeAt: string | null
+  drawAt: string | null
+  settledAt: string | null
+  redBalls: number[]
+  blueBall: number | null
+  ticketCount: number
+  totalBet: number
+  totalPayout: number
+  winnerCount: number
+}
+
+export interface MahjongAdminTable {
+  tableId: string
+  roomCode: string
+  status: string
+  roundNo: number
+  baseScore: number
+  practice: boolean
+  humans: number
+  occupied: number
+}
+
+export interface MahjongAdminMatch {
+  id: number
+  roomCode: string
+  roundNo: number
+  practice: boolean
+  baseScore: number
+  winType: string
+  fanSummary: string | null
+  multiplier: number
+  endedAt: string | null
+}
+
+export interface RouletteAdminRound {
+  roundId: string
+  roundNo: string
+  status: string
+  settledAt: string | null
+  winningNumber: number | null
+  winningColor: string | null
+  betCount: number
+  totalBet: number
+  totalPayout: number
+  winnerCount: number
+}
+
+export interface MahjongAdminTable {
+  tableId: string
+  roomCode: string
+  status: string
+  roundNo: number
+  baseScore: number
+  practice: boolean
+  humans: number
+  occupied: number
+}
+
+export interface MahjongAdminMatch {
+  id: number
+  roomCode: string
+  roundNo: number
+  practice: boolean
+  baseScore: number
+  winType: string
+  fanSummary: string | null
+  multiplier: number
+  endedAt: string | null
 }
 
 export interface RoleOption {

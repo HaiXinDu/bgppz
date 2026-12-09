@@ -35,6 +35,19 @@ interface JoinResponse {
   seat: number
 }
 
+interface GameCatalogItem {
+  gameCode: string
+  name: string
+  category: string
+  routePath: string
+  description: string
+  enabled: boolean
+  comingSoon: boolean
+  minBet: number
+  maxBet: number
+  maxPayout: number
+}
+
 const ADMIN_ORIGIN = (
   (import.meta.env.VITE_ADMIN_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5175'
 ).replace(/\/$/, '')
@@ -49,6 +62,7 @@ const busy = ref(false)
 const roomCodeInput = ref('')
 const baseScore = ref(1)
 const waitingTables = ref<WaitingTable[]>([])
+const catalogGames = ref<GameCatalogItem[]>([])
 let tableTimer: number | undefined
 let unmounted = false
 
@@ -119,12 +133,14 @@ async function loadWaitingTables() {
 
 onMounted(async () => {
   try {
-    const [healthData, rankData] = await Promise.all([
+    const [healthData, rankData, gamesData] = await Promise.all([
       http<HealthBody>('/api/health'),
-      http<RankRow[]>('/api/leaderboard?gameCode=ddzz&limit=8')
+      http<RankRow[]>('/api/leaderboard?gameCode=global&limit=8'),
+      http<GameCatalogItem[]>('/api/games').catch(() => [])
     ])
     health.value = healthData
     ranks.value = rankData
+    catalogGames.value = gamesData.filter((item) => item.gameCode !== 'ddzz')
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
@@ -132,7 +148,7 @@ onMounted(async () => {
   if (loggedIn.value) {
     try {
       const [me, profile] = await Promise.all([
-        http<{ rank: number }>('/api/leaderboard/me?gameCode=ddzz'),
+        http<{ rank: number }>('/api/leaderboard/me?gameCode=global'),
         http<{ coin: number }>('/api/auth/me')
       ])
       myRank.value = me.rank
@@ -249,6 +265,49 @@ onUnmounted(() => {
         </div>
       </section>
       <p v-if="joinError" class="join-error" role="alert">{{ joinError }}</p>
+
+      <section v-if="catalogGames.length" class="game-hub" aria-label="平台游戏中心">
+        <div class="hub-head">
+          <div>
+            <p class="section-kicker">统一蛙币 · 多玩法矩阵</p>
+            <h3>更多娱乐玩法</h3>
+          </div>
+          <span class="hub-tip">共用同一钱包与账号</span>
+        </div>
+        <div class="hub-grid">
+          <router-link
+            v-for="game in catalogGames"
+            :key="game.gameCode"
+            :to="game.routePath"
+            class="hub-card"
+            :class="{ soon: game.comingSoon || !game.enabled }"
+          >
+            <div class="hub-card-top">
+              <span class="hub-badge">{{
+                game.category === 'SLOT'
+                  ? '🎰'
+                  : game.category === 'LOTTERY'
+                    ? '🎱'
+                    : game.category === 'ROULETTE'
+                      ? '🎡'
+                      : game.category === 'BLACKJACK'
+                        ? '🃏'
+                        : game.category === 'BACCARAT'
+                          ? '🎴'
+                          : game.category === 'HOLDEM'
+                            ? '♠️'
+                            : '🀄'
+              }}</span>
+              <span class="hub-status" :class="{ live: game.enabled && !game.comingSoon }">
+                {{ game.comingSoon ? '即将上线' : game.enabled ? '立即开玩' : '维护中' }}
+              </span>
+            </div>
+            <strong>{{ game.name }}</strong>
+            <p>{{ game.description }}</p>
+            <span class="hub-limit">下注 {{ game.minBet }}–{{ game.maxBet }} 蛙币</span>
+          </router-link>
+        </div>
+      </section>
 
       <nav class="reference-links" aria-label="平台信息">
         <router-link v-if="loggedIn" class="reference-link" to="/history">我的战绩 <span aria-hidden="true">↗</span></router-link>
@@ -451,6 +510,28 @@ h1 span { color: var(--gold-hi); }
 .quiet-btn { flex: 1; min-width: 58px; height: 39px; padding: 0 7px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.025); color: #b6c4bd; font-size: 11px; white-space: nowrap; cursor: pointer; }
 .quiet-btn:hover:not(:disabled) { border-color: rgba(205, 222, 214, 0.3); background: rgba(255, 255, 255, 0.06); }
 .join-error { margin: 12px 0 0; color: #f0857c; font-size: 12px; }
+.game-hub { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--line); }
+.hub-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.hub-head h3 { margin: 0; font-size: 16px; color: var(--text); }
+.hub-tip { color: var(--faint); font-size: 11px; }
+.hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.hub-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 14px 15px;
+  border: 1px solid var(--line); border-radius: 12px; background: rgba(17, 26, 32, 0.78);
+  color: var(--text); text-decoration: none; transition: border-color 140ms ease, transform 140ms ease;
+}
+.hub-card:hover { border-color: rgba(232, 189, 112, 0.52); transform: translateY(-1px); }
+.hub-card.soon { opacity: 0.78; }
+.hub-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hub-badge { font-size: 20px; line-height: 1; }
+.hub-status {
+  padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 999px;
+  color: var(--muted); font-size: 10px;
+}
+.hub-status.live { border-color: rgba(130, 213, 170, 0.4); background: rgba(130, 213, 170, 0.12); color: var(--mint); }
+.hub-card strong { font-size: 14px; color: var(--gold-hi); }
+.hub-card p { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.hub-limit { margin-top: auto; padding-top: 4px; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .reference-links { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 20px; }
 .reference-link { color: #93a49d; font-size: 11px; text-decoration: none; }
 .reference-link:hover { color: var(--gold-hi); }
@@ -549,6 +630,7 @@ h1 span { color: var(--gold-hi); }
   .cta { position: relative; z-index: 1; width: 100%; min-height: 52px; }
   .entry-note { max-width: 100%; }
   .quick-actions { gap: 14px; margin-top: 18px; }
+  .hub-grid { grid-template-columns: 1fr; }
   .practice-entry { display: block; }
   .practice-entry .room-label { margin-bottom: 8px; }
   .practice-buttons { width: 100%; }

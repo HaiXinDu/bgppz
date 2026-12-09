@@ -6,7 +6,12 @@ import {
   getToken,
   setToken,
   setUnauthorizedHandler,
+  type AdminGameItem,
   type AdminSession,
+  type LotteryAdminIssue,
+  type MahjongAdminMatch,
+  type MahjongAdminTable,
+  type RouletteAdminRound,
   type AlertRecord,
   type AuditPage,
   type AuditRecord,
@@ -29,7 +34,7 @@ import {
 import RbacPanel from './components/RbacPanel.vue'
 import coinIcon from './assets/coin.png'
 
-type Tab = 'overview' | 'policy' | 'preview' | 'replay' | 'alerts' | 'audit' | 'users' | 'tables' | 'system' | 'rbac'
+type Tab = 'overview' | 'games' | 'policy' | 'preview' | 'replay' | 'alerts' | 'audit' | 'users' | 'tables' | 'system' | 'rbac'
 
 function readStringArray(key: string): string[] {
   try {
@@ -195,6 +200,7 @@ const tab = ref<Tab>('overview')
 
 const TAB_PERMISSIONS: Record<Tab, string[]> = {
   overview: ['stats:read', 'hand:read'],
+  games: ['stats:read'],
   policy: ['policy:read'],
   preview: ['policy:read'],
   replay: ['hand:read'],
@@ -348,7 +354,7 @@ async function loadAll() {
   loading.value = true
   try {
     const tasks: Promise<unknown>[] = []
-    if (can('stats:read')) tasks.push(loadStats())
+    if (can('stats:read')) tasks.push(loadStats(), loadGames())
     if (can('hand:read')) tasks.push(loadTrend(), loadHands(0))
     if (can('policy:read')) tasks.push(loadPolicies(), loadPolicyPlayers(''))
     if (can('alert:read')) tasks.push(loadAlerts())
@@ -1088,10 +1094,129 @@ function coinSourceLabel(source: string): string {
       return '对局结算'
     case 'REFUND':
       return '底注退回'
+    case 'GAME_BET':
+      return '游戏下注'
+    case 'GAME_WIN':
+      return '游戏派奖'
+    case 'RECHARGE':
+      return '充值到账'
     case 'ADMIN_ADJUST':
       return '后台调整'
     default:
       return source
+  }
+}
+
+/* ---------------- 游戏管理 ---------------- */
+
+const games = ref<AdminGameItem[]>([])
+const lotteryIssues = ref<LotteryAdminIssue[]>([])
+const rouletteRounds = ref<RouletteAdminRound[]>([])
+const mahjongTables = ref<MahjongAdminTable[]>([])
+const mahjongMatches = ref<MahjongAdminMatch[]>([])
+const editingGame = ref<AdminGameItem | null>(null)
+const gameForm = reactive({ enabled: true, minBet: 10, maxBet: 500, maxPayout: 100000 })
+const gameBusy = ref(false)
+const lotteryBusyNo = ref('')
+const rouletteBusy = ref(false)
+
+const activeGameCount = computed(() => games.value.filter((g) => g.enabled && !g.comingSoon).length)
+const platformTotalBet = computed(() => games.value.reduce((s, g) => s + g.totalBet, 0))
+const platformTotalPayout = computed(() => games.value.reduce((s, g) => s + g.totalPayout, 0))
+const platformHouseNet = computed(() => games.value.reduce((s, g) => s + g.houseNet, 0))
+
+async function loadGames() {
+  try {
+    const [gameRows, issueRows, roundRows, mjTableRows, mjMatchRows] = await Promise.all([
+      api<AdminGameItem[]>('/api/admin/games'),
+      api<LotteryAdminIssue[]>('/api/admin/lottery/issues?limit=15').catch(() => []),
+      api<RouletteAdminRound[]>('/api/admin/roulette/rounds?limit=15').catch(() => []),
+      api<MahjongAdminTable[]>('/api/admin/mahjong/tables').catch(() => []),
+      api<MahjongAdminMatch[]>('/api/admin/mahjong/matches?limit=12').catch(() => [])
+    ])
+    games.value = gameRows
+    lotteryIssues.value = issueRows
+    rouletteRounds.value = roundRows
+    mahjongTables.value = mjTableRows
+    mahjongMatches.value = mjMatchRows
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function dissolveMahjongTable(tableId: string, roomCode: string) {
+  if (!window.confirm(`确认解散麻将房 ${roomCode}？`)) {
+    return
+  }
+  try {
+    await api(`/api/admin/mahjong/tables/${encodeURIComponent(tableId)}/dissolve`, { method: 'POST' })
+    notify(`麻将房 ${roomCode} 已解散`)
+    await loadGames()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+async function settleRouletteNow() {
+  if (!window.confirm('确认立即封盘并结算当前轮盘局次？')) {
+    return
+  }
+  rouletteBusy.value = true
+  try {
+    const res = await api<RouletteAdminRound>('/api/admin/roulette/round/settle-now', { method: 'POST' })
+    notify(`轮盘第 ${res.roundNo} 局已开奖结算（落点 ${res.winningNumber}）`)
+    await loadGames()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    rouletteBusy.value = false
+  }
+}
+
+async function drawLotteryNow(issueNo: string) {
+  if (!window.confirm(`确认立即提前开奖第 ${issueNo} 期并派奖？`)) {
+    return
+  }
+  lotteryBusyNo.value = issueNo
+  try {
+    await api(`/api/admin/lottery/issues/${encodeURIComponent(issueNo)}/draw-now`, { method: 'POST' })
+    notify(`第 ${issueNo} 期已开奖并完成派奖`)
+    await loadGames()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    lotteryBusyNo.value = ''
+  }
+}
+
+function startEditGame(item: AdminGameItem) {
+  editingGame.value = item
+  gameForm.enabled = item.enabled
+  gameForm.minBet = item.minBet
+  gameForm.maxBet = item.maxBet
+  gameForm.maxPayout = item.maxPayout
+}
+
+async function saveGameConfig() {
+  if (!editingGame.value) return
+  gameBusy.value = true
+  try {
+    await api(`/api/admin/games/${encodeURIComponent(editingGame.value.gameCode)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        enabled: gameForm.enabled,
+        minBet: Number(gameForm.minBet),
+        maxBet: Number(gameForm.maxBet),
+        maxPayout: Number(gameForm.maxPayout)
+      })
+    })
+    notify(`已更新「${editingGame.value.name}」配置`)
+    editingGame.value = null
+    await loadGames()
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    gameBusy.value = false
   }
 }
 
@@ -1183,6 +1308,7 @@ function switchTab(next: Tab) {
     return
   }
   tab.value = next
+  if (next === 'games') loadGames()
   if ((next === 'policy' || next === 'preview') && !policyPlayersLoaded.value) loadPolicyPlayers('')
   if (next === 'users') loadUsers(0)
   if (next === 'tables') loadTables()
@@ -1254,6 +1380,7 @@ function formatTime(value?: string | null): string {
 
 const tabTitle = computed(() => ({
   overview: '概览',
+  games: '游戏管理',
   policy: '策略配置',
   preview: '命中预览',
   replay: '对局复盘',
@@ -1331,12 +1458,13 @@ onUnmounted(() => {
         <span class="mark"><i class="suit-mark"></i></span>
         <div>
           <strong>运营后台</strong>
-          <span>斗地主 · 发牌管控</span>
+          <span>多游戏平台 · 统一管控</span>
         </div>
       </div>
 
       <nav class="menu">
         <button v-if="canAny('stats:read', 'hand:read')" :class="{ on: tab === 'overview' }" type="button" @click="switchTab('overview')">概览</button>
+        <button v-if="can('stats:read')" :class="{ on: tab === 'games' }" type="button" @click="switchTab('games')">游戏管理</button>
         <button v-if="can('policy:read')" :class="{ on: tab === 'policy' }" type="button" @click="switchTab('policy')">策略配置</button>
         <button v-if="can('policy:read')" :class="{ on: tab === 'preview' }" type="button" @click="switchTab('preview')">命中预览</button>
         <button v-if="can('hand:read')" :class="{ on: tab === 'replay' }" type="button" @click="switchTab('replay')">对局复盘</button>
@@ -1498,6 +1626,266 @@ onUnmounted(() => {
                 </tbody>
               </table>
             </div>
+          </section>
+        </template>
+
+        <template v-if="tab === 'games'">
+          <section class="kpis">
+            <div class="kpi">
+              <span>已开放游戏</span>
+              <strong>{{ activeGameCount }} / {{ games.length }}</strong>
+            </div>
+            <div class="kpi">
+              <span>累计下注流水</span>
+              <strong>{{ platformTotalBet }}</strong>
+            </div>
+            <div class="kpi">
+              <span>累计派奖总额</span>
+              <strong>{{ platformTotalPayout }}</strong>
+            </div>
+            <div class="kpi">
+              <span>平台净盈亏</span>
+              <strong>{{ platformHouseNet }}</strong>
+            </div>
+          </section>
+
+          <section class="card">
+            <header class="card-head">
+              <h2>多游戏统一目录与限额</h2>
+              <button class="btn mini" type="button" @click="loadGames">刷新</button>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>游戏</th>
+                  <th>状态</th>
+                  <th>单局下注限额</th>
+                  <th>单局封顶</th>
+                  <th>局数 / 人数</th>
+                  <th>总下注 / 总派奖</th>
+                  <th>实测 RTP</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in games" :key="item.gameCode">
+                  <td>
+                    <strong>{{ item.name }}</strong>
+                    <div class="mono" style="font-size: 11px; opacity: 0.7">{{ item.gameCode }} · {{ item.category }}</div>
+                  </td>
+                  <td>
+                    <span v-if="item.comingSoon" class="tag muted">即将上线</span>
+                    <span v-else class="tag" :class="item.enabled ? 'on' : 'warn'">
+                      {{ item.enabled ? '开放中' : '已暂停' }}
+                    </span>
+                  </td>
+                  <td class="mono">{{ item.minBet }} ~ {{ item.maxBet }}</td>
+                  <td class="mono">{{ item.maxPayout }}</td>
+                  <td class="mono">{{ item.rounds }} 局 / {{ item.uniquePlayers }} 人</td>
+                  <td class="mono">{{ item.totalBet }} / {{ item.totalPayout }}</td>
+                  <td class="mono">{{ item.totalBet > 0 ? `${item.actualRtp}%` : '—' }}</td>
+                  <td class="right nowrap">
+                    <button
+                      v-if="can('system:config')"
+                      class="btn mini"
+                      type="button"
+                      @click="startEditGame(item)"
+                    >
+                      调整限额
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div v-if="editingGame" style="margin-top: 16px; padding: 14px; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px;">
+              <h3 style="margin: 0 0 10px; font-size: 14px;">编辑「{{ editingGame.name }}（{{ editingGame.gameCode }}）」</h3>
+              <div class="filters" style="flex-wrap: wrap;">
+                <label class="switch">
+                  <input v-model="gameForm.enabled" type="checkbox" />
+                  开放游玩
+                </label>
+                <label style="font-size: 12px;">
+                  最小下注
+                  <input v-model.number="gameForm.minBet" type="number" min="1" class="search" style="width: 96px;" />
+                </label>
+                <label style="font-size: 12px;">
+                  最大下注
+                  <input v-model.number="gameForm.maxBet" type="number" min="1" class="search" style="width: 106px;" />
+                </label>
+                <label style="font-size: 12px;">
+                  单局最高赔付
+                  <input v-model.number="gameForm.maxPayout" type="number" min="1" class="search" style="width: 120px;" />
+                </label>
+                <button class="btn mini primary" type="button" :disabled="gameBusy" @click="saveGameConfig">保存配置</button>
+                <button class="btn mini" type="button" :disabled="gameBusy" @click="editingGame = null">取消</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" style="margin-top: 16px;">
+            <header class="card-head">
+              <h2>幸运双色球 · 期号与开奖管理</h2>
+              <button class="btn mini" type="button" @click="loadGames">刷新</button>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>期号</th>
+                  <th>状态</th>
+                  <th>封盘 / 开奖时间</th>
+                  <th>开奖号码</th>
+                  <th>注数 / 获奖</th>
+                  <th>总投注 / 总派奖</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="issue in lotteryIssues" :key="issue.issueId">
+                  <td class="mono">{{ issue.issueNo }}</td>
+                  <td>
+                    <span class="tag" :class="issue.status === 'OPEN' ? 'on' : 'muted'">{{ issue.status }}</span>
+                  </td>
+                  <td class="mono">{{ formatTime(issue.closeAt) }} / {{ formatTime(issue.drawAt) }}</td>
+                  <td class="mono">
+                    <template v-if="issue.redBalls?.length">
+                      {{ issue.redBalls.map((n) => String(n).padStart(2, '0')).join(' ') }} + {{ String(issue.blueBall ?? 0).padStart(2, '0') }}
+                    </template>
+                    <template v-else>待开奖</template>
+                  </td>
+                  <td class="mono">{{ issue.ticketCount }} / {{ issue.winnerCount }}</td>
+                  <td class="mono">{{ issue.totalBet }} / {{ issue.totalPayout }}</td>
+                  <td class="right nowrap">
+                    <button
+                      v-if="issue.status === 'OPEN' && can('system:config')"
+                      class="btn mini primary"
+                      type="button"
+                      :disabled="lotteryBusyNo === issue.issueNo"
+                      @click="drawLotteryNow(issue.issueNo)"
+                    >
+                      {{ lotteryBusyNo === issue.issueNo ? '开奖中…' : '立即开奖' }}
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!lotteryIssues.length">
+                  <td colspan="7" class="empty">暂无双色球期号数据</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section class="card" style="margin-top: 16px;">
+            <header class="card-head">
+              <h2>幸运轮盘 · 实时局次管理</h2>
+              <div class="filters">
+                <button
+                  v-if="can('system:config')"
+                  class="btn mini primary"
+                  type="button"
+                  :disabled="rouletteBusy"
+                  @click="settleRouletteNow"
+                >
+                  {{ rouletteBusy ? '结算中…' : '立即结算当前局' }}
+                </button>
+                <button class="btn mini" type="button" @click="loadGames">刷新</button>
+              </div>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>局次</th>
+                  <th>状态</th>
+                  <th>开奖落点</th>
+                  <th>押注笔数 / 获奖</th>
+                  <th>总押注 / 总派奖</th>
+                  <th>结算时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in rouletteRounds" :key="r.roundId">
+                  <td class="mono">{{ r.roundNo }}</td>
+                  <td>
+                    <span class="tag" :class="r.status === 'BETTING' ? 'on' : 'muted'">{{ r.status }}</span>
+                  </td>
+                  <td class="mono">
+                    <template v-if="r.winningNumber !== null && r.winningNumber !== undefined">
+                      {{ r.winningNumber }}（{{ r.winningColor }}）
+                    </template>
+                    <template v-else>等待封盘</template>
+                  </td>
+                  <td class="mono">{{ r.betCount }} / {{ r.winnerCount }}</td>
+                  <td class="mono">{{ r.totalBet }} / {{ r.totalPayout }}</td>
+                  <td class="mono">{{ formatTime(r.settledAt) }}</td>
+                </tr>
+                <tr v-if="!rouletteRounds.length">
+                  <td colspan="6" class="empty">暂无轮盘局次数据</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          <section class="card" style="margin-top: 16px;">
+            <header class="card-head">
+              <h2>欢乐麻将 · 在线牌桌与近期对局</h2>
+              <button class="btn mini" type="button" @click="loadGames">刷新</button>
+            </header>
+            <table>
+              <thead>
+                <tr>
+                  <th>房号</th>
+                  <th>类型</th>
+                  <th>状态</th>
+                  <th>局数</th>
+                  <th>底分</th>
+                  <th>人数 / 真人</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="t in mahjongTables" :key="t.tableId">
+                  <td class="mono">{{ t.roomCode }}</td>
+                  <td>{{ t.practice ? '人机练习' : '真人场' }}</td>
+                  <td><span class="tag" :class="t.status === 'PLAYING' ? 'on' : 'muted'">{{ t.status }}</span></td>
+                  <td class="mono">第 {{ t.roundNo }} 局</td>
+                  <td class="mono">{{ t.baseScore }}</td>
+                  <td class="mono">{{ t.occupied }}/4 ({{ t.humans }})</td>
+                  <td class="right nowrap">
+                    <button
+                      v-if="can('table:dissolve')"
+                      class="btn mini danger"
+                      type="button"
+                      @click="dissolveMahjongTable(t.tableId, t.roomCode)"
+                    >
+                      解散
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="!mahjongTables.length">
+                  <td colspan="7" class="empty">当前没有在线麻将桌</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <table v-if="mahjongMatches.length" style="margin-top: 14px;">
+              <thead>
+                <tr>
+                  <th>房号 / 局数</th>
+                  <th>模式</th>
+                  <th>胡牌方式</th>
+                  <th>番型 / 倍数</th>
+                  <th>结束时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="m in mahjongMatches" :key="m.id">
+                  <td class="mono">{{ m.roomCode }} · 第 {{ m.roundNo }} 局</td>
+                  <td>{{ m.practice ? '练习' : `底分 ${m.baseScore}` }}</td>
+                  <td class="mono">{{ m.winType }}</td>
+                  <td>{{ m.fanSummary || '平胡' }} (×{{ m.multiplier }})</td>
+                  <td class="mono">{{ formatTime(m.endedAt) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </section>
         </template>
 
@@ -2417,7 +2805,7 @@ onUnmounted(() => {
             <ul class="hand-list compact">
               <li v-for="entry in userDetail.coinLedger" :key="entry.id">
                 <div class="hand-main">
-                  <span class="mono">{{ coinSourceLabel(entry.source) }}</span>
+                  <span class="mono">{{ coinSourceLabel(entry.source) }}<template v-if="entry.gameCode"> · {{ entry.gameCode }}</template></span>
                   <span class="tag" :class="entry.delta < 0 ? 'warn' : 'off'">
                     {{ entry.delta > 0 ? '+' : '' }}{{ entry.delta }}
                   </span>

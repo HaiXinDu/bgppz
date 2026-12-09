@@ -34,7 +34,14 @@ function closeNav() {
       </router-link>
 
       <div class="links">
-        <router-link to="/" :class="{ on: route.name === 'lobby' }">牌桌大厅</router-link>
+        <router-link to="/" :class="{ on: route.name === 'lobby' }">游戏大厅</router-link>
+        <router-link to="/games/slot" :class="{ on: route.name === 'slot' }">幸运老虎机</router-link>
+        <router-link to="/games/lottery" :class="{ on: route.name === 'lottery' }">幸运双色球</router-link>
+        <router-link to="/games/roulette" :class="{ on: route.name === 'roulette' }">幸运轮盘</router-link>
+        <router-link to="/games/mahjong" :class="{ on: route.name === 'mahjong' }">欢乐麻将</router-link>
+        <router-link to="/games/blackjack" :class="{ on: route.name === 'blackjack' }">21点</router-link>
+        <router-link to="/games/baccarat" :class="{ on: route.name === 'baccarat' }">百家乐</router-link>
+        <router-link to="/games/holdem" :class="{ on: route.name === 'holdem' }">德州扑克</router-link>
         <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }">我的战绩</router-link>
         <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }">蛙币充值</router-link>
         <router-link to="/rules" :class="{ on: isRules }">发牌规则</router-link>
@@ -71,7 +78,14 @@ function closeNav() {
     </nav>
 
     <div v-if="navOpen" class="mobile-panel">
-      <router-link to="/" :class="{ on: route.name === 'lobby' }" @click="closeNav">牌桌大厅</router-link>
+      <router-link to="/" :class="{ on: route.name === 'lobby' }" @click="closeNav">游戏大厅</router-link>
+      <router-link to="/games/slot" :class="{ on: route.name === 'slot' }" @click="closeNav">幸运老虎机</router-link>
+      <router-link to="/games/lottery" :class="{ on: route.name === 'lottery' }" @click="closeNav">幸运双色球</router-link>
+      <router-link to="/games/roulette" :class="{ on: route.name === 'roulette' }" @click="closeNav">幸运轮盘</router-link>
+      <router-link to="/games/mahjong" :class="{ on: route.name === 'mahjong' }" @click="closeNav">欢乐麻将</router-link>
+      <router-link to="/games/blackjack" :class="{ on: route.name === 'blackjack' }" @click="closeNav">21点</router-link>
+      <router-link to="/games/baccarat" :class="{ on: route.name === 'baccarat' }" @click="closeNav">百家乐</router-link>
+      <router-link to="/games/holdem" :class="{ on: route.name === 'holdem' }" @click="closeNav">德州扑克</router-link>
       <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }" @click="closeNav">我的战绩</router-link>
       <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }" @click="closeNav">蛙币充值</router-link>
       <router-link to="/rules" :class="{ on: isRules }" @click="closeNav">发牌规则</router-link>
