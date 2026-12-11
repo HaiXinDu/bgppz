@@ -225,6 +225,40 @@ export interface CoinLedgerEntry {
   createdAt: string | null
 }
 
+export interface RechargeApplicationRow {
+  id: string
+  applyNo: string
+  userId: string
+  username: string | null
+  nickname: string | null
+  packageCode: string
+  packageName: string
+  amountFen: number
+  coin: number
+  status: string
+  agreementVersion: string
+  agreedAt: string | null
+  remark: string | null
+  reviewRemark: string | null
+  reviewer: string | null
+  reviewedAt: string | null
+  createdAt: string | null
+}
+
+export interface RechargeSummary {
+  pending: number
+  approvedToday: number
+  rejectedToday: number
+  coinToday: number
+  total: number
+}
+
+export interface RechargeApplicationPage {
+  items: RechargeApplicationRow[]
+  total: number
+  summary: RechargeSummary
+}
+
 export interface AdminGameItem {
   gameCode: string
   name: string

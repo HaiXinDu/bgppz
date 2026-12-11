@@ -4,6 +4,7 @@ import com.wz.common.exception.BizException;
 import com.wz.score.recharge.PartnerClient;
 import com.wz.score.recharge.PartnerSignature;
 import com.wz.score.recharge.RechargeService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -63,6 +64,14 @@ class RechargeFlowTest {
         when(partnerClient.createTicket(anyString(), anyString()))
                 .thenReturn(new PartnerClient.TicketResult("ticket_test",
                         "http://pay.example/recharge?ticket=ticket_test&appId=test_app"));
+    }
+
+    @AfterEach
+    void tearDown() {
+        jdbcTemplate.update("DELETE FROM coin_ledger WHERE user_id = ?", USER_ID);
+        jdbcTemplate.update("DELETE FROM recharge_order WHERE user_id = ?", USER_ID);
+        jdbcTemplate.update("DELETE FROM app_user WHERE id = ?", USER_ID);
+        jdbcTemplate.update("DELETE FROM recharge_package WHERE code = ?", PACKAGE);
     }
 
     @Test

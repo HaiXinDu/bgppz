@@ -108,6 +108,23 @@ public class JdbcHoldemRepository implements HoldemRepository {
     }
 
     @Override
+    public Optional<HoldemHandRecord> findLatestSettled(long userId) {
+        List<HoldemHandRecord> rows = jdbcTemplate.query(
+                baseSelect() + "WHERE user_id = ? AND status = 'SETTLED' AND settled_at IS NOT NULL "
+                        + "ORDER BY settled_at DESC, id DESC LIMIT 1",
+                this::mapRow, userId);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    @Override
+    public int countCreatedSince(long userId, LocalDateTime since) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM holdem_hand WHERE user_id = ? AND created_at >= ?",
+                Integer.class, userId, Timestamp.valueOf(since));
+        return count == null ? 0 : count;
+    }
+
+    @Override
     public List<HoldemHandRecord> recentByUser(long userId, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
         return jdbcTemplate.query(

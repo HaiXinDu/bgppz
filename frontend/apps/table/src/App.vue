@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { WzToast } from '@wz/ui'
+import { WzComplianceNotice, WzToast } from '@wz/ui'
 import ActionBar from './components/ActionBar.vue'
 import CenterStage from './components/CenterStage.vue'
 import ChatPanel from './components/ChatPanel.vue'
@@ -473,6 +473,8 @@ onUnmounted(() => {
       @close="showVerify = false"
       @copy-params="copyVerifyParams"
     />
+
+    <WzComplianceNotice />
   </main>
 </template>
 

@@ -41,6 +41,7 @@ import OverviewTab from './views/OverviewTab.vue'
 import PolicyTab from './views/PolicyTab.vue'
 import PreviewTab from './views/PreviewTab.vue'
 import ReplayTab from './views/ReplayTab.vue'
+import RechargeTab from './views/RechargeTab.vue'
 import SystemTab from './views/SystemTab.vue'
 import TablesTab from './views/TablesTab.vue'
 import UsersTab from './views/UsersTab.vue'
@@ -329,6 +330,8 @@ onUnmounted(() => {
         :role-options="roleOptions"
         @select-user="(d) => (userDetail = d)"
       />
+
+      <RechargeTab v-else-if="tab === 'recharge'" />
 
       <TablesTab v-else-if="tab === 'tables'" />
 

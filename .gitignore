@@ -15,6 +15,7 @@ frontend/blob-report/
 
 # 本地工具与运行时
 nginx-*/
+backend/run/
 
 # 本地环境与密钥
 .env

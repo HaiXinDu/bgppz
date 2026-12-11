@@ -185,36 +185,6 @@ public class HoldemEvaluator {
         return new EvaluatedHand(HandCategory.HIGH_CARD, descRanks, immutableFive);
     }
 
-    /**
-     * 翻牌前两张底牌启发式强度评分（0~100），用于庄家 AI 决策。
-     */
-    public int preflopStrength(List<String> twoCards) {
-        if (twoCards == null || twoCards.size() < 2) {
-            return 0;
-        }
-        int r1 = rankValue(twoCards.get(0));
-        int r2 = rankValue(twoCards.get(1));
-        int hi = Math.max(r1, r2);
-        int lo = Math.min(r1, r2);
-        boolean suited = suitOf(twoCards.get(0)) == suitOf(twoCards.get(1));
-        int gap = hi - lo;
-
-        if (r1 == r2) {
-            return Math.min(100, 52 + hi * 3);
-        }
-        int score = hi * 2 + lo;
-        if (suited) {
-            score += 8;
-        }
-        if (gap <= 2) {
-            score += 6;
-        }
-        if (hi >= 12 && lo >= 10) {
-            score += 12;
-        }
-        return Math.max(10, Math.min(95, score));
-    }
-
     public int rankValue(String card) {
         if (card == null || card.length() < 2) {
             throw new IllegalArgumentException("无效牌面: " + card);

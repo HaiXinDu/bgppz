@@ -10,6 +10,7 @@ export type Tab =
   | 'alerts'
   | 'audit'
   | 'users'
+  | 'recharge'
   | 'tables'
   | 'system'
   | 'rbac'
@@ -23,6 +24,7 @@ export const TAB_PERMISSIONS: Record<Tab, string[]> = {
   alerts: ['alert:read'],
   audit: ['audit:read'],
   users: ['user:read'],
+  recharge: ['recharge:read'],
   tables: ['table:read'],
   system: ['system:info'],
   rbac: ['role:manage']
@@ -37,6 +39,7 @@ export const TAB_TITLES: Record<Tab, string> = {
   alerts: '分布告警',
   audit: '审计流水',
   users: '用户管理',
+  recharge: '充值管理',
   tables: '牌桌管理',
   system: '系统状态',
   rbac: '角色权限'

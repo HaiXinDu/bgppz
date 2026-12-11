@@ -21,7 +21,7 @@ frontend/                npm workspaces
   apps/table/            牌桌（5174）
   apps/admin/            运营后台（5175）
   e2e/                   Playwright 端到端测试
-docs/                    发牌规则与验证说明
+docs/                    发牌规则、充值系统设计与开放接口说明
 scripts/                 WebSocket 压测脚本
 ```
 
@@ -60,7 +60,14 @@ platform.mail.resend-api-key=re_xxx
 | `SNAPSHOT_MAX_RESTORE` | 启动时最多恢复多少张牌桌快照 | `100` |
 | `SNAPSHOT_MAX_AGE_HOURS` | 超过多少小时的快照不再恢复并定期清理 | `24` |
 | `REGISTER_GIFT_COIN` | 新用户注册赠送的蛙币数量 | `1000` |
+| `HOLDEM_RAKE_PERCENT` | 德州扑克底池抽水比例（%） | `5` |
+| `HOLDEM_MIN_HAND_INTERVAL_MS` | 同一用户两局德州之间的最小间隔（毫秒） | `3000` |
+| `HOLDEM_MAX_HANDS_PER_MINUTE` | 同一用户每分钟最多开局手数 | `20` |
 | `RECHARGE_ENABLED` | 是否启用合作方充值 | `false` |
+| `RECHARGE_MANUAL_ENABLED` | 是否启用站内手工充值申请 | `true` |
+| `RECHARGE_CUSTOM_ENABLED` | 是否开放自定义充值金额 | `true` |
+| `RECHARGE_CUSTOM_MIN_FEN` / `RECHARGE_CUSTOM_MAX_FEN` | 自定义金额区间，单位分 | `100` / `1000000` |
+| `OPEN_API_ENABLED` | 是否启用第三方开放充值接口 | `false` |
 | `PARTNER_APP_ID` / `PARTNER_APP_SECRET` | 充值平台分配的合作方凭证 | 无，启用时必填 |
 | `PARTNER_API_BASE_URL` | 充值平台接口地址 | `http://10.1.16.29:5173` |
 | `PARTNER_PAY_BASE_URL` | 充值平台玩家页地址 | `http://10.1.16.29:5173` |
@@ -133,6 +140,15 @@ npm run e2e
 
 ## 蛙币充值
 
+### 站内手工充值（默认）
+
+1. 玩家在门户“蛙币充值”选择固定档位，或填写自定义金额（整数元，1 元 = 100 蛙币，默认 1–10000 元），阅读并勾选同意《蛙币充值协议》后提交申请。
+2. 申请进入后台“充值管理”，运营人员核对支付情况后点击“通过”，蛙币立即发放到玩家账号；拒绝需填写原因，玩家可在充值页看到。
+3. `RECHARGE_MANUAL_ENABLED` 控制是否开放，默认 `true`；`RECHARGE_CUSTOM_ENABLED` 控制自定义金额，默认 `true`，区间由 `RECHARGE_CUSTOM_MIN_FEN` / `RECHARGE_CUSTOM_MAX_FEN` 配置。
+4. 权限：`recharge:read` 查看申请（ADMIN/OPERATOR/SUPPORT/AUDITOR），`recharge:manage` 审核发放（ADMIN，SUPER_ADMIN 自动拥有全部权限）。
+
+### 合作方 H5 充值（可选）
+
 接入“爱玩充值平台”的合作方 H5 充值：
 
 1. 在平台后台“合作接入 → 合作游戏”新增合作方，记录 `appId` 与 `appSecret`，回调地址填 `PARTNER_CALLBACK_URL`，建议配置出口 IP 白名单。
@@ -141,6 +157,12 @@ npm run e2e
 4. 玩家在门户“蛙币充值”选择档位，后端签名创建平台订单并申请一次性 ticket，跳转平台充值页；支付成功后平台回调 `/api/recharge/callback`，验签、按 `eventId` 幂等加蛙币，并回执 `/api/partner/delivery`。
 
 `appSecret` 只放在环境变量或 `secrets.properties`，不要提交到仓库。平台要求生产环境使用 HTTPS。
+
+### 第三方平台开放充值（可选）
+
+第三方平台可在自己的页面卖蛙币，支付成功后调用本站 `/api/open/v1/*` 给已绑定账号加蛙币；门户现有充值页不变。
+
+配置 `OPEN_API_ENABLED=true`，并在 `platform.open-api.apps` 下按 appId 配置 `secret`。签名算法、绑定/余额/发货/订单查询接口、错误码和联调步骤见 `docs/开放充值接口.md`。
 - “提示”：服务端按当前牌局计算可出牌方案，同一回合内可连续点击轮换。
 - “托管”：对局中可随时交给机器人策略，随时结束托管收回操作权。
 - “记牌器”：根据我的手牌与全部出牌流水计算各点数剩余张数。
@@ -159,6 +181,7 @@ npm run e2e
 - 后台“角色权限”页可新建自定义角色、勾选权限；内置角色不可删除，`SUPER_ADMIN` 权限固定为全集
 - 用户详情支持分配多个角色；角色变更后旧 token 立即按新权限生效
 - 现有 ADMIN 默认保留策略、对局、审计、告警、统计和系统状态权限，不再拥有干预总开关
+- 充值权限：`recharge:read`（ADMIN/OPERATOR/SUPPORT/AUDITOR）、`recharge:manage`（ADMIN，SUPER_ADMIN 自动拥有）
 
 新增后台接口时必须加 `@RequirePermission`，否则会被权限拦截器拒绝。
 

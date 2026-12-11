@@ -8,8 +8,10 @@ import com.wz.score.game.GameCatalogRepository;
 import com.wz.score.game.GameConfig;
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +37,7 @@ class HoldemServiceTest {
         FakeCoinLedger ledger = new FakeCoinLedger(1000);
         HoldemService service = new HoldemService(
                 engine, repo, fakeCatalog(true, false, 10, 500, 100_000),
-                ledger, new SnowflakeIdGenerator(1, 1));
+                ledger, new SnowflakeIdGenerator(1, 1), 0, 0, 100);
 
         HoldemService.HandView start = service.start(42L, 50, "req-hd-1");
         assertEquals("PREFLOP", start.street());
@@ -91,8 +93,9 @@ class HoldemServiceTest {
             }
 
             @Override
-            public boolean shouldDealerCall(String serverSeedHex, String street,
-                                            List<String> dealerCards, List<String> communityCards, int multiplier) {
+            public boolean shouldDealerCall(String serverSeedHex, String street, List<String> deck,
+                                            List<String> dealerCards, List<String> communityCards,
+                                            int potBefore, int betAmount) {
                 return "PREFLOP".equals(street);
             }
         };
@@ -100,7 +103,7 @@ class HoldemServiceTest {
         FakeCoinLedger ledger = new FakeCoinLedger(1000);
         HoldemService service = new HoldemService(
                 callThenFoldEngine, repo, fakeCatalog(true, false, 10, 500, 100_000),
-                ledger, new SnowflakeIdGenerator(1, 1));
+                ledger, new SnowflakeIdGenerator(1, 1), 0, 0, 100);
 
         HoldemService.HandView start = service.start(42L, 50, null);
         long handId = Long.parseLong(start.handId());
@@ -131,7 +134,7 @@ class HoldemServiceTest {
         // 3. Disabled, out-of-range & insufficient checks
         HoldemService disabled = new HoldemService(
                 new HoldemEngine(), repo, fakeCatalog(false, false, 10, 500, 100_000),
-                ledger, new SnowflakeIdGenerator(1, 1));
+                ledger, new SnowflakeIdGenerator(1, 1), 0, 0, 100);
         assertEquals(ErrorCode.GAME_DISABLED,
                 assertThrows(BizException.class, () -> disabled.start(42L, 50, null)).getErrorCode());
 
@@ -141,9 +144,112 @@ class HoldemServiceTest {
         FakeCoinLedger poorLedger = new FakeCoinLedger(20);
         HoldemService poorService = new HoldemService(
                 new HoldemEngine(), new InMemoryRepo(), fakeCatalog(true, false, 10, 500, 100_000),
-                poorLedger, new SnowflakeIdGenerator(1, 1));
+                poorLedger, new SnowflakeIdGenerator(1, 1), 0, 0, 100);
         assertEquals(ErrorCode.INSUFFICIENT_COIN,
                 assertThrows(BizException.class, () -> poorService.start(42L, 50, null)).getErrorCode());
+    }
+
+    @Test
+    void appliesRakeToContestedPot() {
+        List<String> fixedDeck = fixedDeckWithPrefix(List.of(
+                "SA", "S7", "HA", "D2", "S10", "H10", "D5", "C4", "C8"));
+        HoldemEngine engine = new HoldemEngine() {
+            @Override
+            public List<String> shuffleDeck(String serverSeedHex) {
+                return fixedDeck;
+            }
+
+            @Override
+            public boolean shouldDealerCall(String serverSeedHex, String street, List<String> deck,
+                                            List<String> dealerCards, List<String> communityCards,
+                                            int potBefore, int betAmount) {
+                return "PREFLOP".equals(street);
+            }
+        };
+        FakeCoinLedger ledger = new FakeCoinLedger(1000);
+        HoldemService service = new HoldemService(
+                engine, new InMemoryRepo(), fakeCatalog(true, false, 10, 500, 100_000),
+                ledger, new SnowflakeIdGenerator(1, 1), 5, 0, 100);
+
+        long handId = Long.parseLong(service.start(42L, 50, null).handId());
+        service.bet(42L, handId, 1);
+        HoldemService.HandView folded = service.bet(42L, handId, 2);
+
+        // 底池 300，庄家弃牌时只对争夺底池 200 抽 5% = 10
+        assertEquals(290, folded.payoutAmount());
+        assertEquals(90, folded.netAmount());
+        assertEquals(1090, ledger.balanceOf(42L));
+    }
+
+    @Test
+    void appliesRakeToShowdownPot() {
+        List<String> fixedDeck = fixedDeckWithPrefix(List.of(
+                "SA", "D4", "HK", "C6", "S2", "H8", "D9", "CJ", "D3"));
+        HoldemEngine engine = new HoldemEngine() {
+            @Override
+            public List<String> shuffleDeck(String serverSeedHex) {
+                return fixedDeck;
+            }
+        };
+        FakeCoinLedger ledger = new FakeCoinLedger(1000);
+        HoldemService service = new HoldemService(
+                engine, new InMemoryRepo(), fakeCatalog(true, false, 10, 500, 100_000),
+                ledger, new SnowflakeIdGenerator(1, 1), 5, 0, 100);
+
+        long handId = Long.parseLong(service.start(42L, 50, null).handId());
+        service.check(42L, handId);
+        service.check(42L, handId);
+        service.check(42L, handId);
+        HoldemService.HandView showdown = service.check(42L, handId);
+
+        assertEquals("WIN", showdown.outcome());
+        assertEquals(95, showdown.payoutAmount());
+        assertEquals(1045, ledger.balanceOf(42L));
+    }
+
+    @Test
+    void blocksHandsStartedTooFrequently() {
+        HoldemService service = new HoldemService(
+                new HoldemEngine(), new InMemoryRepo(), fakeCatalog(true, false, 10, 500, 100_000),
+                new FakeCoinLedger(1000), new SnowflakeIdGenerator(1, 1), 0, 5000, 100);
+
+        long handId = Long.parseLong(service.start(42L, 50, null).handId());
+        service.fold(42L, handId);
+
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS,
+                assertThrows(BizException.class, () -> service.start(42L, 50, null)).getErrorCode());
+    }
+
+    @Test
+    void blocksHandsOverPerMinuteCap() {
+        HoldemService service = new HoldemService(
+                new HoldemEngine(), new InMemoryRepo(), fakeCatalog(true, false, 10, 500, 100_000),
+                new FakeCoinLedger(1000), new SnowflakeIdGenerator(1, 1), 0, 0, 1);
+
+        long handId = Long.parseLong(service.start(42L, 50, null).handId());
+        service.fold(42L, handId);
+
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS,
+                assertThrows(BizException.class, () -> service.start(42L, 50, null)).getErrorCode());
+    }
+
+    @Test
+    void dealerCallsByPotOddsInsteadOfFixedThresholds() {
+        HoldemEngine engine = new HoldemEngine();
+        String seed = "0".repeat(64);
+        List<String> deck = engine.shuffleDeck(seed);
+
+        double strong = engine.estimateEquity(seed, "FLOP", deck,
+                List.of("SA", "HA"), List.of("CA", "D7", "S2"));
+        double weak = engine.estimateEquity(seed, "FLOP", deck,
+                List.of("S3", "D4"), List.of("CA", "DK", "SQ"));
+
+        assertTrue(strong > 0.85, "三条 A 的胜率应远高于 85%：" + strong);
+        assertTrue(weak < 0.3, "3-4 高牌在 A/K/Q 面胜率应低于 30%：" + weak);
+        assertTrue(engine.shouldDealerCall(seed, "FLOP", deck,
+                List.of("SA", "HA"), List.of("CA", "D7", "S2"), 100, 100));
+        assertFalse(engine.shouldDealerCall(seed, "FLOP", deck,
+                List.of("S3", "D4"), List.of("CA", "DK", "SQ"), 100, 1000));
     }
 
     private static List<String> fixedDeckWithPrefix(List<String> prefix) {
@@ -203,6 +309,22 @@ class HoldemServiceTest {
             return records.stream()
                     .filter(r -> r.userId() == userId && clientReqId.equals(r.clientReqId()))
                     .findFirst();
+        }
+
+        @Override
+        public Optional<HoldemHandRecord> findLatestSettled(long userId) {
+            return records.stream()
+                    .filter(r -> r.userId() == userId && "SETTLED".equals(r.status()))
+                    .filter(r -> r.settledAt() != null)
+                    .max(Comparator.comparing(HoldemHandRecord::settledAt));
+        }
+
+        @Override
+        public int countCreatedSince(long userId, LocalDateTime since) {
+            return (int) records.stream()
+                    .filter(r -> r.userId() == userId)
+                    .filter(r -> r.createdAt() != null && !r.createdAt().isBefore(since))
+                    .count();
         }
 
         @Override

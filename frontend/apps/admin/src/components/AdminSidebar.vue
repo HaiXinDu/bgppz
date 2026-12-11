@@ -25,6 +25,7 @@ const primaryItems: { key: Tab; label: string; icon: IconName }[] = [
 
 const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   { key: 'users', label: '用户管理', icon: 'users' },
+  { key: 'recharge', label: '充值管理', icon: 'wallet' },
   { key: 'tables', label: '牌桌管理', icon: 'table' },
   { key: 'system', label: '系统状态', icon: 'settings' },
   { key: 'rbac', label: '角色权限', icon: 'lock' }

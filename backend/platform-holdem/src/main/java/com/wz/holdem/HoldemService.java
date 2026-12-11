@@ -8,12 +8,15 @@ import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
 import com.wz.score.game.GameConfig;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @Service
@@ -27,25 +30,38 @@ public class HoldemService {
     private final GameCatalogRepository gameCatalogRepository;
     private final CoinLedger coinLedger;
     private final SnowflakeIdGenerator idGenerator;
+    private final int rakePercent;
+    private final long minHandIntervalMs;
+    private final int maxHandsPerMinute;
 
     @Autowired
     public HoldemService(HoldemRepository repository,
                          GameCatalogRepository gameCatalogRepository,
                          CoinLedger coinLedger,
-                         SnowflakeIdGenerator idGenerator) {
-        this(new HoldemEngine(), repository, gameCatalogRepository, coinLedger, idGenerator);
+                         SnowflakeIdGenerator idGenerator,
+                         @Value("${platform.holdem.rake-percent:5}") int rakePercent,
+                         @Value("${platform.holdem.min-hand-interval-ms:3000}") long minHandIntervalMs,
+                         @Value("${platform.holdem.max-hands-per-minute:20}") int maxHandsPerMinute) {
+        this(new HoldemEngine(), repository, gameCatalogRepository, coinLedger, idGenerator,
+                rakePercent, minHandIntervalMs, maxHandsPerMinute);
     }
 
     public HoldemService(HoldemEngine engine,
                          HoldemRepository repository,
                          GameCatalogRepository gameCatalogRepository,
                          CoinLedger coinLedger,
-                         SnowflakeIdGenerator idGenerator) {
+                         SnowflakeIdGenerator idGenerator,
+                         int rakePercent,
+                         long minHandIntervalMs,
+                         int maxHandsPerMinute) {
         this.engine = engine;
         this.repository = repository;
         this.gameCatalogRepository = gameCatalogRepository;
         this.coinLedger = coinLedger;
         this.idGenerator = idGenerator;
+        this.rakePercent = Math.max(0, Math.min(rakePercent, 50));
+        this.minHandIntervalMs = Math.max(0, minHandIntervalMs);
+        this.maxHandsPerMinute = Math.max(0, maxHandsPerMinute);
     }
 
     public HoldemConfigView config() {
@@ -93,6 +109,8 @@ public class HoldemService {
         if (repository.findActiveByUser(userId).isPresent()) {
             throw new BizException(ErrorCode.ILLEGAL_STATE, "您有尚未结束的德州扑克牌局，请先完成当前手牌");
         }
+        ensureStartAllowed(userId);
+        LocalDateTime now = LocalDateTime.now();
 
         long handId = idGenerator.nextId();
         String serverSeed = ProvableRandom.newServerSeed();
@@ -127,10 +145,30 @@ public class HoldemService {
                 balanceAfter,
                 serverSeed,
                 seedCommit,
-                LocalDateTime.now(),
+                now,
                 null);
         repository.insert(playing);
         return toView(playing);
+    }
+
+    private void ensureStartAllowed(long userId) {
+        LocalDateTime now = LocalDateTime.now();
+        if (minHandIntervalMs > 0) {
+            long lastSettledMillis = repository.findLatestSettled(userId)
+                    .map(HoldemHandRecord::settledAt)
+                    .filter(Objects::nonNull)
+                    .map(settledAt -> Duration.between(settledAt, now).toMillis())
+                    .orElse(Long.MAX_VALUE);
+            if (lastSettledMillis < minHandIntervalMs) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "开局过于频繁，请稍后再试");
+            }
+        }
+        if (maxHandsPerMinute > 0) {
+            int recentHands = repository.countCreatedSince(userId, now.minusMinutes(1));
+            if (recentHands >= maxHandsPerMinute) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "每分钟开局次数已达上限，请稍后再试");
+            }
+        }
     }
 
     @Transactional
@@ -172,11 +210,14 @@ public class HoldemService {
         int potAfterPlayer = hand.potAmount() + betAmount;
 
         boolean dealerCalls = engine.shouldDealerCall(
-                hand.serverSeed(), hand.street(), hand.dealerCards(), hand.communityCards(), multiplier);
+                hand.serverSeed(), hand.street(), hand.deck(), hand.dealerCards(),
+                hand.communityCards(), hand.potAmount(), betAmount);
 
         if (!dealerCalls) {
             int maxPayout = maxPayoutLimit();
-            int payout = capPayout(potAfterPlayer, maxPayout);
+            int rake = rakeAmount(hand.potAmount());
+            int potAfterRake = potAfterPlayer - rake;
+            int payout = capPayout(potAfterRake, maxPayout);
             int finalBalance = balanceAfterDebit;
             if (payout > 0) {
                 finalBalance = coinLedger.credit(
@@ -189,7 +230,8 @@ public class HoldemService {
                     newInvested, potAfterPlayer, hand.street(), "SETTLED", "DEALER_FOLD",
                     hand.deck(), hand.playerCards(), hand.dealerCards(), hand.communityCards(),
                     hand.playerHandRank(), null,
-                    "您在 " + streetZh(hand.street()) + " 加注 " + betAmount + "，庄家弃牌认负！",
+                    "您在 " + streetZh(hand.street()) + " 加注 " + betAmount + "，庄家弃牌认负！"
+                            + (rake > 0 ? "（抽水 " + rake + "）" : ""),
                     payout, payout - newInvested, finalBalance,
                     hand.serverSeed(), hand.seedCommit(), hand.createdAt(), now);
             repository.update(settled);
@@ -248,9 +290,10 @@ public class HoldemService {
 
         int cmp = playerBest.compareTo(dealerBest);
         String outcome = cmp > 0 ? "WIN" : (cmp < 0 ? "LOSE" : "SPLIT");
+        int potAfterRake = applyRake(newPot);
         int rawPayout = switch (outcome) {
-            case "WIN" -> newPot;
-            case "SPLIT" -> newPot / 2;
+            case "WIN" -> potAfterRake;
+            case "SPLIT" -> potAfterRake / 2;
             default -> 0;
         };
         int payout = capPayout(rawPayout, maxPayoutLimit());
@@ -267,7 +310,8 @@ public class HoldemService {
                 newInvested, newPot, "SHOWDOWN", "SETTLED", outcome,
                 hand.deck(), hand.playerCards(), hand.dealerCards(), allCommunity,
                 playerBest.category().name(), dealerBest.category().name(),
-                notePrefix + " · 我方[" + playerBest.category().label() + "] vs 庄家[" + dealerBest.category().label() + "]",
+                notePrefix + " · 我方[" + playerBest.category().label() + "] vs 庄家["
+                        + dealerBest.category().label() + "]" + rakeNote(newPot, potAfterRake),
                 payout, payout - newInvested, finalBalance,
                 hand.serverSeed(), hand.seedCommit(), hand.createdAt(), now);
         repository.update(settled);
@@ -314,6 +358,23 @@ public class HoldemService {
 
     private int capPayout(int payout, int maxPayout) {
         return maxPayout > 0 ? Math.min(payout, maxPayout) : payout;
+    }
+
+    private int applyRake(int pot) {
+        if (pot <= 0 || rakePercent <= 0) {
+            return Math.max(0, pot);
+        }
+        long rake = (long) Math.floor(pot * (rakePercent / 100.0d));
+        return (int) Math.max(0L, pot - rake);
+    }
+
+    private int rakeAmount(int pot) {
+        return Math.max(0, pot - applyRake(pot));
+    }
+
+    private String rakeNote(int pot, int potAfterRake) {
+        int rake = pot - potAfterRake;
+        return rake > 0 ? "（抽水 " + rake + "）" : "";
     }
 
     private String streetZh(String street) {

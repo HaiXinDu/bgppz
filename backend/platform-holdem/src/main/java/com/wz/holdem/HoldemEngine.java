@@ -10,6 +10,7 @@ import java.util.List;
  */
 public class HoldemEngine {
 
+    private static final int EQUITY_TRIALS = 200;
     private static final List<String> SUITS = List.of("S", "H", "D", "C");
     private static final List<String> RANKS = List.of(
             "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A");
@@ -56,38 +57,74 @@ public class HoldemEngine {
         };
     }
 
+    /**
+     * 庄家跟注决策：用种子派生的蒙特卡洛胜率对比底池赔率。
+     * 跟注所需最低胜率 = callAmount / (potBefore + callAmount + callAmount)，
+     * 只要胜率够就跟，不再使用固定牌力阈值，避免被“每街 2 倍加注”稳定剥削。
+     */
     public boolean shouldDealerCall(String serverSeedHex,
                                     String street,
+                                    List<String> deck,
                                     List<String> dealerCards,
                                     List<String> communityCards,
-                                    int multiplier) {
-        int roll = ProvableRandom.nextInt(serverSeedHex, "holdem:ai:" + street, 100);
-        if ("PREFLOP".equals(street) || communityCards.size() < 3) {
-            int strength = evaluator.preflopStrength(dealerCards);
-            int threshold = multiplier >= 2 ? 42 : 28;
-            int bluffCallChance = multiplier >= 2 ? 25 : 40;
-            return strength >= threshold || roll < bluffCallChance;
-        }
-
-        List<String> combined = new ArrayList<>(dealerCards.size() + communityCards.size());
-        combined.addAll(dealerCards);
-        combined.addAll(communityCards);
-        HoldemEvaluator.EvaluatedHand hand = evaluator.evaluateBest(combined);
-
-        if (hand.category().ordinal() >= HoldemEvaluator.HandCategory.TWO_PAIR.ordinal()) {
+                                    int potBefore,
+                                    int betAmount) {
+        if (betAmount <= 0) {
             return true;
         }
-        if (hand.category() == HoldemEvaluator.HandCategory.ONE_PAIR) {
-            if (multiplier == 1) {
-                return true;
+        long potAfterCall = (long) potBefore + (long) betAmount * 2L;
+        double requiredEquity = betAmount / (double) potAfterCall;
+        return estimateEquity(serverSeedHex, street, deck, dealerCards, communityCards) >= requiredEquity;
+    }
+
+    /**
+     * 蒙特卡洛胜率估算：对手底牌与后续公共牌都从未见牌中按 serverSeed 确定性抽取，
+     * 因此结算后任何人可用 serverSeed 复现同一决策。
+     */
+    public double estimateEquity(String serverSeedHex, String street, List<String> deck,
+                                 List<String> dealerCards, List<String> communityCards) {
+        List<String> unseen = new ArrayList<>(deck.size());
+        for (String card : deck) {
+            if (!dealerCards.contains(card) && !communityCards.contains(card)) {
+                unseen.add(card);
             }
-            int pairRank = hand.tiebreakers().get(0);
-            return pairRank >= 7 || roll < 65;
         }
-        // 高牌时参考庄家最大底牌与听花潜力
-        int maxHole = Math.max(evaluator.rankValue(dealerCards.get(0)), evaluator.rankValue(dealerCards.get(1)));
-        boolean suited = evaluator.suitOf(dealerCards.get(0)) == evaluator.suitOf(dealerCards.get(1));
-        int callChance = (maxHole >= 12 ? 32 : 16) + (suited ? 12 : 0) - (multiplier >= 2 ? 12 : 0);
-        return roll < callChance;
+        int boardNeeded = 5 - communityCards.size();
+        int wins = 0;
+        int ties = 0;
+        for (int trial = 0; trial < EQUITY_TRIALS; trial++) {
+            List<String> pool = new ArrayList<>(unseen);
+            String prefix = "holdem:eq:" + street + ":" + trial + ":";
+            String opponentOne = drawAt(pool, 0, serverSeedHex, prefix + "o0");
+            String opponentTwo = drawAt(pool, 1, serverSeedHex, prefix + "o1");
+            List<String> board = new ArrayList<>(5);
+            board.addAll(communityCards);
+            for (int i = 0; i < boardNeeded; i++) {
+                board.add(drawAt(pool, 2 + i, serverSeedHex, prefix + "b" + i));
+            }
+            List<String> dealerSeven = new ArrayList<>(7);
+            dealerSeven.addAll(dealerCards);
+            dealerSeven.addAll(board);
+            List<String> opponentSeven = new ArrayList<>(7);
+            opponentSeven.add(opponentOne);
+            opponentSeven.add(opponentTwo);
+            opponentSeven.addAll(board);
+            int cmp = evaluator.evaluateBest(dealerSeven).compareTo(evaluator.evaluateBest(opponentSeven));
+            if (cmp > 0) {
+                wins++;
+            } else if (cmp == 0) {
+                ties++;
+            }
+        }
+        return (wins + ties * 0.5d) / EQUITY_TRIALS;
+    }
+
+    private String drawAt(List<String> pool, int index, String serverSeedHex, String context) {
+        int offset = ProvableRandom.nextInt(serverSeedHex, context, pool.size() - index);
+        int pickedIndex = index + offset;
+        String picked = pool.get(pickedIndex);
+        pool.set(pickedIndex, pool.get(index));
+        pool.set(index, picked);
+        return picked;
     }
 }

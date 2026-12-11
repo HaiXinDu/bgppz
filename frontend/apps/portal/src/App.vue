@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { WzCoinBadge, WzIcon, type IconName } from '@wz/ui'
+import { WzCoinBadge, WzComplianceNotice, WzIcon, type IconName } from '@wz/ui'
 import { authState, clearSession, isLoggedIn } from './lib/auth'
 
 const route = useRoute()
@@ -187,6 +187,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
     <main class="shell-main">
       <router-view />
     </main>
+
+    <WzComplianceNotice />
   </div>
 </template>
 
@@ -222,7 +224,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   width: min(1180px, 100%);
   flex: 1;
   margin: 0 auto;
-  padding: 0 24px 56px;
+  padding: 0 24px calc(78px + env(safe-area-inset-bottom, 0px));
 }
 
 .brand {
@@ -540,6 +542,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 @media (max-width: 820px) {
   .nav-inner, .shell-main { padding-left: 16px; padding-right: 16px; }
+  .shell-main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
   .links, .nav-user > .nav-btn { display: none; }
   .burger { display: grid; }
   .mobile-panel {

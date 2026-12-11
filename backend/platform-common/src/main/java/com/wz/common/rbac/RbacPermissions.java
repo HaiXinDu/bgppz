@@ -19,6 +19,8 @@ public final class RbacPermissions {
     public static final String USER_ROLE = "user:role";
     public static final String TABLE_READ = "table:read";
     public static final String TABLE_DISSOLVE = "table:dissolve";
+    public static final String RECHARGE_READ = "recharge:read";
+    public static final String RECHARGE_MANAGE = "recharge:manage";
     public static final String SYSTEM_INFO = "system:info";
     public static final String SYSTEM_CONFIG = "system:config";
     public static final String ROLE_MANAGE = "role:manage";

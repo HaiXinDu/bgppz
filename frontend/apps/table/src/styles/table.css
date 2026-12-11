@@ -2,7 +2,7 @@
   width: min(1380px, 100%);
   min-height: 100dvh;
   margin: 0 auto;
-  padding: 12px 20px 18px;
+  padding: 12px 20px calc(78px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -141,6 +141,6 @@
 
 @media (max-width: 640px) {
   .table-app {
-    padding: 8px 10px 14px;
+    padding: 8px 10px calc(84px + env(safe-area-inset-bottom, 0px));
   }
 }

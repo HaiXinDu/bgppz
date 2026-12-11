@@ -12,6 +12,10 @@ import org.springframework.stereotype.Component;
 public class RechargeProperties {
 
     private boolean enabled = false;
+    private boolean manualEnabled = true;
+    private boolean customEnabled = true;
+    private int customMinFen = 100;
+    private int customMaxFen = 1_000_000;
     private String apiBaseUrl = "http://10.1.16.29:5173";
     private String payBaseUrl = "http://10.1.16.29:5173";
     private String appId = "";
@@ -25,6 +29,9 @@ public class RechargeProperties {
         if (enabled && (isBlank(appId) || isBlank(appSecret))) {
             throw new IllegalStateException("充值已开启，但缺少 PARTNER_APP_ID 或 PARTNER_APP_SECRET");
         }
+        if (customEnabled && (customMinFen <= 0 || customMaxFen < customMinFen)) {
+            throw new IllegalStateException("自定义充值金额区间配置不合法");
+        }
     }
 
     private static boolean isBlank(String value) {
@@ -37,6 +44,38 @@ public class RechargeProperties {
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public boolean isManualEnabled() {
+        return manualEnabled;
+    }
+
+    public void setManualEnabled(boolean manualEnabled) {
+        this.manualEnabled = manualEnabled;
+    }
+
+    public boolean isCustomEnabled() {
+        return customEnabled;
+    }
+
+    public void setCustomEnabled(boolean customEnabled) {
+        this.customEnabled = customEnabled;
+    }
+
+    public int getCustomMinFen() {
+        return customMinFen;
+    }
+
+    public void setCustomMinFen(int customMinFen) {
+        this.customMinFen = customMinFen;
+    }
+
+    public int getCustomMaxFen() {
+        return customMaxFen;
+    }
+
+    public void setCustomMaxFen(int customMaxFen) {
+        this.customMaxFen = customMaxFen;
     }
 
     public String getApiBaseUrl() {

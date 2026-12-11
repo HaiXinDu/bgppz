@@ -33,8 +33,16 @@ platform:
     scheduler-enabled: ${ROULETTE_SCHEDULER_ENABLED:true}
   mahjong:
     scheduler-enabled: ${MAHJONG_SCHEDULER_ENABLED:true}
+  holdem:
+    rake-percent: ${HOLDEM_RAKE_PERCENT:5}
+    min-hand-interval-ms: ${HOLDEM_MIN_HAND_INTERVAL_MS:3000}
+    max-hands-per-minute: ${HOLDEM_MAX_HANDS_PER_MINUTE:20}
   recharge:
     enabled: ${RECHARGE_ENABLED:false}
+    manual-enabled: ${RECHARGE_MANUAL_ENABLED:true}
+    custom-enabled: ${RECHARGE_CUSTOM_ENABLED:true}
+    custom-min-fen: ${RECHARGE_CUSTOM_MIN_FEN:100}
+    custom-max-fen: ${RECHARGE_CUSTOM_MAX_FEN:1000000}
     api-base-url: ${PARTNER_API_BASE_URL:http://10.1.16.29:5173}
     pay-base-url: ${PARTNER_PAY_BASE_URL:http://10.1.16.29:5173}
     app-id: ${PARTNER_APP_ID:}
@@ -42,6 +50,9 @@ platform:
     callback-url: ${PARTNER_CALLBACK_URL:http://127.0.0.1:8081/api/recharge/callback}
     return-url: "${PARTNER_RETURN_URL:http://127.0.0.1:5173/#/recharge}"
     timeout-ms: ${PARTNER_TIMEOUT_MS:5000}
+  open-api:
+    enabled: ${OPEN_API_ENABLED:false}
+    apps: {}
   deal:
     kill-switch: ${DEAL_POLICY_ENABLED:true}
   room:
