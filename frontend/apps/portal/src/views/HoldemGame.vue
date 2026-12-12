@@ -300,6 +300,7 @@ onMounted(loadInitial)
                   size="md"
                   :highlight="dealerHighlightSet.has(c)"
                   highlight-tone="gold"
+                  :style="{ animationDelay: `${idx * 90}ms` }"
                 />
               </template>
               <div v-else class="empty-slot">等待开局</div>
@@ -320,6 +321,7 @@ onMounted(loadInitial)
                   size="md"
                   :highlight="boardHighlightSet.has(c)"
                   :highlight-tone="boardHighlightTone"
+                  :style="{ animationDelay: `${idx * 80}ms` }"
                 />
                 <div v-else class="card-placeholder">
                   {{ idx < 3 ? '翻牌' : idx === 3 ? '转牌' : '河牌' }}
@@ -361,6 +363,7 @@ onMounted(loadInitial)
                     size="md"
                     :highlight="playerHighlightSet.has(c)"
                     :highlight-tone="boardHighlightTone"
+                    :style="{ animationDelay: `${idx * 100}ms` }"
                   />
                 </div>
               </template>
@@ -466,14 +469,13 @@ onMounted(loadInitial)
 }
 
 .poker-rail {
-  padding: 12px;
-  border-radius: 48px;
-  border: 1px solid rgba(245, 196, 105, 0.24);
-  background: linear-gradient(155deg, #43271a 0%, #24130b 48%, #150b07 100%);
+  padding: 8px;
+  border-radius: 28px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
+  background: linear-gradient(165deg, #1a1f1d 0%, #111614 58%, #0b0f0e 100%);
   box-shadow:
-    inset 0 2px 3px rgba(255, 224, 178, 0.14),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
-    0 24px 56px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 44px rgba(0, 0, 0, 0.5);
 }
 
 .poker-arena {
@@ -481,16 +483,13 @@ onMounted(loadInitial)
   flex-direction: column;
   gap: 16px;
   padding: 22px 28px 26px;
-  border-radius: 38px;
-  border: 1px solid rgba(245, 196, 105, 0.28);
+  border-radius: 22px;
+  border: 1px solid rgba(245, 196, 105, 0.16);
   background:
-    radial-gradient(640px 280px at 50% 42%, rgba(42, 184, 122, 0.25), transparent 72%),
-    radial-gradient(960px 520px at 50% 50%, rgba(16, 74, 49, 0.56), transparent 82%),
-    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
-    linear-gradient(175deg, #0c2c1f 0%, #071710 100%);
-  box-shadow:
-    inset 0 0 0 1px rgba(245, 196, 105, 0.1),
-    inset 0 22px 54px rgba(0, 0, 0, 0.42);
+    radial-gradient(720px 300px at 50% 38%, rgba(60, 124, 96, 0.18), transparent 74%),
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.01) 0 1px, transparent 1px 4px),
+    linear-gradient(175deg, #132a21 0%, #0d1d16 58%, #0a1511 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .top-strip {
@@ -510,18 +509,18 @@ onMounted(loadInitial)
 .street-pill {
   padding: 4px 11px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(4, 12, 9, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(4, 12, 9, 0.36);
   color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 600;
+  transition: color var(--dur-base) ease, border-color var(--dur-base) ease, background var(--dur-base) ease;
 }
 
 .street-pill.on {
-  border-color: var(--accent-gold-hi);
-  background: rgba(245, 196, 105, 0.2);
+  border-color: rgba(245, 196, 105, 0.5);
+  background: rgba(245, 196, 105, 0.12);
   color: var(--accent-gold-hi);
-  box-shadow: 0 0 14px rgba(245, 196, 105, 0.2);
 }
 
 .pot-medallion {
@@ -530,11 +529,10 @@ onMounted(loadInitial)
   gap: 7px;
   padding: 6px 14px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(245, 196, 105, 0.45);
-  background: radial-gradient(circle at 30% 0%, rgba(245, 196, 105, 0.22), rgba(6, 16, 12, 0.72));
+  border: 1px solid rgba(245, 196, 105, 0.28);
+  background: rgba(6, 16, 12, 0.55);
   color: var(--accent-gold-hi);
   font-size: 12.5px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
 .pot-medallion em {
@@ -557,7 +555,7 @@ onMounted(loadInitial)
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: rgba(240, 245, 242, 0.7);
+  color: rgba(213, 224, 219, 0.66);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -565,10 +563,9 @@ onMounted(loadInitial)
 
 .board-stage {
   padding: 16px 18px;
-  border-radius: 26px;
-  border: 1px solid rgba(245, 196, 105, 0.2);
-  background: radial-gradient(480px 140px at 50% 50%, rgba(46, 229, 157, 0.08), rgba(4, 12, 9, 0.34));
-  box-shadow: inset 0 6px 18px rgba(0, 0, 0, 0.32);
+  border-radius: 16px;
+  border: 1px solid rgba(245, 196, 105, 0.12);
+  background: rgba(4, 12, 9, 0.28);
 }
 
 .board-label {
@@ -576,7 +573,7 @@ onMounted(loadInitial)
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
-  color: rgba(245, 196, 105, 0.55);
+  color: rgba(245, 196, 105, 0.46);
   font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.14em;
@@ -598,19 +595,19 @@ onMounted(loadInitial)
 }
 
 .hero-card-tilt {
-  transition: transform 200ms var(--ease-snappy);
+  transition: transform var(--dur-base) var(--ease-snappy);
 }
 
 .hero-card-tilt.tilt-l {
-  transform: rotate(-3deg);
+  transform: rotate(-2.5deg);
 }
 
 .hero-card-tilt.tilt-r {
-  transform: rotate(3deg);
+  transform: rotate(2.5deg);
 }
 
 .hero-card-tilt:hover {
-  transform: translateY(-6px) rotate(0deg);
+  transform: translateY(-5px) rotate(0deg);
 }
 
 .card-placeholder {
@@ -619,8 +616,8 @@ onMounted(loadInitial)
   display: grid;
   place-items: center;
   border-radius: 10px;
-  border: 1.5px dashed rgba(245, 196, 105, 0.24);
-  background: rgba(4, 12, 9, 0.24);
+  border: 1.5px dashed rgba(245, 196, 105, 0.16);
+  background: rgba(4, 12, 9, 0.2);
   color: var(--text-muted);
   font-size: 11px;
 }
@@ -629,7 +626,7 @@ onMounted(loadInitial)
   width: 100%;
   padding: 26px 12px;
   border-radius: 14px;
-  border: 1.5px dashed rgba(245, 196, 105, 0.2);
+  border: 1.5px dashed rgba(245, 196, 105, 0.14);
   color: var(--text-muted);
   text-align: center;
   font-size: 12px;
@@ -644,8 +641,9 @@ onMounted(loadInitial)
   padding: 12px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
-  background: rgba(6, 14, 11, 0.78);
+  background: rgba(6, 14, 11, 0.6);
   font-size: 13px;
+  animation: wz-stage-in 260ms var(--ease-snappy) both;
 }
 
 .outcome-bar.win { border-color: var(--border-win); background: var(--accent-win-soft); color: var(--accent-win); }
@@ -657,8 +655,8 @@ onMounted(loadInitial)
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(245, 196, 105, 0.14);
+  padding-top: 14px;
+  border-top: 1px solid rgba(245, 196, 105, 0.1);
 }
 
 .act-row {
@@ -756,13 +754,13 @@ onMounted(loadInitial)
 
 @media (max-width: 680px) {
   .poker-rail {
-    padding: 5px;
-    border-radius: 26px;
+    padding: 4px;
+    border-radius: 18px;
   }
 
   .poker-arena {
     padding: 16px;
-    border-radius: 22px;
+    border-radius: 16px;
   }
 
   .card-placeholder {

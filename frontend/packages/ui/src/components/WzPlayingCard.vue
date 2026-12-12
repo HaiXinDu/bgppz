@@ -93,7 +93,7 @@ const parsed = computed(() => {
     0 3px 0 #c6c8ba,
     0 12px 24px rgba(0, 0, 0, 0.45);
   user-select: none;
-  animation: wz-card-deal 260ms var(--ease-snappy);
+  animation: wz-deal-in 300ms var(--ease-snappy) both;
 }
 
 .wz-pcard::before {
@@ -257,6 +257,7 @@ const parsed = computed(() => {
     0 0 0 2px rgba(245, 196, 105, 0.72),
     0 14px 28px rgba(245, 196, 105, 0.34);
   transform: translateY(-6px);
+  transition: transform var(--dur-base) var(--ease-snappy), box-shadow var(--dur-base) ease;
 }
 
 .wz-pcard.is-hi-win {
@@ -284,6 +285,7 @@ const parsed = computed(() => {
   font-size: 10px;
   font-weight: 800;
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.5);
+  animation: wz-reveal-pop 320ms var(--ease-snappy) both;
 }
 
 @media (max-width: 600px) {

@@ -6,6 +6,7 @@ import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,7 +27,7 @@ import java.util.Optional;
 @Service
 public class LotteryService {
 
-    public static final String GAME_CODE = "lottery";
+    public static final String GAME_CODE = GameCodes.LOTTERY;
     private static final Logger log = LoggerFactory.getLogger(LotteryService.class);
     private static final DateTimeFormatter ISSUE_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
 

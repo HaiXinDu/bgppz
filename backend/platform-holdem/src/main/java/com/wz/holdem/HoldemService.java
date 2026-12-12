@@ -6,6 +6,7 @@ import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +23,7 @@ import java.util.Optional;
 @Service
 public class HoldemService {
 
-    public static final String GAME_CODE = "holdem";
+    public static final String GAME_CODE = GameCodes.HOLDEM;
     private static final List<Integer> DEFAULT_ANTES = List.of(10, 20, 50, 100, 200, 500);
 
     private final HoldemEngine engine;

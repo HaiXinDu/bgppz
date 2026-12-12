@@ -651,7 +651,7 @@ onUnmounted(() => {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   text-align: center;
 }
-.win-num { font-size: 28px; font-weight: 800; line-height: 1; }
+.win-num { font-size: 28px; font-weight: 800; line-height: 1; animation: wz-reveal-pop 460ms var(--ease-snappy) both; }
 .win-num.red { color: var(--accent-loss); }
 .win-num.green { color: var(--accent-win); }
 .win-num.black { color: var(--text-primary); }
@@ -665,6 +665,10 @@ onUnmounted(() => {
 .rc.green { color: var(--accent-win); }
 .road-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
 .road-dot { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; font-size: 11px; font-weight: 700; color: #fff; }
+.road-dots .road-dot { animation: wz-reveal-pop 320ms var(--ease-snappy) both; }
+.road-dots .road-dot:first-child { animation-delay: 0ms; }
+.road-dots .road-dot:nth-child(2) { animation-delay: 40ms; }
+.road-dots .road-dot:nth-child(3) { animation-delay: 80ms; }
 .road-dot.red { background: #b12936; }
 .road-dot.black { background: #1e2934; border: 1px solid var(--border-default); }
 .road-dot.green { background: #166546; }
@@ -703,7 +707,7 @@ onUnmounted(() => {
 .num-cell.hit, .zero-cell.hit, .outside-cell.hit {
   border-color: var(--accent-gold-hi);
   box-shadow: 0 0 0 2.5px rgba(245, 196, 105, 0.8), 0 0 22px rgba(245, 196, 105, 0.48);
-  animation: wz-win-burst 1.2s ease infinite;
+  animation: wz-win-burst 1.2s ease 1;
 }
 .num-cell.mine, .zero-cell.mine, .outside-cell.mine { border-color: var(--accent-gold); }
 .cell-tot, .cell-me { font-size: 9.5px; color: var(--accent-gold-hi); }

@@ -3,6 +3,7 @@ package com.wz.score;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
+import com.wz.score.game.GameCodes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,8 +27,8 @@ public class CoinService implements CoinLedger {
 
     private static final Logger log = LoggerFactory.getLogger(CoinService.class);
     private static final String GLOBAL_BOARD = "global";
-    private static final String DDZZ_GAME = "ddzz";
-    private static final String PLATFORM_GAME = "platform";
+    private static final String DDZZ_GAME = GameCodes.DDZZ;
+    private static final String PLATFORM_GAME = GameCodes.PLATFORM;
 
     private final JdbcTemplate jdbcTemplate;
     private final SnowflakeIdGenerator idGenerator;

@@ -5,6 +5,7 @@ import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,7 +19,7 @@ import java.util.Optional;
 @Service
 public class SlotService {
 
-    public static final String GAME_CODE = "slot";
+    public static final String GAME_CODE = GameCodes.SLOT;
     private static final List<Integer> DEFAULT_PRESETS = List.of(10, 25, 50, 100, 250, 500, 1000);
 
     private final SlotEngine engine;

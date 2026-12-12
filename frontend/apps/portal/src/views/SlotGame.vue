@@ -85,6 +85,7 @@ const grid = ref<string[][]>([
   ['LEMON', 'CLOVER', 'CHERRY']
 ])
 const spinningCols = ref([false, false, false])
+const settledCols = ref([false, false, false])
 const spinning = ref(false)
 const turbo = ref(false)
 const lastResult = ref<SlotSpinResponse | null>(null)
@@ -165,6 +166,7 @@ async function spin() {
   spinning.value = true
   lastResult.value = null
   spinningCols.value = [true, true, true]
+  settledCols.value = [false, false, false]
 
   try {
     const result = await http<SlotSpinResponse>('/api/slot/spin', {
@@ -174,6 +176,7 @@ async function spin() {
     if (turbo.value) {
       grid.value = result.grid
       spinningCols.value = [false, false, false]
+      settledCols.value = [true, true, true]
       finishSpin(result)
       return
     }
@@ -186,11 +189,15 @@ async function spin() {
         const cols = [...spinningCols.value]
         cols[col] = false
         spinningCols.value = cols
+        const settled = [...settledCols.value]
+        settled[col] = true
+        settledCols.value = settled
         if (col === 2) finishSpin(result)
       }, delay)
     })
   } catch (e) {
     spinningCols.value = [false, false, false]
+    settledCols.value = [false, false, false]
     spinning.value = false
     error.value = e instanceof ApiError ? e.message : '旋转失败，请稍后重试'
   }
@@ -261,9 +268,15 @@ onUnmounted(clearTimers)
                   `sym-${cell.toLowerCase()}`,
                   {
                     spinning: spinningCols[cIdx],
+                    landed: settledCols[cIdx] && !spinningCols[cIdx],
                     hit: winningCellSet.has(`${rIdx}-${cIdx}`)
                   }
                 ]"
+                :style="
+                  winningCellSet.has(`${rIdx}-${cIdx}`)
+                    ? { animationDelay: `${(rIdx * 3 + cIdx) * 55}ms` }
+                    : undefined
+                "
               >
                 <span class="cell-medallion">
                   <span class="cell-emoji">{{ iconOf(cell) }}</span>
@@ -278,7 +291,7 @@ onUnmounted(clearTimers)
           <strong class="tabular">
             {{ lastResult.payoutAmount > 0 ? `中奖 +${lastResult.payoutAmount} 蛙币（×${lastResult.multiplier}）` : '未连线中奖，再转一次' }}
           </strong>
-          <div v-if="lastResult.winLines.length" class="win-chips">
+          <div v-if="lastResult.winLines.length" class="win-chips wz-stagger">
             <span v-for="line in lastResult.winLines" :key="line.lineIndex" class="tabular">
               {{ line.lineName }} · {{ labelOf(line.symbol) }} +{{ line.payout }}
             </span>
@@ -381,68 +394,70 @@ onUnmounted(clearTimers)
 </template>
 
 <style scoped>
+/* 深灰机箱：单层柔和投影，金色只作为细线点缀 */
 .cabinet-frame {
-  padding: 12px;
-  border-radius: 30px;
-  border: 1.5px solid rgba(245, 196, 105, 0.34);
-  background: linear-gradient(155deg, #2d2318 0%, #16141a 46%, #0b0e14 100%);
-  box-shadow:
-    inset 0 2px 3px rgba(255, 224, 178, 0.16),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
-    0 24px 56px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: linear-gradient(180deg, #17191c 0%, #101214 100%);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.4);
+  animation: wz-stage-in 380ms var(--ease-snappy) both;
 }
 
+/* 跑马灯收敛为一条窄标牌，灯泡默认静态，仅中奖时有限次闪烁 */
 .slot-marquee {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-  padding: 10px 16px;
-  border-radius: 18px;
-  border: 1px solid rgba(245, 196, 105, 0.42);
-  background:
-    radial-gradient(320px 60px at 50% 50%, rgba(245, 196, 105, 0.22), rgba(20, 14, 10, 0.92));
-  box-shadow: inset 0 1px 0 rgba(255, 232, 168, 0.25), 0 6px 18px rgba(0, 0, 0, 0.45);
+  justify-content: center;
+  gap: 14px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 196, 105, 0.12);
+  background: rgba(0, 0, 0, 0.22);
+  transition: border-color var(--dur-base) ease;
 }
 
 .slot-marquee.won {
-  border-color: var(--accent-gold-hi);
-  animation: wz-win-burst 1.2s ease infinite;
+  border-color: rgba(245, 196, 105, 0.4);
+  animation: wz-win-burst 1.2s ease 1;
 }
 
 .marquee-title {
-  color: var(--accent-gold-hi);
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 0.18em;
-  text-shadow: 0 0 14px rgba(245, 196, 105, 0.6);
+  color: rgba(245, 196, 105, 0.72);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
   text-align: center;
+  white-space: nowrap;
 }
 
 .bulb-row {
   display: flex;
-  gap: 6px;
+  gap: 5px;
 }
 
 .bulb {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: #ffe396;
-  animation: wz-marquee-blink 1.1s infinite ease-in-out;
+  background: rgba(245, 196, 105, 0.5);
+}
+
+.slot-marquee.won .bulb {
+  animation: wz-marquee-blink 900ms ease-in-out 2;
 }
 
 .slot-cabinet {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 20px 22px 22px;
-  border-radius: 22px;
-  border: 1px solid rgba(245, 196, 105, 0.2);
-  background:
-    radial-gradient(520px 260px at 50% 0%, rgba(245, 196, 105, 0.1), transparent 70%),
-    linear-gradient(170deg, #161f29, #0b1016);
+  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  background: linear-gradient(180deg, #101316 0%, #0b0d0f 100%);
 }
 
 .machine-top {
@@ -458,58 +473,60 @@ onUnmounted(clearTimers)
 }
 
 .led {
-  padding: 4px 10px;
+  padding: 3px 9px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-inset);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 800;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  transition: color var(--dur-base) ease, border-color var(--dur-base) ease, background var(--dur-base) ease;
 }
 
 .led.lit {
-  border-color: var(--accent-gold-hi);
-  background: rgba(245, 196, 105, 0.24);
+  border-color: rgba(245, 196, 105, 0.45);
+  background: rgba(245, 196, 105, 0.1);
   color: var(--accent-gold-hi);
-  box-shadow: 0 0 14px rgba(245, 196, 105, 0.45);
 }
 
 .turbo-switch {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 11px;
+  padding: 3px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  color: var(--accent-gold-hi);
-  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.turbo-switch:hover {
+  color: var(--accent-gold-hi);
+  border-color: rgba(245, 196, 105, 0.35);
 }
 
 .turbo-switch input { accent-color: var(--accent-gold); }
 
-/* 3D 圆柱转鼓视窗 */
+/* 转鼓视窗：单一深色底面 + 上下渐隐，取消厚重金边 */
 .reel-bezel {
   position: relative;
   overflow: hidden;
-  padding: 14px;
-  border-radius: 22px;
-  border: 2.5px solid rgba(245, 196, 105, 0.36);
-  background: #06090e;
-  box-shadow:
-    inset 0 16px 36px rgba(0, 0, 0, 0.85),
-    inset 0 -16px 36px rgba(0, 0, 0, 0.85),
-    0 8px 24px rgba(0, 0, 0, 0.5);
-  transition: border-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: #07090b;
+  box-shadow: inset 0 14px 30px rgba(0, 0, 0, 0.6), inset 0 -14px 30px rgba(0, 0, 0, 0.6);
+  transition: border-color var(--dur-base) ease;
 }
 
 .reel-bezel.won {
-  border-color: var(--accent-gold-hi);
-  box-shadow:
-    0 0 40px rgba(245, 196, 105, 0.32),
-    inset 0 12px 32px rgba(0, 0, 0, 0.72);
+  border-color: rgba(245, 196, 105, 0.42);
+  animation: wz-win-burst 1.4s ease 1;
 }
 
 .reel-drum-shade {
@@ -518,10 +535,10 @@ onUnmounted(clearTimers)
   z-index: 2;
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.42) 0%,
-    transparent 18%,
-    transparent 82%,
-    rgba(0, 0, 0, 0.46) 100%
+    rgba(0, 0, 0, 0.32) 0%,
+    transparent 16%,
+    transparent 84%,
+    rgba(0, 0, 0, 0.34) 100%
   );
   pointer-events: none;
 }
@@ -531,84 +548,92 @@ onUnmounted(clearTimers)
   z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .reel-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 6px;
 }
 
+/* 低饱和象牙格面，去掉多层高光，只留一道顶部细光 */
 .reel-cell {
-  min-height: 112px;
+  position: relative;
+  min-height: 104px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  border-radius: 14px;
-  border: 1px solid rgba(35, 32, 24, 0.16);
-  background: linear-gradient(180deg, #eae3cf 0%, #fffdf6 28%, #fffdf6 72%, #dfd6bc 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 4px 12px rgba(0, 0, 0, 0.45);
-  transition: transform var(--dur-fast) var(--ease-snappy), box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  gap: 5px;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  background: linear-gradient(180deg, #e9e4d6 0%, #f4f1e8 50%, #e2dccd 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .reel-cell.sym-wild {
-  background: linear-gradient(180deg, #fce29c 0%, #fff7df 35%, #f7cf73 100%);
+  background: linear-gradient(180deg, #f0e2bd 0%, #f6ecd2 50%, #e6d5ab 100%);
 }
 .reel-cell.sym-seven {
-  background: linear-gradient(180deg, #ffd4d8 0%, #fff5f6 35%, #f8bfc5 100%);
+  background: linear-gradient(180deg, #ecdedd 0%, #f6eeed 50%, #e2d1d0 100%);
 }
 .reel-cell.sym-diamond {
-  background: linear-gradient(180deg, #d3ecff 0%, #f4faff 35%, #badfff 100%);
+  background: linear-gradient(180deg, #dfe6ec 0%, #eef2f6 50%, #d7dfe6 100%);
 }
 
 .reel-cell.spinning {
   animation: wz-reel-spin 180ms ease-in-out infinite;
 }
 
+/* 每列停下时格面轻轻落定，形成逐列减速的节奏 */
+.reel-cell.landed {
+  animation: wz-reveal-pop 260ms var(--ease-snappy) both;
+}
+
+/* 命中：一圈克制的金线 + 单层柔光，不再叠双环 */
 .reel-cell.hit {
-  border-color: var(--accent-gold-hi);
+  border-color: var(--accent-gold);
   box-shadow:
-    0 0 0 2.5px var(--accent-gold-hi),
-    0 0 28px rgba(245, 196, 105, 0.55);
-  transform: scale(1.04);
+    0 0 0 1.5px var(--accent-gold),
+    0 6px 18px rgba(245, 196, 105, 0.22);
   z-index: 3;
+  animation: wz-reveal-pop 420ms var(--ease-snappy) both;
 }
 
 .cell-medallion {
-  width: 54px;
-  height: 54px;
+  width: 50px;
+  height: 50px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.9), rgba(210, 195, 165, 0.35));
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.12), 0 3px 8px rgba(0, 0, 0, 0.12);
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.7), rgba(210, 195, 165, 0.18));
 }
 
-.cell-emoji { font-size: 36px; line-height: 1; }
-.cell-label { color: #3d3528; font-size: 11px; font-weight: 800; letter-spacing: 0.04em; }
+.cell-emoji { font-size: 33px; line-height: 1; }
+.cell-label { color: #4a4335; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; }
 
 .win-banner {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 13px 16px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-inset);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-secondary);
   text-align: center;
+  font-size: 13px;
+  animation: wz-stage-in 260ms var(--ease-snappy) both;
 }
 
 .win-banner.win {
-  border-color: var(--border-win);
+  border-color: rgba(46, 229, 157, 0.32);
   background: var(--accent-win-soft);
   color: var(--accent-win);
-  animation: wz-win-burst 1.4s ease;
+  animation: wz-reveal-pop 420ms var(--ease-snappy) both;
 }
 
 .win-chips {
@@ -621,10 +646,10 @@ onUnmounted(clearTimers)
 .win-chips span {
   padding: 2px 9px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-gold);
-  background: rgba(245, 196, 105, 0.14);
+  border: 1px solid rgba(245, 196, 105, 0.24);
+  background: transparent;
   color: var(--accent-gold-hi);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 

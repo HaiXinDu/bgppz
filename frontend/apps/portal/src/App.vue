@@ -185,7 +185,11 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
     </Transition>
 
     <main class="shell-main">
-      <router-view />
+      <router-view v-slot="{ Component }">
+        <Transition name="page" mode="out-in">
+          <component :is="Component" />
+        </Transition>
+      </router-view>
     </main>
 
     <WzComplianceNotice />
@@ -539,6 +543,12 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 .drop-enter-active, .drop-leave-active { transition: opacity 150ms ease, transform 150ms var(--ease-snappy); }
 .drop-enter-from, .drop-leave-to { opacity: 0; transform: translateY(-6px); }
+
+/* 路由切换：短促淡出淡入，不拖慢进桌速度 */
+.page-enter-active { transition: opacity 200ms ease, transform 220ms var(--ease-snappy); }
+.page-leave-active { transition: opacity 120ms ease, transform 120ms ease; }
+.page-enter-from { opacity: 0; transform: translateY(8px); }
+.page-leave-to { opacity: 0; transform: translateY(-4px); }
 
 @media (max-width: 820px) {
   .nav-inner, .shell-main { padding-left: 16px; padding-right: 16px; }

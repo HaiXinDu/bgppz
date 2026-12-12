@@ -6,6 +6,7 @@ import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,7 +28,7 @@ import java.util.Optional;
 @Service
 public class RouletteService {
 
-    public static final String GAME_CODE = "roulette";
+    public static final String GAME_CODE = GameCodes.ROULETTE;
     private static final Logger log = LoggerFactory.getLogger(RouletteService.class);
     private static final DateTimeFormatter ROUND_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final List<Integer> DEFAULT_CHIPS = List.of(10, 50, 100, 200, 500, 1000);

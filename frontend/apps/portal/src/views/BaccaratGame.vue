@@ -340,6 +340,7 @@ onMounted(loadInitial)
                     :code="c"
                     size="sm"
                     :badge="idx === 2 ? '补' : ''"
+                    :style="{ animationDelay: `${idx * 70}ms` }"
                   />
                 </template>
                 <span v-else class="wait-hint">等待发牌</span>
@@ -363,6 +364,7 @@ onMounted(loadInitial)
                     :code="c"
                     size="sm"
                     :badge="idx === 2 ? '补' : ''"
+                    :style="{ animationDelay: `${140 + idx * 70}ms` }"
                   />
                 </template>
                 <span v-else class="wait-hint">等待发牌</span>
@@ -551,14 +553,13 @@ onMounted(loadInitial)
 }
 
 .table-rail {
-  padding: 10px;
-  border-radius: 36px;
-  border: 1px solid rgba(245, 196, 105, 0.24);
-  background: linear-gradient(155deg, #43271a 0%, #24130b 48%, #150b07 100%);
+  padding: 7px;
+  border-radius: 24px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
+  background: linear-gradient(165deg, #1a1f1d 0%, #111614 58%, #0b0f0e 100%);
   box-shadow:
-    inset 0 2px 3px rgba(255, 224, 178, 0.14),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
-    0 24px 56px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 44px rgba(0, 0, 0, 0.5);
 }
 
 .bacc-arena {
@@ -566,16 +567,13 @@ onMounted(loadInitial)
   flex-direction: column;
   gap: 16px;
   padding: 22px 26px 24px;
-  border-radius: 28px;
-  border: 1px solid rgba(245, 196, 105, 0.28);
+  border-radius: 18px;
+  border: 1px solid rgba(245, 196, 105, 0.16);
   background:
-    radial-gradient(660px 280px at 50% 24%, rgba(42, 184, 122, 0.25), transparent 70%),
-    radial-gradient(960px 520px at 50% 50%, rgba(16, 74, 49, 0.56), transparent 82%),
-    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
-    linear-gradient(175deg, #0c2c1f 0%, #071710 100%);
-  box-shadow:
-    inset 0 0 0 1px rgba(245, 196, 105, 0.1),
-    inset 0 22px 54px rgba(0, 0, 0, 0.42);
+    radial-gradient(720px 300px at 50% 18%, rgba(60, 124, 96, 0.18), transparent 72%),
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.01) 0 1px, transparent 1px 4px),
+    linear-gradient(175deg, #132a21 0%, #0d1d16 58%, #0a1511 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .arena-top {
@@ -583,7 +581,7 @@ onMounted(loadInitial)
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  color: rgba(240, 245, 242, 0.6);
+  color: rgba(213, 224, 219, 0.52);
   font-size: 11px;
   letter-spacing: 0.06em;
 }
@@ -596,15 +594,16 @@ onMounted(loadInitial)
 
 .hand-cushion {
   padding: 14px 16px;
-  border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.04), rgba(4, 12, 9, 0.42));
-  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(4, 12, 9, 0.28);
+  transition: border-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
 }
 
 .hand-cushion.winner {
-  border-color: rgba(245, 196, 105, 0.72);
-  box-shadow: 0 0 32px rgba(245, 196, 105, 0.24);
+  border-color: rgba(245, 196, 105, 0.5);
+  box-shadow: 0 0 0 1px rgba(245, 196, 105, 0.16), 0 8px 24px rgba(0, 0, 0, 0.32);
+  animation: wz-turn-glow 1.6s ease 2;
 }
 
 .hand-head {
@@ -650,22 +649,24 @@ onMounted(loadInitial)
   padding: 12px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
-  background: rgba(6, 14, 11, 0.78);
+  background: rgba(6, 14, 11, 0.6);
   font-size: 13px;
+  animation: wz-stage-in 260ms var(--ease-snappy) both;
 }
 
 .result-ribbon.win { border-color: var(--border-win); background: var(--accent-win-soft); color: var(--accent-win); }
 .result-ribbon.burst { animation: wz-win-burst 1.4s ease; }
 .result-ribbon.loss { border-color: var(--border-loss); background: var(--accent-loss-soft); color: #ff9ba4; }
 
+/* 下注区：只保留极细金线，作为牌桌内的次级操作层 */
 .bet-mat {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border-radius: 20px;
-  border: 1.5px solid rgba(245, 196, 105, 0.3);
-  background: rgba(4, 14, 10, 0.34);
+  border-radius: 14px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
+  background: rgba(4, 12, 9, 0.24);
 }
 
 .mat-top {
@@ -689,9 +690,9 @@ onMounted(loadInitial)
   gap: 4px;
   min-height: 70px;
   padding: 10px;
-  border-radius: 14px;
-  border: 1px solid rgba(245, 196, 105, 0.24);
-  background: rgba(6, 18, 13, 0.45);
+  border-radius: 12px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
+  background: rgba(6, 18, 13, 0.34);
   color: var(--text-primary);
   cursor: pointer;
   transition: transform var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) ease, background var(--dur-fast) ease;
@@ -702,27 +703,32 @@ onMounted(loadInitial)
 }
 
 .bet-spot.main.player {
-  border-color: rgba(91, 184, 255, 0.42);
-  background: radial-gradient(circle at 50% 25%, rgba(45, 128, 196, 0.28), rgba(22, 62, 96, 0.28));
+  border-color: rgba(91, 184, 255, 0.28);
+  background: rgba(45, 128, 196, 0.1);
 }
 
 .bet-spot.main.banker {
-  border-color: rgba(255, 93, 108, 0.42);
-  background: radial-gradient(circle at 50% 25%, rgba(196, 48, 64, 0.28), rgba(96, 22, 32, 0.28));
+  border-color: rgba(255, 93, 108, 0.28);
+  background: rgba(196, 48, 64, 0.1);
 }
 
 .bet-spot.tie {
-  border-color: rgba(46, 229, 157, 0.38);
-  background: radial-gradient(circle at 50% 25%, rgba(46, 229, 157, 0.2), rgba(16, 72, 52, 0.28));
+  border-color: rgba(46, 229, 157, 0.24);
+  background: rgba(46, 229, 157, 0.08);
 }
 
 .bet-spot:hover:not(:disabled) {
-  border-color: var(--accent-gold-hi);
-  box-shadow: inset 0 0 18px rgba(245, 196, 105, 0.12);
+  border-color: rgba(245, 196, 105, 0.5);
+  background-color: rgba(245, 196, 105, 0.06);
 }
 
 .bet-spot:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.bet-spot:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .spot-name {
@@ -759,16 +765,17 @@ onMounted(loadInitial)
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(245, 196, 105, 0.1);
 }
 
 /* 电子路单牌 */
 .road-deck {
   padding: 18px 20px;
-  border-radius: 20px;
-  border: 1px solid rgba(245, 196, 105, 0.16);
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
   background: linear-gradient(180deg, rgba(16, 22, 29, 0.96), rgba(9, 13, 18, 0.98));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--shadow-md);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-md);
 }
 
 .rd-head {
@@ -785,11 +792,11 @@ onMounted(loadInitial)
 }
 
 .rd-led {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent-win);
-  box-shadow: 0 0 10px var(--accent-win);
+  box-shadow: 0 0 8px rgba(46, 229, 157, 0.6);
 }
 
 .rd-head h3 {
@@ -845,12 +852,13 @@ onMounted(loadInitial)
   font-size: 11px;
   font-weight: 700;
   color: #fff;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.3), 0 2px 6px rgba(0, 0, 0, 0.4);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.22), 0 2px 6px rgba(0, 0, 0, 0.4);
+  animation: wz-pop 220ms var(--ease-snappy) both;
 }
 
-.bead-dot.banker { background: #c2313c; }
-.bead-dot.player { background: #2679c4; }
-.bead-dot.tie { background: #1c7a56; }
+.bead-dot.banker { background-color: #a83942; }
+.bead-dot.player { background-color: #2b6a9e; }
+.bead-dot.tie { background-color: #23684c; }
 
 .big-road {
   display: flex;
@@ -887,8 +895,8 @@ onMounted(loadInitial)
   font-weight: 700;
 }
 
-.br-ring.banker { border-color: #ff6b78; color: #ff9ba4; }
-.br-ring.player { border-color: #5bb8ff; color: #9dd4ff; }
+.br-ring.banker { border-color: #d0656f; color: #ff9ba4; }
+.br-ring.player { border-color: #5aa0d4; color: #9dd4ff; }
 
 .br-ring em {
   font-style: normal;
@@ -902,8 +910,8 @@ onMounted(loadInitial)
   border-radius: 50%;
 }
 
-.pair-dot.b { top: -1px; left: -1px; background: #ff6b78; }
-.pair-dot.p { bottom: -1px; right: -1px; background: #5bb8ff; }
+.pair-dot.b { top: -1px; left: -1px; background: #d0656f; }
+.pair-dot.p { bottom: -1px; right: -1px; background: #5aa0d4; }
 
 .hist-list {
   display: flex;
@@ -961,13 +969,13 @@ onMounted(loadInitial)
 
 @media (max-width: 640px) {
   .table-rail {
-    padding: 5px;
-    border-radius: 24px;
+    padding: 4px;
+    border-radius: 18px;
   }
 
   .bacc-arena {
     padding: 16px;
-    border-radius: 20px;
+    border-radius: 14px;
   }
 
   .hands-grid {

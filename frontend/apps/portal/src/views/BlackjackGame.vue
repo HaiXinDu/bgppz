@@ -206,6 +206,7 @@ onMounted(loadInitial)
                   :key="`d-${idx}-${c}`"
                   :code="c"
                   size="md"
+                  :style="{ animationDelay: `${idx * 90}ms` }"
                 />
               </template>
               <div v-else class="card-ghost">等待发牌</div>
@@ -274,6 +275,7 @@ onMounted(loadInitial)
                   :key="`p-${idx}-${c}`"
                   :code="c"
                   size="md"
+                  :style="{ animationDelay: `${180 + idx * 90}ms` }"
                 />
               </template>
               <div v-else class="card-ghost">选择下方筹码后立即开局</div>
@@ -373,14 +375,13 @@ onMounted(loadInitial)
 }
 
 .table-rail {
-  padding: 10px;
-  border-radius: 36px;
-  border: 1px solid rgba(245, 196, 105, 0.24);
-  background: linear-gradient(155deg, #43271a 0%, #24130b 48%, #150b07 100%);
+  padding: 7px;
+  border-radius: 24px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
+  background: linear-gradient(165deg, #1a1f1d 0%, #111614 58%, #0b0f0e 100%);
   box-shadow:
-    inset 0 2px 3px rgba(255, 224, 178, 0.14),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
-    0 24px 56px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 44px rgba(0, 0, 0, 0.5);
 }
 
 .felt-arena {
@@ -389,16 +390,13 @@ onMounted(loadInitial)
   flex-direction: column;
   gap: 14px;
   padding: 22px 28px 26px;
-  border-radius: 28px;
-  border: 1px solid rgba(245, 196, 105, 0.28);
+  border-radius: 18px;
+  border: 1px solid rgba(245, 196, 105, 0.16);
   background:
-    radial-gradient(660px 280px at 50% 34%, rgba(42, 184, 122, 0.26), transparent 68%),
-    radial-gradient(960px 480px at 50% 50%, rgba(16, 74, 49, 0.56), transparent 82%),
-    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
-    linear-gradient(175deg, #0c2c1f 0%, #071710 100%);
-  box-shadow:
-    inset 0 0 0 1px rgba(245, 196, 105, 0.1),
-    inset 0 22px 54px rgba(0, 0, 0, 0.42);
+    radial-gradient(720px 300px at 50% 28%, rgba(60, 124, 96, 0.18), transparent 72%),
+    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.01) 0 1px, transparent 1px 4px),
+    linear-gradient(175deg, #132a21 0%, #0d1d16 58%, #0a1511 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .arena-top {
@@ -406,7 +404,7 @@ onMounted(loadInitial)
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  color: rgba(240, 245, 242, 0.62);
+  color: rgba(213, 224, 219, 0.52);
   font-size: 11px;
   letter-spacing: 0.06em;
 }
@@ -427,7 +425,7 @@ onMounted(loadInitial)
 }
 
 .zone-label {
-  color: rgba(240, 245, 242, 0.72);
+  color: rgba(213, 224, 219, 0.68);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -445,8 +443,8 @@ onMounted(loadInitial)
 .card-ghost {
   padding: 32px 38px;
   border-radius: 12px;
-  border: 1.5px dashed rgba(245, 196, 105, 0.24);
-  background: rgba(4, 12, 9, 0.22);
+  border: 1.5px dashed rgba(245, 196, 105, 0.16);
+  background: rgba(4, 12, 9, 0.18);
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -465,7 +463,7 @@ onMounted(loadInitial)
 }
 
 .felt-arc text {
-  fill: rgba(245, 196, 105, 0.42);
+  fill: rgba(245, 196, 105, 0.34);
   font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.22em;
@@ -484,14 +482,16 @@ onMounted(loadInitial)
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 2px solid rgba(245, 196, 105, 0.45);
-  background: radial-gradient(circle, rgba(245, 196, 105, 0.12), rgba(4, 12, 9, 0.35));
-  box-shadow: inset 0 0 0 4px rgba(245, 196, 105, 0.1);
+  border: 1.5px solid rgba(245, 196, 105, 0.3);
+  background: radial-gradient(circle, rgba(245, 196, 105, 0.07), rgba(4, 12, 9, 0.3));
+  box-shadow: inset 0 0 0 4px rgba(245, 196, 105, 0.05);
+  transition: border-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
 }
 
 .bet-circle.active {
-  border-color: var(--accent-gold-hi);
-  box-shadow: 0 0 24px rgba(245, 196, 105, 0.28), inset 0 0 0 4px rgba(245, 196, 105, 0.16);
+  border-color: rgba(245, 196, 105, 0.62);
+  box-shadow: inset 0 0 0 4px rgba(245, 196, 105, 0.08);
+  animation: wz-turn-glow 1.6s ease 2;
 }
 
 .bet-chip {
@@ -530,8 +530,9 @@ onMounted(loadInitial)
   padding: 12px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
-  background: rgba(6, 14, 11, 0.78);
+  background: rgba(6, 14, 11, 0.6);
   font-size: 13px;
+  animation: wz-stage-in 260ms var(--ease-snappy) both;
 }
 
 .outcome-ribbon.win {
@@ -559,8 +560,8 @@ onMounted(loadInitial)
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(245, 196, 105, 0.14);
+  padding-top: 14px;
+  border-top: 1px solid rgba(245, 196, 105, 0.1);
 }
 
 .act-row {
@@ -621,13 +622,13 @@ onMounted(loadInitial)
 
 @media (max-width: 560px) {
   .table-rail {
-    padding: 5px;
-    border-radius: 24px;
+    padding: 4px;
+    border-radius: 18px;
   }
 
   .felt-arena {
     padding: 16px;
-    border-radius: 20px;
+    border-radius: 14px;
   }
 
   .act-row {

@@ -18,6 +18,7 @@ import com.wz.admin.repo.PolicyRepository;
 import com.wz.auth.repo.UserRepository;
 import com.wz.ddzz.card.Card;
 import com.wz.room.config.RoomConfig;
+import com.wz.score.game.GameCodes;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -408,7 +409,7 @@ public class AdminController {
                                 String status) {
 
         DealPolicy toPolicy(long id) {
-            return new DealPolicy(id, name, gameCode == null ? "ddzz" : gameCode,
+            return new DealPolicy(id, name, gameCode == null ? GameCodes.DDZZ : gameCode,
                     targetType == null ? "NEWBIE" : targetType,
                     targetValue == null ? "5" : targetValue,
                     winrateMin, winrateMax,

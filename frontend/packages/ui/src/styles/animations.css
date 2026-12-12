@@ -166,3 +166,134 @@
     transform: rotate(360deg);
   }
 }
+
+/* ── Game-surface motion primitives ─────────────────────────────────────────
+   一套克制的桌面动效语言：进场、发牌、翻牌、开奖、命中、轮次提示。
+   一律只播放有限次，不制造持续闪烁；配色只用金色与语义色。 */
+
+@keyframes wz-stage-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wz-deal-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -22px, 0) rotate(-3.5deg) scale(0.94);
+  }
+  62% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 0) rotate(0.6deg) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes wz-flip-in {
+  0% {
+    opacity: 0;
+    transform: perspective(720px) rotateY(-84deg) translateX(-6px);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(720px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes wz-reveal-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.62);
+    filter: blur(5px);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.07);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes wz-row-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes wz-turn-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 196, 105, 0.3);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(245, 196, 105, 0.1);
+  }
+}
+
+@keyframes wz-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes wz-shimmer {
+  0% {
+    background-position: -140% 0;
+  }
+  100% {
+    background-position: 240% 0;
+  }
+}
+
+/* 错落入场：给容器加 .wz-stagger，子块按顺序淡入上浮 */
+.wz-stagger > * {
+  animation: wz-stage-in 360ms var(--ease-snappy) both;
+}
+
+.wz-stagger > *:nth-child(1) { animation-delay: 20ms; }
+.wz-stagger > *:nth-child(2) { animation-delay: 70ms; }
+.wz-stagger > *:nth-child(3) { animation-delay: 120ms; }
+.wz-stagger > *:nth-child(4) { animation-delay: 170ms; }
+.wz-stagger > *:nth-child(5) { animation-delay: 220ms; }
+.wz-stagger > *:nth-child(6) { animation-delay: 270ms; }
+.wz-stagger > *:nth-child(7) { animation-delay: 320ms; }
+.wz-stagger > *:nth-child(8) { animation-delay: 370ms; }
+
+.wz-reveal {
+  animation: wz-reveal-pop 420ms var(--ease-snappy) both;
+}
+
+.wz-row-in {
+  animation: wz-row-in 280ms var(--ease-snappy) both;
+}
+
+.wz-press {
+  transition: transform var(--dur-fast) var(--ease-snappy);
+}
+
+.wz-press:active {
+  transform: scale(0.97);
+}

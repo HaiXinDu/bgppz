@@ -7,6 +7,7 @@ import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,7 +25,7 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class MahjongService {
 
-    public static final String GAME_CODE = "mahjong";
+    public static final String GAME_CODE = GameCodes.MAHJONG;
     private static final Logger log = LoggerFactory.getLogger(MahjongService.class);
     private static final List<Integer> DEFAULT_BASES = List.of(1, 2, 5, 10, 20, 50, 100);
     private static final long BOT_DELAY_MS = 700L;
