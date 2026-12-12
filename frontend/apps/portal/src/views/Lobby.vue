@@ -550,8 +550,8 @@ onUnmounted(() => {
     <!-- 6. Footer -->
     <footer class="lobby-foot">
       <span class="health-pill" :title="healthSummary">
-        <i class="health-dot" :class="{ ok: isUp }" aria-hidden="true"></i>
-        <span>{{ isUp ? '全服运行正常' : '服务连接中' }}</span>
+        <i class="health-dot" :class="{ ok: healthState === 'up' }" aria-hidden="true"></i>
+        <span>{{ healthLabel }}</span>
       </span>
       <div class="foot-links">
         <router-link to="/rules">公平验证协议</router-link>
