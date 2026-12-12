@@ -11,6 +11,9 @@ import {
 import { can } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
 import { formatTime } from '../utils/format'
+import GameRulesPanel from '../components/GameRulesPanel.vue'
+
+const rulesGame = ref<AdminGameItem | null>(null)
 
 const games = ref<AdminGameItem[]>([])
 const lotteryIssues = ref<LotteryAdminIssue[]>([])
@@ -132,6 +135,14 @@ onMounted(loadGames)
       </article>
     </div>
 
+    <GameRulesPanel
+      v-if="rulesGame"
+      :key="rulesGame.gameCode"
+      :game-code="rulesGame.gameCode"
+      :game-name="rulesGame.name"
+      @close="rulesGame = null"
+    />
+
     <section v-if="editingGame" class="card edit-card">
       <header class="card-head">
         <h3>编辑游戏配置 · {{ editingGame.name }} ({{ editingGame.gameCode }})</h3>
@@ -191,6 +202,13 @@ onMounted(loadGames)
               <td>{{ g.totalBet }} / {{ g.totalPayout }}</td>
               <td>{{ g.actualRtp.toFixed(1) }}%</td>
               <td>
+                <button
+                  type="button"
+                  class="btn mini ghost"
+                  @click="rulesGame = g"
+                >
+                  {{ can('system:config') ? '概率与规则' : '查看规则' }}
+                </button>
                 <button
                   v-if="can('system:config')"
                   type="button"
