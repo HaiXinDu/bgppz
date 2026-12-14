@@ -32,6 +32,7 @@ platform:
     result-seconds: ${ROULETTE_RESULT_SECONDS:8}
     scheduler-enabled: ${ROULETTE_SCHEDULER_ENABLED:true}
   mahjong:
+    max-restore: ${MAHJONG_MAX_RESTORE:100}
     scheduler-enabled: ${MAHJONG_SCHEDULER_ENABLED:true}
   holdem:
     rake-percent: ${HOLDEM_RAKE_PERCENT:5}

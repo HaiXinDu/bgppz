@@ -10,21 +10,24 @@ defineProps<{
 
 <template>
   <section class="auth-page">
-    <div class="auth-card">
-      <header class="auth-head">
-        <div v-if="kicker" class="auth-kicker">
-          <WzIcon name="spade" :size="12" />
-          <span>{{ kicker }}</span>
-        </div>
-        <h1>{{ title }}</h1>
-        <p>{{ subtitle }}</p>
-      </header>
+    <div class="auth-frame">
+      <div class="auth-card">
+        <header class="auth-head">
+          <div v-if="kicker" class="auth-kicker">
+            <WzIcon name="spade" :size="12" />
+            <span>{{ kicker }}</span>
+          </div>
+          <h1>{{ title }}</h1>
+          <p>{{ subtitle }}</p>
+        </header>
 
-      <slot />
+        <slot />
 
-      <footer v-if="$slots.footer" class="auth-foot">
-        <slot name="footer" />
-      </footer>
+        <footer v-if="$slots.footer" class="auth-foot">
+          <slot name="footer" />
+        </footer>
+      </div>
+      <div class="auth-scene" aria-hidden="true"></div>
     </div>
   </section>
 </template>
@@ -38,16 +41,33 @@ defineProps<{
   animation: wz-fade-up 220ms var(--ease-snappy);
 }
 
+.auth-frame {
+  width: min(100%, 1000px);
+  display: grid;
+  grid-template-columns: 44% 1fr;
+  border-radius: 20px;
+  border: 1px solid #edc67b50;
+  background: linear-gradient(140deg, #123937, #071f20 60%);
+  box-shadow: 0 30px 80px #020c1199;
+  overflow: hidden;
+}
+
+.auth-scene {
+  background: url('../assets/lobby/hero/moonlit-ddzz.webp') 84% center / cover;
+  mask-image: linear-gradient(90deg, transparent, #000 25%);
+}
+
 .auth-card {
-  width: 100%;
-  max-width: 416px;
-  padding: 34px 30px 28px;
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--border-default);
-  background:
-    radial-gradient(380px 180px at 80% -12%, rgba(245, 196, 105, 0.08), transparent 70%),
-    linear-gradient(170deg, var(--bg-elevated), var(--bg-surface));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), var(--shadow-lg);
+  min-width: 0;
+  padding: 34px 32px;
+}
+
+@media (max-width: 880px) {
+  .auth-frame { width: min(100%, 430px); grid-template-columns: minmax(0, 1fr); }
+  .auth-scene { display: none; }
+  .auth-card {
+    background: radial-gradient(ellipse at 95% 0%, #edc67b19, transparent 45%);
+  }
 }
 
 .auth-kicker {
@@ -70,10 +90,9 @@ defineProps<{
 
 .auth-head h1 {
   margin: 0;
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
+  font: 800 30px var(--display-type);
+  letter-spacing: .06em;
+  color: #ffe7af;
 }
 
 .auth-head p {

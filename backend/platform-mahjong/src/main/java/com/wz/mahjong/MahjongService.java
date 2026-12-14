@@ -1,5 +1,6 @@
 package com.wz.mahjong;
 
+import com.wz.score.game.rules.RoundRules;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
@@ -24,6 +25,9 @@ import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 public class MahjongService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.MAHJONG;
     private static final Logger log = LoggerFactory.getLogger(MahjongService.class);
@@ -42,6 +46,18 @@ public class MahjongService {
 
     private final Map<Long, MahjongTable> tables = new ConcurrentHashMap<>();
     private final Map<String, Long> roomCodeIndex = new ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private MahjongSnapshots snapshots;
+
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void recover() {
+        for (MahjongTable table : snapshots.restore(System.currentTimeMillis() - IDLE_TABLE_MS)) {
+            if (roomCodeIndex.putIfAbsent(table.roomCode(), table.id()) == null) {
+                tables.put(table.id(), table);
+            }
+        }
+    }
 
     public MahjongService(MahjongRepository repository,
                           GameCatalogRepository gameCatalogRepository,
@@ -171,6 +187,7 @@ public class MahjongService {
             if (!table.practice()) {
                 ensureHumanBalance(userId, table.baseScore());
             }
+            cfg = requireEnabledAndValidateBase(table.baseScore());
             sitHuman(table, userId, nickname, true);
             if (table.allReady()) {
                 startNewRound(table, cfg.maxPayout());
@@ -199,8 +216,8 @@ public class MahjongService {
     }
 
     public MahjongTableView fillBotsAndStart(long tableId, long userId) {
-        GameConfig cfg = currentConfig();
         MahjongTable table = requireTable(tableId);
+        GameConfig cfg = requireEnabledAndValidateBase(table.baseScore());
         synchronized (table) {
             requireSeat(table, userId);
             if (!"WAITING".equals(table.status())) {
@@ -214,11 +231,8 @@ public class MahjongService {
     }
 
     public MahjongTableView readyForNextRound(long tableId, long userId) {
-        GameConfig cfg = currentConfig();
-        if (!cfg.enabled() || cfg.comingSoon()) {
-            throw new BizException(ErrorCode.GAME_DISABLED, "欢乐麻将暂未开放或正在维护");
-        }
         MahjongTable table = requireTable(tableId);
+        GameConfig cfg = requireEnabledAndValidateBase(table.baseScore());
         synchronized (table) {
             MahjongSeat seat = requireSeat(table, userId);
             if (!"SETTLED".equals(table.status()) && !"WAITING".equals(table.status())) {
@@ -454,6 +468,22 @@ public class MahjongService {
     private void afterAction(MahjongTable table) {
         MahjongGameState game = table.game();
         if (game != null && "SETTLED".equals(game.phase()) && !table.settledPersisted()) {
+            if (snapshots != null) {
+                String before = MahjongSnapshots.encode(table);
+                try {
+                    snapshots.settle(table, () -> settleTableMatch(table, game));
+                } catch (RuntimeException failure) {
+                    // Keep a pending final action for the next tick, without applying scores twice.
+                    try {
+                        tables.replace(table.id(), table, MahjongSnapshots.decode(before));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+                        failure.addSuppressed(ex);
+                    }
+                    throw failure;
+                }
+                broadcast(table);
+                return;
+            }
             settleTableMatch(table, game);
         }
         pushAllHumans(table);
@@ -562,17 +592,19 @@ public class MahjongService {
                     game.startedAt(),
                     endedAt), playerRecords);
         } catch (Exception e) {
-            log.warn("落库麻将对局失败 matchId={}: {}", game.matchId(), e.getMessage());
+            throw new IllegalStateException("落库麻将对局失败 " + game.matchId(), e);
         }
     }
 
     private void startNewRound(MahjongTable table, int maxPayout) {
-        int roundNo = table.nextRound();
         long matchId = idGenerator.nextId();
+        var rules = roundRules.start(GAME_CODE, matchId, maxPayout);
+        int roundNo = table.nextRound();
         String seed = ProvableRandom.newServerSeed();
         MahjongGameState game = MahjongGameState.deal(
                 matchId, roundNo, table.baseScore(), maxPayout,
                 table.dealerSeat(), seed, System.currentTimeMillis());
+        game.setEasyBots("EASY".equals(rules.values().required("botDifficulty").asText()));
         table.setGame(game);
         table.setSettledPersisted(false);
         table.setStatus("PLAYING");
@@ -589,6 +621,7 @@ public class MahjongService {
     }
 
     private void removeTable(MahjongTable table) {
+        if (snapshots != null) snapshots.delete(table.id());
         tables.remove(table.id());
         roomCodeIndex.remove(table.roomCode());
     }
@@ -625,6 +658,11 @@ public class MahjongService {
     }
 
     private void pushAllHumans(MahjongTable table) {
+        if (snapshots != null) snapshots.save(table);
+        broadcast(table);
+    }
+
+    private void broadcast(MahjongTable table) {
         for (MahjongSeat seat : table.seats()) {
             if (seat.occupied() && !seat.robot()) {
                 broadcaster.sendToUser(seat.userId(), viewFor(table, seat.userId()));
@@ -748,9 +786,7 @@ public class MahjongService {
     }
 
     private GameConfig currentConfig() {
-        return gameCatalogRepository.findByCode(GAME_CODE)
-                .orElse(new GameConfig(GAME_CODE, "欢乐麻将", "MAHJONG", "/games/mahjong",
-                        "四人经典推倒胡", true, false, 1, 100, 100000, 50, null));
+        return gameCatalogRepository.requireConfig(GAME_CODE);
     }
 
     private MahjongTable requireTable(long tableId) {

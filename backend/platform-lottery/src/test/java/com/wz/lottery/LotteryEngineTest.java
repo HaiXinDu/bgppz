@@ -1,5 +1,8 @@
 package com.wz.lottery;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wz.score.game.rules.RoundRules;
+
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
 import org.junit.jupiter.api.Test;
@@ -10,6 +13,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LotteryEngineTest {
+    @Test
+    void appliesConfiguredRules() {
+        var rules = RoundRules.builtIn(5).current("lottery", 1000);
+        ((ObjectNode) rules.values().get("prizeMultipliers")).put("FIRST", 8);
+        var numbers = List.of(1, 2, 3, 4, 5, 6);
+        assertEquals(80, engine.evaluate(numbers, 1, numbers, 1, 10, rules).payoutAmount());
+    }
+
 
     private final LotteryEngine engine = new LotteryEngine();
 

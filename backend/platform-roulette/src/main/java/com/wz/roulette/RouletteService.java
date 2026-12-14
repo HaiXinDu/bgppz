@@ -1,5 +1,6 @@
 package com.wz.roulette;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
@@ -27,6 +28,9 @@ import java.util.Optional;
 
 @Service
 public class RouletteService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.ROULETTE;
     private static final Logger log = LoggerFactory.getLogger(RouletteService.class);
@@ -73,6 +77,7 @@ public class RouletteService {
         this(engine, repository, gameCatalogRepository, coinLedger, idGenerator, broadcaster, 45, 8, 8);
     }
 
+    @Transactional
     public RouletteStateView currentState() {
         GameConfig cfg = currentConfig();
         boolean active = cfg.enabled() && !cfg.comingSoon();
@@ -83,6 +88,7 @@ public class RouletteService {
         return buildState(cfg, latest.orElse(null));
     }
 
+    @Transactional
     public synchronized RouletteRound ensureActiveRound() {
         Optional<RouletteRound> latest = repository.findLatestRound();
         if (latest.isPresent()) {
@@ -91,6 +97,7 @@ public class RouletteService {
         return createNextRound(LocalDateTime.now());
     }
 
+    @Transactional
     public synchronized void tick() {
         GameConfig cfg = currentConfig();
         boolean active = cfg.enabled() && !cfg.comingSoon();
@@ -155,6 +162,7 @@ public class RouletteService {
             throw new BizException(ErrorCode.ILLEGAL_STATE, "本局已封盘开奖中，请等待下一局");
         }
 
+        var rules = roundRules.forRound(GAME_CODE, round.id(), cfg.maxPayout());
         int existingUserTotal = repository.sumUserBetInRound(round.id(), userId);
         if ((long) existingUserTotal + betAmount > cfg.maxBet()) {
             throw new BizException(ErrorCode.BET_OUT_OF_RANGE,
@@ -176,7 +184,7 @@ public class RouletteService {
                 norm.betNumber(),
                 norm.betKey(),
                 betAmount,
-                norm.type().multiplier(),
+                rules.multiplier("returnMultipliers", norm.type()),
                 "PENDING",
                 0,
                 now,
@@ -220,6 +228,7 @@ public class RouletteService {
             batchTotal += amt;
         }
 
+        var rules = roundRules.forRound(GAME_CODE, round.id(), cfg.maxPayout());
         int existingUserTotal = repository.sumUserBetInRound(round.id(), userId);
         if (existingUserTotal + batchTotal > cfg.maxBet()) {
             throw new BizException(ErrorCode.BET_OUT_OF_RANGE,
@@ -247,7 +256,7 @@ public class RouletteService {
             RouletteBet bet = new RouletteBet(
                     betId, round.id(), round.roundNo(), userId, reqId,
                     norm.type(), norm.betNumber(), norm.betKey(),
-                    amt, norm.type().multiplier(), "PENDING", 0, now, null);
+                    amt, rules.multiplier("returnMultipliers", norm.type()), "PENDING", 0, now, null);
             repository.insertBet(bet);
             repository.incrementRoundBet(round.id(), amt, now);
             created.add(BetView.from(bet));
@@ -259,6 +268,7 @@ public class RouletteService {
         return new BatchBetResult(created, balanceAfter, state.areaTotals());
     }
 
+    @Transactional
     public synchronized RoundView settleCurrentNow() {
         GameConfig cfg = currentConfig();
         RouletteRound current = repository.findLatestRound()
@@ -327,10 +337,11 @@ public class RouletteService {
                 now);
         try {
             repository.insertRound(round);
-            return round;
         } catch (DataIntegrityViolationException ex) {
             return repository.findLatestRound().orElseThrow(() -> ex);
         }
+        roundRules.start(GAME_CODE, round.id(), currentConfig().maxPayout());
+        return round;
     }
 
     private void transitionToSpinning(RouletteRound round, LocalDateTime now) {
@@ -343,12 +354,12 @@ public class RouletteService {
         int winNum = round.winningNumber() != null
                 ? round.winningNumber()
                 : engine.drawNumber(round.serverSeed(), round.roundNo());
-        int maxPayout = cfg.maxPayout();
+        int maxPayout = roundRules.forRound(GAME_CODE, round.id(), cfg.maxPayout()).maxPayout();
 
         List<RouletteBet> pending = repository.findPendingBetsByRound(round.id());
         for (RouletteBet bet : pending) {
             int payout = engine.computePayout(
-                    bet.betType(), bet.betNumber(), winNum, bet.betAmount(), maxPayout);
+                    bet.betType(), bet.betNumber(), winNum, bet.betAmount(), maxPayout, bet.multiplier());
             String nextStatus = payout > 0 ? "WON" : "LOST";
             boolean updated = repository.settleBet(bet.id(), nextStatus, payout, now);
             if (updated && payout > 0) {
@@ -388,13 +399,16 @@ public class RouletteService {
             chips = List.of(cfg.minBet());
         }
         Map<String, Integer> pool = round == null ? Map.of() : repository.sumPoolByBetKey(round.id());
+        var rules = round == null ? roundRules.current(GAME_CODE, cfg.maxPayout())
+                : roundRules.forRound(GAME_CODE, round.id(), cfg.maxPayout());
         return new RouletteStateView(
                 cfg.gameCode(),
                 cfg.name(),
                 cfg.enabled() && !cfg.comingSoon(),
                 cfg.minBet(),
                 cfg.maxBet(),
-                cfg.maxPayout(),
+                rules.maxPayout(),
+                rules.values().required("returnMultipliers"),
                 bettingSeconds,
                 spinningSeconds,
                 resultSeconds,
@@ -425,9 +439,7 @@ public class RouletteService {
     }
 
     private GameConfig currentConfig() {
-        return gameCatalogRepository.findByCode(GAME_CODE)
-                .orElse(new GameConfig(GAME_CODE, "幸运轮盘", "ROULETTE", "/games/roulette",
-                        "欧式单零 37 格百人同屏定时场", true, false, 10, 1000, 100000, 40, null));
+        return gameCatalogRepository.requireConfig(GAME_CODE);
     }
 
     private static String normalizeReqId(String clientReqId) {
@@ -498,6 +510,7 @@ public class RouletteService {
             int minBet,
             int maxBet,
             int maxPayout,
+            com.fasterxml.jackson.databind.JsonNode returnMultipliers,
             int bettingSeconds,
             int spinningSeconds,
             int resultSeconds,

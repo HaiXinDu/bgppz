@@ -113,7 +113,7 @@ function publish() {
     })
     applyState(value)
     reason.value = ''
-    notify('规则版本已发布，等待游戏引擎接入')
+    notify('规则版本已发布，新局生效')
     await reloadHistory()
   })
 }
@@ -132,7 +132,7 @@ function rollback(version: GameRuleVersion) {
     })
     applyState(value)
     reason.value = ''
-    notify('已发布回滚版本，等待游戏引擎接入')
+    notify('已发布回滚版本，新局生效')
     await reloadHistory()
   })
 }
@@ -162,7 +162,10 @@ watch(() => props.gameCode, load, { immediate: true })
       <h3>概率与规则 · {{ gameName }}</h3>
       <button type="button" class="btn ghost mini" :disabled="busy" @click="close">关闭</button>
     </header>
-    <p class="rule-notice">第一阶段支持规则版本管理。游戏引擎尚待接入，发布配置后实际玩法继续使用现有参数。</p>
+    <p class="rule-notice">发布或回滚只影响新对局。轮盘和双色球从下一轮或下一期开始使用新规则，进行中的对局保留原版本。</p>
+    <p v-if="gameCode === 'mahjong'">机器人难度可填 CURRENT（标准）或 EASY（简单）。</p>
+    <p v-if="gameCode === 'ddzz'">本局允许发牌策略时，平台总开关和原策略条件仍须同时满足。</p>
+    <p v-if="gameCode === 'holdem'">抽水和庄家跟注偏移以基点计。100 基点等于 1 个百分点，正偏移会提高跟注意愿。</p>
     <p v-if="loading" role="status">正在加载规则…</p>
     <p v-if="error" class="rule-error" role="alert">{{ error }}</p>
     <template v-if="state">

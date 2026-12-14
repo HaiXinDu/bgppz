@@ -165,8 +165,8 @@ const needsRechargeHint = computed(() => /不足|余额|蛙币/.test(props.error
   flex-wrap: wrap;
   padding: 10px 16px;
   border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(12, 17, 23, 0.78);
+  border: 1px solid #e0c59040;
+  background: linear-gradient(110deg, #123c39, #0a201f 65%, #142923);
   backdrop-filter: blur(14px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.35);
 }
@@ -218,7 +218,9 @@ h1 {
   margin: 0;
   font-size: clamp(20px, 2.6vw, 24px);
   font-weight: 800;
-  letter-spacing: -0.025em;
+  font-family: var(--display-type);
+  color: #ffe4ac;
+  letter-spacing: 0.04em;
 }
 
 .cb-sub {

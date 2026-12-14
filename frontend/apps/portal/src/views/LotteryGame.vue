@@ -189,7 +189,7 @@ async function loadData(silent = false) {
 }
 
 async function buyTicket() {
-  if (!ensureGameAuth(router, '/games/lottery')) return
+  if (!ensureGameAuth(router)) return
   if (!canSubmit.value) return
   error.value = ''
   notice.value = ''

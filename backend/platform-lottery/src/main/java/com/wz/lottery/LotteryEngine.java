@@ -90,6 +90,13 @@ public class LotteryEngine {
     public Evaluation evaluate(List<Integer> ticketReds, int ticketBlue,
                                List<Integer> drawReds, int drawBlue,
                                int betAmount, int maxPayout) {
+        return evaluate(ticketReds, ticketBlue, drawReds, drawBlue, betAmount,
+                com.wz.score.game.rules.RoundRules.builtIn(5).current("lottery", maxPayout));
+    }
+
+    public Evaluation evaluate(List<Integer> ticketReds, int ticketBlue, List<Integer> drawReds, int drawBlue,
+                               int betAmount, com.wz.score.game.rules.RoundRules.Snapshot rules) {
+        int maxPayout = rules.maxPayout();
         Set<Integer> drawSet = new HashSet<>(drawReds);
         int redHits = 0;
         for (Integer red : ticketReds) {
@@ -102,7 +109,7 @@ public class LotteryEngine {
         if (tier == null) {
             return new Evaluation(0, "未中奖", redHits, blueHit, 0);
         }
-        long rawPayout = (long) betAmount * tier.multiplier();
+        long rawPayout = (long) betAmount * rules.multiplier("prizeMultipliers", tier);
         int capped = maxPayout > 0
                 ? (int) Math.min(rawPayout, maxPayout)
                 : (int) Math.min(rawPayout, Integer.MAX_VALUE);

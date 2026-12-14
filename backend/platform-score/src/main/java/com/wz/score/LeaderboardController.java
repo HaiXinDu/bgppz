@@ -31,6 +31,17 @@ public class LeaderboardController {
                                                     @RequestParam(defaultValue = "20") int limit,
                                                     @RequestParam(defaultValue = "total") String period) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
+        if ("global".equals(gameCode) && ("day".equals(period) || "daily".equals(period) || "week".equals(period))) {
+            java.time.LocalDate date = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+            if ("week".equals(period)) date = date.with(java.time.DayOfWeek.MONDAY);
+            List<ScoreBoard.Entry> rows = jdbcTemplate.query("""
+                    SELECT user_id, SUM(delta) AS net FROM coin_ledger
+                    WHERE created_at >= ? AND game_code IS NOT NULL AND game_code <> 'platform'
+                    GROUP BY user_id HAVING SUM(delta) > 0 ORDER BY net DESC, user_id ASC LIMIT ?
+                    """, (rs, i) -> new ScoreBoard.Entry(rs.getLong(1), "", rs.getLong(2), i + 1L),
+                    java.sql.Timestamp.valueOf(date.atStartOfDay()), safeLimit);
+            return ApiResult.ok(decorate(rows));
+        }
         List<ScoreBoard.Entry> entries = "daily".equals(period)
                 ? scoreBoard.dailyTop(gameCode, safeLimit)
                 : scoreBoard.top(gameCode, safeLimit);

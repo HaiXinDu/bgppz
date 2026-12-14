@@ -1,5 +1,6 @@
 package com.wz.slot;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
@@ -18,6 +19,9 @@ import java.util.Optional;
 
 @Service
 public class SlotService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.SLOT;
     private static final List<Integer> DEFAULT_PRESETS = List.of(10, 25, 50, 100, 250, 500, 1000);
@@ -38,11 +42,16 @@ public class SlotService {
         this.idGenerator = idGenerator;
     }
 
+    private SlotEngine configuredEngine(RoundRules.Snapshot rules) {
+        return rules.version() == 0 ? engine : new SlotEngine(rules);
+    }
+
     public SlotConfigView config() {
         GameConfig cfg = currentConfig();
+        SlotEngine configured = configuredEngine(roundRules.current(GAME_CODE, cfg.maxPayout()));
         List<Integer> presets = buildPresets(cfg.minBet(), cfg.maxBet());
         List<PaytableItem> paytable = Arrays.stream(SlotSymbol.values())
-                .map(s -> new PaytableItem(s.name(), s.label(), s.icon(), s.weight(), s.payout3(), s.payout2()))
+                .map(s -> new PaytableItem(s.name(), s.label(), s.icon(), configured.weight(s), configured.payout3(s), configured.payout2(s)))
                 .toList();
         return new SlotConfigView(
                 cfg.gameCode(),
@@ -52,7 +61,7 @@ public class SlotService {
                 cfg.maxBet(),
                 cfg.maxPayout(),
                 SlotEngine.LINE_COUNT,
-                SlotEngine.THEORETICAL_RTP,
+                configured.theoreticalRtp(),
                 presets,
                 paytable,
                 SlotEngine.paylines());
@@ -77,8 +86,9 @@ public class SlotService {
                     "单局下注需在 " + cfg.minBet() + " ~ " + cfg.maxBet() + " 蛙币之间且为 5 的倍数");
         }
 
-        SlotEngine.SpinOutcome outcome = engine.spin(betAmount, cfg.maxPayout());
         long spinId = idGenerator.nextId();
+        var rules = roundRules.start(GAME_CODE, spinId, cfg.maxPayout());
+        SlotEngine.SpinOutcome outcome = configuredEngine(rules).spin(betAmount, rules.maxPayout());
         String remark = "幸运老虎机 下注 " + betAmount
                 + (outcome.payoutAmount() > 0 ? " 中奖 " + outcome.payoutAmount() : "");
         int balanceAfter = coinLedger.betAndSettle(
@@ -110,9 +120,7 @@ public class SlotService {
     }
 
     private GameConfig currentConfig() {
-        return gameCatalogRepository.findByCode(GAME_CODE)
-                .orElse(new GameConfig(GAME_CODE, "幸运老虎机", "SLOT", "/games/slot",
-                        "3×3 五线经典老虎机", true, false, 10, 500, 100000, 20, null));
+        return gameCatalogRepository.requireConfig(GAME_CODE);
     }
 
     private static List<Integer> buildPresets(int minBet, int maxBet) {

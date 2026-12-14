@@ -3,6 +3,7 @@ package com.wz.ai.split;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.play.Play;
 import com.wz.ddzz.play.PlayParser;
+import com.wz.ddzz.play.PlayType;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -13,9 +14,19 @@ import java.util.Map;
 
 /**
  * 手牌拆分：把手牌拆成尽量少的出牌轮次，作为牌力评估与 AI 出牌顺序的基础。
- * 采用「先大牌型、后小牌型」的贪心策略，不追求最优解，但保证每次拆分都合法。
+ * <ul>
+ *   <li>{@link #split(List)} 保持与 winrate-table.csv 标定口径一致的固定贪心拆牌规则。</li>
+ *   <li>{@link #splitForPlay(List)} 面向实战出牌与提示，综合对比多种提取顺序（顺子优先 / 飞机连对优先 / 飞机三张优先），
+ *       选取手数最少、散牌最少且不浪费 2 与大小王作翅膀的最优拆牌方案。</li>
+ * </ul>
  */
 public final class HandSplitter {
+
+    private enum ExtractOrder {
+        STRAIGHTS_FIRST,
+        PLANES_PAIRS_FIRST,
+        PLANES_TRIPLES_FIRST
+    }
 
     private HandSplitter() {
     }
@@ -24,17 +35,46 @@ public final class HandSplitter {
      * 标准特征拆牌：保持与 winrate-table.csv 标定口径一致的贪心拆牌规则。
      */
     public static SplitResult split(List<Card> hand) {
-        return splitInternal(hand, false);
+        return splitInternal(hand, false, ExtractOrder.STRAIGHTS_FIRST);
     }
 
     /**
-     * 实战出牌拆牌：为飞机与三张合理挂带单张/对子翅膀，用于 AI 出牌与提示推荐。
+     * 实战出牌拆牌：对比多种提取顺序并合理挂带单张/对子翅膀，用于 AI 出牌与提示推荐。
      */
     public static SplitResult splitForPlay(List<Card> hand) {
-        return splitInternal(hand, true);
+        if (hand == null || hand.isEmpty()) {
+            return new SplitResult(List.of());
+        }
+        SplitResult best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (ExtractOrder order : ExtractOrder.values()) {
+            SplitResult candidate = splitInternal(hand, true, order);
+            int score = scoreSplit(candidate);
+            if (score < bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
     }
 
-    private static SplitResult splitInternal(List<Card> hand, boolean attachWings) {
+    private static int scoreSplit(SplitResult result) {
+        int score = result.rounds() * 100;
+        for (Play play : result.plays()) {
+            if (play.bomb()) {
+                score -= 18;
+            } else if (play.type() == PlayType.SINGLE && play.mainRank() <= Card.RANK_TEN) {
+                score += 10;
+            } else if (play.type() == PlayType.PAIR && play.mainRank() <= 8) {
+                score += 4;
+            } else if (play.length() >= 5) {
+                score -= 6;
+            }
+        }
+        return score;
+    }
+
+    private static SplitResult splitInternal(List<Card> hand, boolean attachWings, ExtractOrder order) {
         List<Card> sorted = new ArrayList<>(hand);
         sorted.sort(null);
 
@@ -60,10 +100,25 @@ public final class HandSplitter {
             }
         }
 
-        extractStraights(pool, counts, plays);
-        List<PlaneBody> planeBodies = extractPlaneBodies(pool, counts);
-        extractConsecutivePairs(pool, counts, plays);
-        List<TripleBody> tripleBodies = extractTripleBodies(pool, counts);
+        List<PlaneBody> planeBodies;
+        List<TripleBody> tripleBodies;
+        if (order == ExtractOrder.PLANES_PAIRS_FIRST) {
+            planeBodies = extractPlaneBodies(pool, counts);
+            extractConsecutivePairs(pool, counts, plays);
+            extractStraights(pool, counts, plays);
+            tripleBodies = extractTripleBodies(pool, counts);
+        } else if (order == ExtractOrder.PLANES_TRIPLES_FIRST) {
+            planeBodies = extractPlaneBodies(pool, counts);
+            tripleBodies = extractTripleBodies(pool, counts);
+            extractStraights(pool, counts, plays);
+            extractConsecutivePairs(pool, counts, plays);
+        } else {
+            extractStraights(pool, counts, plays);
+            planeBodies = extractPlaneBodies(pool, counts);
+            extractConsecutivePairs(pool, counts, plays);
+            tripleBodies = extractTripleBodies(pool, counts);
+        }
+
         if (attachWings) {
             attachPlaneWings(pool, counts, planeBodies, plays);
             attachTripleKickers(pool, counts, tripleBodies, plays, true);
@@ -198,13 +253,24 @@ public final class HandSplitter {
                 plays.add(PlayParser.parse(group));
                 continue;
             }
-            List<Integer> pairRanks = collectWingRanks(counts, body.startRank(), body.bodySize(), 2, Card.RANK_ACE);
+            List<Integer> pairRanks = collectWingRanks(counts, body.startRank(), body.bodySize(), 2, Card.RANK_KING);
             if (pairRanks.size() >= body.bodySize()) {
                 for (int i = 0; i < body.bodySize(); i++) {
                     group.addAll(take(pool, counts, pairRanks.get(i), 2));
                 }
                 plays.add(PlayParser.parse(group));
                 continue;
+            }
+            // 若能一手直接带完，再放宽上限到 A/2
+            if (remainingCount(counts) == body.bodySize()) {
+                List<Integer> finishSingles = collectWingRanks(counts, body.startRank(), body.bodySize(), 1, Card.RANK_BIG_JOKER);
+                if (finishSingles.size() == body.bodySize()) {
+                    for (int rank : finishSingles) {
+                        group.addAll(take(pool, counts, rank, 1));
+                    }
+                    plays.add(PlayParser.parse(group));
+                    continue;
+                }
             }
             plays.add(PlayParser.parse(group));
         }
@@ -227,20 +293,35 @@ public final class HandSplitter {
 
     private static void attachTripleKickers(Map<Integer, Deque<Card>> pool, int[] counts,
                                             List<TripleBody> bodies, List<Play> plays,
-                                            boolean allowPairKicker) {
-        for (TripleBody body : bodies) {
+                                            boolean smartMode) {
+        for (int i = 0; i < bodies.size(); i++) {
+            TripleBody body = bodies.get(i);
             List<Card> group = new ArrayList<>(body.cards());
-            int single = smallestKicker(counts, body.rank(), 1, Card.RANK_TWO);
+            int rem = remainingCount(counts);
+            boolean onlyThisBody = smartMode && plays.isEmpty() && i == bodies.size() - 1;
+            boolean canFinishWithSingle = onlyThisBody && rem == 1;
+            boolean canFinishWithPair = onlyThisBody && rem == 2;
+            int singleMax = smartMode ? (canFinishWithSingle ? Card.RANK_BIG_JOKER : Card.RANK_ACE) : Card.RANK_TWO;
+            int single = smallestKicker(counts, body.rank(), 1, singleMax);
             if (single > 0) {
                 group.addAll(take(pool, counts, single, 1));
-            } else if (allowPairKicker) {
-                int pair = smallestKicker(counts, body.rank(), 2, Card.RANK_KING);
+            } else if (smartMode) {
+                int pairMax = canFinishWithPair ? Card.RANK_TWO : Card.RANK_KING;
+                int pair = smallestKicker(counts, body.rank(), 2, pairMax);
                 if (pair > 0) {
                     group.addAll(take(pool, counts, pair, 2));
                 }
             }
             plays.add(PlayParser.parse(group));
         }
+    }
+
+    private static int remainingCount(int[] counts) {
+        int sum = 0;
+        for (int c : counts) {
+            sum += c;
+        }
+        return sum;
     }
 
     private static int smallestKicker(int[] counts, int excludeRank, int requiredCount, int maxRank) {

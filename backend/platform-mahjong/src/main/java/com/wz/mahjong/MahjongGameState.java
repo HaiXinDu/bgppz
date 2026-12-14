@@ -56,8 +56,21 @@ public final class MahjongGameState {
     private final LocalDateTime startedAt;
     private LocalDateTime endedAt;
 
-    private MahjongGameState(long matchId, int roundNo, int baseScore, int maxPayout,
-                             int dealerSeat, String serverSeed, int[] wall, long nowMs) {
+    private boolean easyBots;
+
+    void setEasyBots(boolean easyBots) { this.easyBots = easyBots; }
+    boolean easyBots() { return easyBots; }
+
+    // Restore the immutable deal metadata without drawing or shuffling again.
+    @com.fasterxml.jackson.annotation.JsonCreator
+    private MahjongGameState(@com.fasterxml.jackson.annotation.JsonProperty("matchId") long matchId,
+                             @com.fasterxml.jackson.annotation.JsonProperty("roundNo") int roundNo,
+                             @com.fasterxml.jackson.annotation.JsonProperty("baseScore") int baseScore,
+                             @com.fasterxml.jackson.annotation.JsonProperty("maxPayout") int maxPayout,
+                             @com.fasterxml.jackson.annotation.JsonProperty("dealerSeat") int dealerSeat,
+                             @com.fasterxml.jackson.annotation.JsonProperty("serverSeed") String serverSeed,
+                             @com.fasterxml.jackson.annotation.JsonProperty("wall") int[] wall,
+                             @com.fasterxml.jackson.annotation.JsonProperty("startedAt") LocalDateTime startedAt) {
         this.matchId = matchId;
         this.roundNo = roundNo;
         this.baseScore = baseScore;
@@ -66,7 +79,12 @@ public final class MahjongGameState {
         this.serverSeed = serverSeed;
         this.seedCommit = ProvableRandom.commit(serverSeed);
         this.wall = wall;
-        this.startedAt = LocalDateTime.now();
+        this.startedAt = startedAt;
+    }
+
+    private MahjongGameState(long matchId, int roundNo, int baseScore, int maxPayout,
+                             int dealerSeat, String serverSeed, int[] wall, long nowMs) {
+        this(matchId, roundNo, baseScore, maxPayout, dealerSeat, serverSeed, wall, LocalDateTime.now());
         for (int s = 0; s < SEAT_COUNT; s++) {
             melds.add(new ArrayList<>());
             discards.add(new ArrayList<>());

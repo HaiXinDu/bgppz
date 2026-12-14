@@ -12,6 +12,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class HandStateTest {
+    @Test
+    void appliesConfiguredRules() {
+        HandState hand = threeSeats(cards("H3"));
+        hand.limitPayout(7);
+        hand.bid(0, 3);
+        hand.play(0, cards("S3", "H3"));
+        assertThat(hand.settlement().deltas()).containsExactly(6, -3, -3);
+    }
+
 
     private static List<Card> cards(String... codes) {
         return java.util.Arrays.stream(codes).map(Card::parse).toList();

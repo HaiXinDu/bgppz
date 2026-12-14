@@ -222,7 +222,7 @@ async function loadLobby() {
 }
 
 async function enterTable(call: () => Promise<MahjongTableView>) {
-  if (!ensureGameAuth(router, '/games/mahjong')) return
+  if (!ensureGameAuth(router)) return
   if (!isEnabled.value) return
   error.value = ''
   busy.value = true

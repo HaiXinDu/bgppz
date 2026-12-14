@@ -183,7 +183,7 @@ onMounted(loadGames)
               <th>游戏</th>
               <th>状态</th>
               <th>限额</th>
-              <th>局数 / 人数</th>
+              <th title="入场或初始投注笔数，加倍和加注不重复计数">初投笔数 / 人数</th>
               <th>总下注 / 派奖</th>
               <th>实测 RTP</th>
               <th>操作</th>

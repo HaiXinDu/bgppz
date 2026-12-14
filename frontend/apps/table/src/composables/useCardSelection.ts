@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref, type Ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue'
 import { game, toggleCard } from '../game'
 import { sfxSelect, sfxSweep } from '../sound'
 import { detectSmartCombo } from '../utils/tableHelpers'
@@ -16,11 +16,22 @@ export function useCardSelection(sortedHand: Ref<string[]>) {
   })
   let suppressNextClick = false
 
-  function isDragPreview(index: number): boolean {
-    if (!dragState.value.active || !dragState.value.moved) return false
-    const lo = Math.min(dragState.value.startIdx, dragState.value.endIdx)
-    const hi = Math.max(dragState.value.startIdx, dragState.value.endIdx)
-    return index >= lo && index <= hi
+  const preview = computed(() => {
+    const { active, moved, startIdx, endIdx } = dragState.value
+    if (!active || !moved) return []
+    const range = sortedHand.value.slice(Math.min(startIdx, endIdx), Math.max(startIdx, endIdx) + 1)
+    return detectSmartCombo(game.selected.length, range) ?? range
+  })
+  const proposed = computed(() => {
+    const result = new Set(game.selected)
+    for (const code of preview.value) {
+      if (result.has(code)) result.delete(code)
+      else result.add(code)
+    }
+    return [...result]
+  })
+  function isDragPreview(index: number) {
+    return preview.value.includes(sortedHand.value[index])
   }
 
   function onCardPointerDown(index: number, event: PointerEvent) {
@@ -51,28 +62,17 @@ export function useCardSelection(sortedHand: Ref<string[]>) {
 
   function onWindowPointerUp(event: PointerEvent) {
     if (!dragState.value.active || event.pointerId !== dragState.value.pointerId) return
-    const { startIdx, endIdx, moved } = dragState.value
+    const { moved } = dragState.value
+    const next = proposed.value
     dragState.value = { active: false, pointerId: -1, startIdx: -1, endIdx: -1, moved: false }
-    if (!moved) return
+    if (!moved || event.type === 'pointercancel') return
 
     suppressNextClick = true
     window.setTimeout(() => {
       suppressNextClick = false
     }, 0)
 
-    const lo = Math.min(startIdx, endIdx)
-    const hi = Math.max(startIdx, endIdx)
-    const rangeCodes = sortedHand.value.slice(lo, hi + 1)
-    if (!rangeCodes.length) return
-
-    const smartCombo = detectSmartCombo(game.selected.length, rangeCodes)
-    if (smartCombo) {
-      game.selected = smartCombo
-    } else {
-      for (const code of rangeCodes) {
-        toggleCard(code)
-      }
-    }
+    game.selected = next
     sfxSelect(game.selected.length > 0)
   }
 
@@ -104,6 +104,8 @@ export function useCardSelection(sortedHand: Ref<string[]>) {
   })
 
   return {
+    proposed,
+    preview,
     isDragPreview,
     onCardPointerDown,
     onCardClick,

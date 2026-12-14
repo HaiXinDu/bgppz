@@ -28,6 +28,7 @@ interface HoldemConfig {
 }
 
 interface HandView {
+  ruleSummary?: string
   handId: string
   status: 'PLAYING' | 'SETTLED' | string
   street: 'PREFLOP' | 'FLOP' | 'TURN' | 'RIVER' | 'SHOWDOWN' | string
@@ -175,7 +176,7 @@ async function refreshHistory() {
 }
 
 async function startHand() {
-  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || isPlaying.value || !config.value?.enabled) return
   acting.value = true
   error.value = ''
@@ -196,7 +197,7 @@ async function startHand() {
 }
 
 async function doCheck() {
-  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
@@ -213,7 +214,7 @@ async function doCheck() {
 }
 
 async function doBet(multiplier: 1 | 2) {
-  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
@@ -232,7 +233,7 @@ async function doBet(multiplier: 1 | 2) {
 }
 
 async function doFold() {
-  if (!ensureGameAuth(router, '/games/holdem')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
@@ -254,7 +255,7 @@ onMounted(loadInitial)
 <template>
   <GameShell
     title="德州扑克"
-    :subtitle="config?.ruleSummary || '经典单挑德州扑克 · 四街决策 · 七选五自动判定最佳牌型'"
+    :subtitle="hand?.ruleSummary || config?.ruleSummary || '经典单挑德州扑克 · 四街决策 · 七选五自动判定最佳牌型'"
     icon="holdem"
     :enabled="config?.enabled ?? true"
     :coming-soon="config?.comingSoon ?? false"

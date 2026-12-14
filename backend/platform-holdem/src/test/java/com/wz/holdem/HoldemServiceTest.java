@@ -1,5 +1,8 @@
 package com.wz.holdem;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wz.score.game.rules.RoundRules;
+
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
@@ -20,6 +23,13 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HoldemServiceTest {
+    @Test
+    void appliesConfiguredRules() {
+        var rules = RoundRules.builtIn(5).current("holdem", 1000);
+        ((ObjectNode) rules.values()).put("rakeBps", 125);
+        assertEquals(790, HoldemService.applyRake(800, rules));
+    }
+
 
     @Test
     void hidesDealerCardsAcrossStreetsAndSettlesShowdown() {

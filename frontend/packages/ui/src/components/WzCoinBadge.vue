@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
 import WzIcon from './WzIcon.vue'
+import wabiCoin from '../assets/wabi.png'
 
 const props = withDefaults(
   defineProps<{
@@ -66,7 +67,7 @@ onUnmounted(() => {
 
 <template>
   <div class="wz-coin-badge" :class="{ 'is-pulsing': pulsing, 'is-compact': compact }">
-    <WzIcon name="coin" :size="compact ? 14 : 15" class="wz-coin-icon" />
+    <img :src="wabiCoin" alt="" class="wz-coin-img" :class="{ compact }" />
     <span v-if="label && !compact" class="wz-coin-label">{{ label }}</span>
     <strong class="wz-coin-value tabular">{{ displayValue }}</strong>
     <button
@@ -110,8 +111,18 @@ onUnmounted(() => {
   animation: wz-coin-pulse 1.1s ease-out;
 }
 
-.wz-coin-icon {
-  color: var(--accent-gold);
+.wz-coin-img {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(122, 84, 24, 0.45), 0 2px 6px rgba(232, 194, 122, 0.35);
+}
+
+.wz-coin-img.compact {
+  width: 16px;
+  height: 16px;
 }
 
 .wz-coin-label {

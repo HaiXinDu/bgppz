@@ -1,5 +1,6 @@
 package com.wz.holdem;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
@@ -22,6 +23,9 @@ import java.util.Optional;
 
 @Service
 public class HoldemService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.HOLDEM;
     private static final List<Integer> DEFAULT_ANTES = List.of(10, 20, 50, 100, 200, 500);
@@ -31,7 +35,6 @@ public class HoldemService {
     private final GameCatalogRepository gameCatalogRepository;
     private final CoinLedger coinLedger;
     private final SnowflakeIdGenerator idGenerator;
-    private final int rakePercent;
     private final long minHandIntervalMs;
     private final int maxHandsPerMinute;
 
@@ -60,17 +63,13 @@ public class HoldemService {
         this.gameCatalogRepository = gameCatalogRepository;
         this.coinLedger = coinLedger;
         this.idGenerator = idGenerator;
-        this.rakePercent = Math.max(0, Math.min(rakePercent, 50));
+        this.roundRules = RoundRules.builtIn(Math.clamp(rakePercent, 0, 50));
         this.minHandIntervalMs = Math.max(0, minHandIntervalMs);
         this.maxHandsPerMinute = Math.max(0, maxHandsPerMinute);
     }
 
     public HoldemConfigView config() {
-        GameConfig cfg = gameCatalogRepository.findByCode(GAME_CODE).orElse(null);
-        if (cfg == null) {
-            return new HoldemConfigView(true, false, 10, 500, 100_000, DEFAULT_ANTES,
-                    "单挑无限注风格德州扑克：翻牌前/翻牌/转牌/河牌四街下注，过牌、加注 +1x/+2x 或弃牌，七选五比牌赢取底池");
-        }
+        GameConfig cfg = gameCatalogRepository.requireConfig(GAME_CODE);
         List<Integer> antes = DEFAULT_ANTES.stream()
                 .filter(c -> c >= cfg.minBet() && c <= cfg.maxBet())
                 .toList();
@@ -78,7 +77,7 @@ public class HoldemService {
             antes = List.of(cfg.minBet());
         }
         return new HoldemConfigView(cfg.enabled(), cfg.comingSoon(),
-                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), antes, cfg.description());
+                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), antes, summary(roundRules.current(GAME_CODE, cfg.maxPayout())));
     }
 
     public Optional<HandView> activeHand(long userId) {
@@ -114,6 +113,7 @@ public class HoldemService {
         LocalDateTime now = LocalDateTime.now();
 
         long handId = idGenerator.nextId();
+        roundRules.start(GAME_CODE, handId, cfg.maxPayout());
         String serverSeed = ProvableRandom.newServerSeed();
         String seedCommit = ProvableRandom.commit(serverSeed);
         List<String> deck = engine.shuffleDeck(serverSeed);
@@ -210,13 +210,17 @@ public class HoldemService {
         int newInvested = hand.playerInvested() + betAmount;
         int potAfterPlayer = hand.potAmount() + betAmount;
 
-        boolean dealerCalls = engine.shouldDealerCall(
+        var rules = roundRules.forRound(GAME_CODE, hand.id(), maxPayoutLimit());
+        int offset = rules.number("dealerCallOffsetBps");
+        boolean dealerCalls = offset != 0 ? engine.shouldDealerCall(
+                hand.serverSeed(), hand.street(), hand.deck(), hand.dealerCards(),
+                hand.communityCards(), hand.potAmount(), betAmount, offset) : engine.shouldDealerCall(
                 hand.serverSeed(), hand.street(), hand.deck(), hand.dealerCards(),
                 hand.communityCards(), hand.potAmount(), betAmount);
 
         if (!dealerCalls) {
-            int maxPayout = maxPayoutLimit();
-            int rake = rakeAmount(hand.potAmount());
+            int maxPayout = rules.maxPayout();
+            int rake = hand.potAmount() - applyRake(hand.potAmount(), rules);
             int potAfterRake = potAfterPlayer - rake;
             int payout = capPayout(potAfterRake, maxPayout);
             int finalBalance = balanceAfterDebit;
@@ -291,13 +295,14 @@ public class HoldemService {
 
         int cmp = playerBest.compareTo(dealerBest);
         String outcome = cmp > 0 ? "WIN" : (cmp < 0 ? "LOSE" : "SPLIT");
-        int potAfterRake = applyRake(newPot);
+        var rules = roundRules.forRound(GAME_CODE, hand.id(), maxPayoutLimit());
+        int potAfterRake = applyRake(newPot, rules);
         int rawPayout = switch (outcome) {
             case "WIN" -> potAfterRake;
             case "SPLIT" -> potAfterRake / 2;
             default -> 0;
         };
-        int payout = capPayout(rawPayout, maxPayoutLimit());
+        int payout = capPayout(rawPayout, rules.maxPayout());
         int finalBalance = currentBalance;
         if (payout > 0) {
             finalBalance = coinLedger.credit(
@@ -361,16 +366,8 @@ public class HoldemService {
         return maxPayout > 0 ? Math.min(payout, maxPayout) : payout;
     }
 
-    private int applyRake(int pot) {
-        if (pot <= 0 || rakePercent <= 0) {
-            return Math.max(0, pot);
-        }
-        long rake = (long) Math.floor(pot * (rakePercent / 100.0d));
-        return (int) Math.max(0L, pot - rake);
-    }
-
-    private int rakeAmount(int pot) {
-        return Math.max(0, pot - applyRake(pot));
+    static int applyRake(int pot, RoundRules.Snapshot rules) {
+        return pot - (int) ((long) pot * rules.number("rakeBps") / 10_000L);
     }
 
     private String rakeNote(int pot, int potAfterRake) {
@@ -414,6 +411,7 @@ public class HoldemService {
 
         return new HandView(
                 String.valueOf(record.id()),
+                playing ? summary(roundRules.forRound(GAME_CODE, record.id(), 100_000)) : null,
                 record.status(),
                 record.street(),
                 record.outcome(),
@@ -454,8 +452,14 @@ public class HoldemService {
     ) {
     }
 
+    private String summary(RoundRules.Snapshot rules) {
+        return "单挑德州 · 底池抽水 " + rules.number("rakeBps") / 100.0
+                + "% · 赔付上限 " + rules.maxPayout() + " · 规则 v" + rules.version();
+    }
+
     public record HandView(
             String handId,
+            String ruleSummary,
             String status,
             String street,
             String outcome,

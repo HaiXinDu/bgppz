@@ -86,6 +86,9 @@ public class GameAdminController {
         if (minBet < 1 || maxBet < minBet || maxBet > 1_000_000) {
             throw new BizException(ErrorCode.BAD_REQUEST, "下注额度范围不合法（1 <= minBet <= maxBet <= 1000000）");
         }
+        if ("ddzz".equals(gameCode) && maxPayout < maxBet * 2) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "斗地主单局赔付上限至少为最高底分的两倍");
+        }
         if (maxPayout < maxBet || maxPayout > 10_000_000) {
             throw new BizException(ErrorCode.BAD_REQUEST, "单局最高赔付需在 maxBet ~ 10000000 之间");
         }

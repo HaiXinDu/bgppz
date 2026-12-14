@@ -27,6 +27,7 @@ interface BlackjackConfig {
 }
 
 interface HandView {
+  ruleSummary?: string
   handId: string
   status: 'PLAYING' | 'SETTLED' | string
   betAmount: number
@@ -64,7 +65,7 @@ const isPlaying = computed(() => hand.value?.status === 'PLAYING')
 function outcomeTitle(outcome: string | null): string {
   switch (outcome) {
     case 'BLACKJACK':
-      return 'BlackJack 天胡！3:2 派奖'
+      return 'BlackJack 天胡！'
     case 'WIN':
       return '闲家获胜'
     case 'PUSH':
@@ -126,7 +127,7 @@ async function refreshHistory() {
 }
 
 async function dealHand(betOverride?: number) {
-  if (!ensureGameAuth(router, '/games/blackjack')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || isPlaying.value || !config.value?.enabled) return
   const bet = betOverride ?? selectedBet.value
   acting.value = true
@@ -148,7 +149,7 @@ async function dealHand(betOverride?: number) {
 }
 
 async function doAction(action: 'hit' | 'stand' | 'double') {
-  if (!ensureGameAuth(router, '/games/blackjack')) return
+  if (!ensureGameAuth(router)) return
   if (acting.value || !hand.value || hand.value.status !== 'PLAYING') return
   acting.value = true
   error.value = ''
@@ -172,7 +173,7 @@ onMounted(loadInitial)
 <template>
   <GameShell
     title="经典 21 点"
-    :subtitle="config?.ruleSummary || '单副 52 张牌（S17 规则）· BlackJack 3:2 派奖 · 支持要牌 / 停牌 / 双倍'"
+    :subtitle="hand?.ruleSummary || config?.ruleSummary || '单副 52 张牌 · 支持要牌 / 停牌 / 双倍'"
     icon="blackjack"
     :enabled="config?.enabled ?? true"
     :coming-soon="config?.comingSoon ?? false"
@@ -188,7 +189,7 @@ onMounted(loadInitial)
         <div class="felt-arena">
           <div class="arena-top tabular">
             <span>限额 {{ config?.minBet ?? 10 }}–{{ config?.maxBet ?? 500 }} 蛙币</span>
-            <span>SINGLE DECK · S17</span>
+            <span>SINGLE DECK</span>
             <span>封顶 {{ config?.maxPayout ?? 100000 }}</span>
           </div>
 
@@ -352,9 +353,9 @@ onMounted(loadInitial)
       <div class="rules-copy">
         <ul>
           <li><strong>发牌</strong>：双方初始各发 2 张牌，庄家 1 明 1 暗；总点数越接近 21 点越优，超过 21 点即爆牌。</li>
-          <li><strong>BlackJack</strong>：前两张即 A + 10/J/Q/K，按 3:2 赔率派奖。</li>
+          <li><strong>BlackJack</strong>：前两张即 A + 10/J/Q/K。</li>
           <li><strong>双倍 Double</strong>：前两张牌时可选择翻倍下注并再摸 1 张后自动停牌。</li>
-          <li><strong>庄家规则 (S17)</strong>：庄家小于 17 点必补牌，达到软/硬 17 点即停牌。</li>
+          <li>{{ hand?.ruleSummary || config?.ruleSummary }}</li>
         </ul>
       </div>
     </template>

@@ -1,5 +1,6 @@
 package com.wz.baccarat;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
@@ -21,6 +22,9 @@ import java.util.Optional;
 
 @Service
 public class BaccaratService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.BACCARAT;
     private static final List<Integer> DEFAULT_CHIPS = List.of(10, 20, 50, 100, 200, 500, 1000);
@@ -52,11 +56,7 @@ public class BaccaratService {
     }
 
     public BaccaratConfigView config() {
-        GameConfig cfg = gameCatalogRepository.findByCode(GAME_CODE).orElse(null);
-        if (cfg == null) {
-            return new BaccaratConfigView(true, false, 10, 1000, 100_000, DEFAULT_CHIPS,
-                    "八副牌免佣经典百家乐，支持庄/闲/和/对子多区投注，和局退庄闲本金");
-        }
+        GameConfig cfg = gameCatalogRepository.requireConfig(GAME_CODE);
         List<Integer> chips = DEFAULT_CHIPS.stream()
                 .filter(c -> c >= cfg.minBet() && c <= cfg.maxBet())
                 .toList();
@@ -64,7 +64,8 @@ public class BaccaratService {
             chips = List.of(cfg.minBet());
         }
         return new BaccaratConfigView(cfg.enabled(), cfg.comingSoon(),
-                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), chips, cfg.description());
+                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), chips, "八副牌百家乐 · 赔率为含本金返还倍数",
+                roundRules.current(GAME_CODE, cfg.maxPayout()).values());
     }
 
     public List<RoundView> history(long userId, int limit) {
@@ -110,18 +111,19 @@ public class BaccaratService {
         }
 
         long roundId = idGenerator.nextId();
+        var rules = roundRules.start(GAME_CODE, roundId, cfg.maxPayout());
         String serverSeed = ProvableRandom.newServerSeed();
         String seedCommit = ProvableRandom.commit(serverSeed);
         BaccaratEngine.DealResult deal = engine.deal(serverSeed);
 
         List<BaccaratEngine.SettledBet> settledBets = new ArrayList<>(aggregated.size());
-        int rawPayout = 0;
+        long rawPayout = 0;
         for (Map.Entry<BaccaratBetType, Integer> entry : aggregated.entrySet()) {
-            BaccaratEngine.SettledBet settled = engine.settleBet(entry.getKey(), entry.getValue(), deal);
+            BaccaratEngine.SettledBet settled = engine.settleBet(entry.getKey(), entry.getValue(), deal, rules);
             settledBets.add(settled);
             rawPayout += settled.payoutAmount();
         }
-        int totalPayout = cfg.maxPayout() > 0 ? Math.min(rawPayout, cfg.maxPayout()) : rawPayout;
+        int totalPayout = (int) Math.min(rawPayout, rules.maxPayout() > 0 ? rules.maxPayout() : Integer.MAX_VALUE);
         int netAmount = totalPayout - totalBet;
 
         int balanceAfter = coinLedger.betAndSettle(
@@ -192,7 +194,8 @@ public class BaccaratService {
             int maxBet,
             int maxPayout,
             List<Integer> chipOptions,
-            String ruleSummary
+            String ruleSummary,
+            com.fasterxml.jackson.databind.JsonNode rules
     ) {
     }
 

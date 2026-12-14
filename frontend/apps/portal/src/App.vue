@@ -1,31 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { games, loadCatalog } from './lib/gameCatalog'
+import { http } from './lib/http'
 import { useRoute, useRouter } from 'vue-router'
-import { WzCoinBadge, WzComplianceNotice, WzIcon, type IconName } from '@wz/ui'
+import { WzComplianceNotice, WzIcon } from '@wz/ui'
 import { authState, clearSession, isLoggedIn } from './lib/auth'
+import { lobbySearch, pendingLobbySection } from './lib/lobbyState'
 
 const route = useRoute()
 const router = useRouter()
 const menuOpen = ref(false)
 const gamesOpen = ref(false)
 const navOpen = ref(false)
+const activeSection = ref<'lobby' | 'live' | 'rank'>('lobby')
 
 const loggedIn = computed(() => !!authState.user && isLoggedIn())
+const isLobby = computed(() => route.name === 'lobby')
 const isRules = computed(() => route.name === 'rules')
 const isHistory = computed(() => route.name === 'history')
+const isRecharge = computed(() => route.name === 'recharge')
 
-const GAME_ITEMS: { name: string; label: string; to: string; icon: IconName; tag: string }[] = [
-  { name: 'slot', label: '幸运老虎机', to: '/games/slot', icon: 'slot', tag: '3×3 五线' },
-  { name: 'lottery', label: '幸运双色球', to: '/games/lottery', icon: 'lottery', tag: '定时开奖' },
-  { name: 'roulette', label: '幸运轮盘', to: '/games/roulette', icon: 'roulette', tag: '欧式单零' },
-  { name: 'mahjong', label: '欢乐麻将', to: '/games/mahjong', icon: 'mahjong', tag: '四人推倒胡' },
-  { name: 'blackjack', label: '经典 21 点', to: '/games/blackjack', icon: 'blackjack', tag: '可加倍' },
-  { name: 'baccarat', label: '经典百家乐', to: '/games/baccarat', icon: 'baccarat', tag: '免佣路单' },
-  { name: 'holdem', label: '德州扑克', to: '/games/holdem', icon: 'holdem', tag: '单挑庄家' }
-]
+const GAME_ITEMS = computed(() => games.value
+  .filter(g => g.code !== 'ddzz' && g.status === 'ON')
+  .map(g => ({ name: g.code, label: g.name, to: g.route, icon: g.icon, tag: g.minBet + ' 蛙币起' })))
+const isGameRoute = computed(() => GAME_ITEMS.value.some(g => g.name === route.name))
 
-const isGameRoute = computed(() => GAME_ITEMS.some((g) => g.name === route.name))
-const activeGameLabel = computed(() => GAME_ITEMS.find((g) => g.name === route.name)?.label ?? '娱乐场馆')
+function reportPresence() {
+  if (document.hidden || !loggedIn.value || !isGameRoute.value) return
+  void http('/api/lobby/presence?gameCode=' + encodeURIComponent(String(route.name)), { method: 'POST' })
+    .catch(() => undefined)
+}
+let presenceTimer: number
+watch([isGameRoute, () => route.name, loggedIn], reportPresence)
+
+const formattedCoin = computed(() => (authState.user?.coin ?? 0).toLocaleString('zh-CN'))
 
 function leave() {
   clearSession()
@@ -40,38 +48,131 @@ function closeAll() {
   navOpen.value = false
 }
 
+async function goLobbySection(section: 'lobby' | 'live' | 'rank' | 'records') {
+  closeAll()
+  if (section !== 'records') {
+    activeSection.value = section
+  }
+  if (route.name !== 'lobby') {
+    pendingLobbySection.value = section
+    await router.push('/')
+    return
+  }
+  await nextTick()
+  const el = document.getElementById(section)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } else if (section === 'lobby') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+}
+
+async function onSearchInput(event: Event) {
+  const val = (event.target as HTMLInputElement).value
+  lobbySearch.value = val
+  if (val.trim() && route.name !== 'lobby') {
+    pendingLobbySection.value = 'lobby'
+    await router.push('/')
+  }
+}
+
 function onDocClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   if (!target?.closest('.games-dropdown')) gamesOpen.value = false
   if (!target?.closest('.user-dropdown')) menuOpen.value = false
 }
 
-watch(() => route.fullPath, closeAll)
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+watch(
+  () => route.fullPath,
+  () => {
+    closeAll()
+    if (route.name === 'lobby' && !pendingLobbySection.value) {
+      activeSection.value = 'lobby'
+    }
+  }
+)
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  if (!games.value.length) void loadCatalog()
+  reportPresence()
+  presenceTimer = window.setInterval(reportPresence, 30_000)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  window.clearInterval(presenceTimer)
+})
 </script>
 
 <template>
-  <div class="shell">
-    <nav class="nav" aria-label="主导航">
-      <div class="nav-inner">
-        <router-link class="brand" to="/" aria-label="拾光牌桌首页">
-          <span class="mark"><WzIcon name="spade" :size="15" :stroke-width="2.2" /></span>
-          <span class="wordmark">拾光牌桌</span>
+  <div class="shell" :class="{ 'shell--lobby': isLobby }">
+    <header class="topbar">
+      <div class="topbar__inner">
+        <router-link class="brand" to="/" aria-label="拾光牌桌首页" @click="activeSection = 'lobby'">
+          <span class="brand__logo" aria-hidden="true"></span>
+          <span class="brand__text">
+            <strong>拾光牌桌</strong>
+            <small>SHIGUANG · TABLE</small>
+          </span>
         </router-link>
 
-        <div class="links">
-          <router-link to="/" :class="{ on: route.name === 'lobby' }">游戏大厅</router-link>
+        <nav class="nav" aria-label="主导航">
+          <a
+            class="nav__item"
+            :class="{ 'is-active': isLobby && activeSection === 'lobby' }"
+            href="#/"
+            @click.prevent="goLobbySection('lobby')"
+          >
+            大厅
+          </a>
+          <a
+            class="nav__item"
+            :class="{ 'is-active': isLobby && activeSection === 'live' }"
+            href="#/"
+            @click.prevent="goLobbySection('live')"
+          >
+            实时开奖
+          </a>
+          <a
+            class="nav__item"
+            :class="{ 'is-active': isLobby && activeSection === 'rank' }"
+            href="#/"
+            @click.prevent="goLobbySection('rank')"
+          >
+            排行榜
+          </a>
+          <router-link
+            v-if="loggedIn"
+            class="nav__item"
+            :class="{ 'is-active': isHistory }"
+            to="/history"
+          >
+            战绩
+          </router-link>
+          <a
+            v-else
+            class="nav__item"
+            href="#/"
+            @click.prevent="goLobbySection('records')"
+          >
+            战绩
+          </a>
+          <router-link
+            class="nav__item"
+            :class="{ 'is-active': isRecharge }"
+            :to="loggedIn ? '/recharge' : '/login?redirect=/recharge'"
+          >
+            钱包
+          </router-link>
 
-          <div class="games-dropdown">
+          <div v-if="!isLobby" class="games-dropdown">
             <button
               type="button"
-              class="nav-trigger"
-              :class="{ on: isGameRoute || gamesOpen }"
+              class="nav__item nav__trigger"
+              :class="{ 'is-active': isGameRoute || gamesOpen }"
               :aria-expanded="gamesOpen"
               @click.stop="gamesOpen = !gamesOpen; menuOpen = false"
             >
-              <span>{{ isGameRoute ? activeGameLabel : '娱乐场馆' }}</span>
+              <span>场馆</span>
               <WzIcon name="chevron-down" :size="13" class="caret-icon" :class="{ open: gamesOpen }" />
             </button>
 
@@ -94,29 +195,54 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
               </div>
             </Transition>
           </div>
+        </nav>
 
-          <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }">我的战绩</router-link>
-          <router-link to="/rules" :class="{ on: isRules }">发牌规则</router-link>
-        </div>
-
-        <div class="nav-user">
-          <template v-if="loggedIn">
-            <WzCoinBadge
-              class="nav-coin"
-              :value="authState.user?.coin ?? 0"
-              compact
-              show-plus
-              @recharge="router.push('/recharge')"
+        <div class="topbar__right">
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+            <input
+              id="searchInput"
+              :value="lobbySearch"
+              type="search"
+              placeholder="搜索游戏 / 编码"
+              autocomplete="off"
+              @input="onSearchInput"
             />
+          </label>
+
+          <template v-if="loggedIn">
+            <div class="wallet" id="wallet">
+              <span class="coin" aria-hidden="true"></span>
+              <span class="wallet__num" id="walletBalance">{{ formattedCoin }}</span>
+              <span class="wallet__unit">蛙币</span>
+              <button
+                type="button"
+                class="wz-btn wz-btn--gold wz-btn--sm"
+                @click="router.push('/recharge')"
+              >
+                充值
+              </button>
+            </div>
 
             <div class="user-dropdown">
               <button
-                class="user-chip"
+                class="avatar-chip"
                 type="button"
+                aria-label="个人中心"
                 :aria-expanded="menuOpen"
                 @click.stop="menuOpen = !menuOpen; gamesOpen = false"
               >
-                <span class="user-avatar">{{ (authState.user?.nickname ?? '玩').slice(0, 1) }}</span>
+                <span class="avatar-circle">
+                  <img
+                    alt=""
+                    class="avatar-img"
+                    src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' fill='%23214b3c'/><circle cx='20' cy='16' r='7' fill='%23e8c27a'/><path d='M6 38c2-9 8-13 14-13s12 4 14 13' fill='%23e8c27a'/></svg>"
+                  />
+                  <i class="avatar__dot"></i>
+                </span>
                 <span class="user-name">{{ authState.user?.nickname }}</span>
                 <WzIcon name="chevron-down" :size="12" class="caret" :class="{ open: menuOpen }" />
               </button>
@@ -132,6 +258,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
                     <WzIcon name="wallet" :size="14" />
                     <span>蛙币充值</span>
                   </router-link>
+                  <router-link to="/rules" class="menu-link" @click="menuOpen = false">
+                    <WzIcon name="shield" :size="14" />
+                    <span>发牌规则</span>
+                  </router-link>
                   <button type="button" class="menu-logout" @click="leave">
                     <WzIcon name="logout" :size="14" />
                     <span>退出登录</span>
@@ -140,9 +270,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
               </Transition>
             </div>
           </template>
+
           <template v-else>
-            <router-link class="nav-btn" to="/login">登录</router-link>
-            <router-link class="nav-btn solid" to="/register">注册</router-link>
+            <router-link class="wz-btn wz-btn--ghost wz-btn--sm auth-nav-btn" to="/login">登录</router-link>
+            <router-link class="wz-btn wz-btn--gold wz-btn--sm auth-nav-btn" to="/register">注册领币</router-link>
           </template>
 
           <button
@@ -156,11 +287,13 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
           </button>
         </div>
       </div>
-    </nav>
+    </header>
 
     <Transition name="drop">
       <div v-if="navOpen" class="mobile-panel">
-        <router-link to="/" :class="{ on: route.name === 'lobby' }" @click="closeAll">游戏大厅</router-link>
+        <a href="#/" :class="{ on: isLobby && activeSection === 'lobby' }" @click.prevent="goLobbySection('lobby')">大厅</a>
+        <a href="#/" :class="{ on: isLobby && activeSection === 'live' }" @click.prevent="goLobbySection('live')">实时开奖</a>
+        <a href="#/" :class="{ on: isLobby && activeSection === 'rank' }" @click.prevent="goLobbySection('rank')">排行榜</a>
         <div class="mobile-group-label">娱乐场馆</div>
         <div class="mobile-games">
           <router-link
@@ -175,16 +308,16 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
           </router-link>
         </div>
         <router-link v-if="loggedIn" to="/history" :class="{ on: isHistory }" @click="closeAll">我的战绩</router-link>
-        <router-link v-if="loggedIn" to="/recharge" :class="{ on: route.name === 'recharge' }" @click="closeAll">蛙币充值</router-link>
+        <router-link v-if="loggedIn" to="/recharge" :class="{ on: isRecharge }" @click="closeAll">蛙币充值</router-link>
         <router-link to="/rules" :class="{ on: isRules }" @click="closeAll">发牌规则</router-link>
         <div v-if="!loggedIn" class="mobile-auth">
-          <router-link class="nav-btn" to="/login" @click="closeAll">登录</router-link>
-          <router-link class="nav-btn solid" to="/register" @click="closeAll">注册</router-link>
+          <router-link class="wz-btn wz-btn--ghost wz-btn--sm" to="/login" @click="closeAll">登录</router-link>
+          <router-link class="wz-btn wz-btn--gold wz-btn--sm" to="/register" @click="closeAll">注册领币</router-link>
         </div>
       </div>
     </Transition>
 
-    <main class="shell-main">
+    <main class="shell-main" :class="{ 'shell-main--lobby': isLobby }">
       <router-view v-slot="{ Component }">
         <Transition name="page" mode="out-in">
           <component :is="Component" />
@@ -198,101 +331,365 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 <style>
 .shell {
+  --display-type: 'STSong', 'Songti SC', 'SimSun', 'Noto Serif CJK SC', serif;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
 }
 
-.nav {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-sticky);
-  height: 58px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-glass);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+.shell--lobby, .shell:has(.auth-page) {
+  background:
+    radial-gradient(ellipse 75% 760px at 50% 0, #12534e, transparent 90%),
+    radial-gradient(ellipse 70% 600px at 0% 54%, #0a302e, transparent),
+    #061819;
 }
 
-.nav-inner {
-  width: min(1180px, 100%);
-  height: 100%;
+/* ---------- 顶栏（对齐 wz-lobby） ---------- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: #061b1bed;
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(232, 194, 122, 0.55), transparent);
+}
+
+.topbar__inner {
+  max-width: 1440px;
   margin: 0 auto;
+  height: 64px;
   padding: 0 24px;
   display: flex;
   align-items: center;
-  gap: 24px;
-}
-
-.shell-main {
-  width: min(1180px, 100%);
-  flex: 1;
-  margin: 0 auto;
-  padding: 0 24px calc(78px + env(safe-area-inset-bottom, 0px));
+  gap: 28px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
-  color: var(--text-primary);
+  gap: 10px;
+  flex-shrink: 0;
   text-decoration: none;
-  flex: none;
 }
 
-.mark {
-  width: 29px;
-  height: 29px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold-deep));
-  color: var(--text-ink);
-  box-shadow: 0 4px 12px rgba(245, 196, 105, 0.2);
+.brand__logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: url('./assets/lobby/wabi.png') center / cover no-repeat;
+  filter: drop-shadow(0 3px 10px rgba(232, 194, 122, 0.45));
+  transition: transform 0.6s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
-.wordmark {
-  font-size: 14.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+.brand:hover .brand__logo {
+  transform: rotate(-12deg) scale(1.08);
 }
 
-.links {
+.brand__text strong {
+  display: block;
+  font-family: var(--display-type);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  line-height: 1.15;
+  background: linear-gradient(180deg, #ffe3a3, #e8c27a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.brand__text small {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: #94b8ab;
+  line-height: 1.2;
+}
+
+.nav {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.links > a,
-.nav-trigger {
+.nav__item {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid transparent;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 0;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
+  color: #a9b8b0;
+  font-size: 15px;
   font-weight: 500;
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
+  transition: 0.2s;
 }
 
-.links > a:hover,
-.nav-trigger:hover,
-.links > a.on,
-.nav-trigger.on {
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.06);
+.nav__item:hover {
+  color: #eef2ee;
+  background: rgba(255, 255, 255, 0.05);
 }
 
-.links > a.on,
-.nav-trigger.on {
-  color: var(--accent-gold-hi);
+.nav__item.is-active {
+  color: #ffdd94;
+  background: linear-gradient(0deg, #e8c27a19, transparent);
+}
+
+.nav__item.is-active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  width: 26px;
+  height: 2px;
+  margin-left: -13px;
+  box-shadow: 0 -2px 10px #e8c27a80;
+  border-radius: 3px;
+  background: #e8c27a;
+}
+
+.topbar__right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 14px;
+  width: 220px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  transition: 0.2s;
+}
+
+.search:focus-within {
+  border-color: #e8c27a;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.search svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: #6d8077;
+  stroke-width: 2;
+  flex-shrink: 0;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: #eef2ee;
+  font-size: 14px;
+}
+
+.search input::placeholder {
+  color: #6d8077;
+}
+
+.wallet {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 5px 0 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(232, 194, 122, 0.12), rgba(232, 194, 122, 0.04));
+  border: 1px solid rgba(232, 194, 122, 0.14);
+}
+
+.coin {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: -5px;
+  width: 22px;
+  height: 22px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: url('./assets/lobby/wabi.png') center / cover no-repeat;
+  box-shadow: 0 0 0 1px rgba(122, 84, 24, 0.45), 0 2px 8px rgba(232, 194, 122, 0.35);
+}
+
+.wallet .coin {
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+}
+
+.wallet:hover .coin {
+  animation: wz-coinflip 0.8s;
+}
+
+@keyframes wz-coinflip {
+  to {
+    transform: rotateY(360deg);
+  }
+}
+
+.wallet__num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  font-size: 15px;
+  background: linear-gradient(180deg, #fff3cf, #e8c27a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.wallet__unit {
+  font-size: 12px;
+  color: #6d8077;
+}
+
+.wz-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 0;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.15s, box-shadow 0.2s, background 0.2s;
+}
+
+.wz-btn:active {
+  transform: scale(0.97);
+}
+
+.wz-btn--gold {
+  position: relative;
+  overflow: hidden;
+  color: #3d2706;
+  background: linear-gradient(180deg, #ffe3a3, #e8c27a 45%, #c8913a);
+  box-shadow: 0 4px 14px rgba(232, 194, 122, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.wz-btn--gold::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  transform: skewX(-20deg);
+  transition: left 0.6s;
+}
+
+.wz-btn--gold:hover::after {
+  left: 130%;
+}
+
+.wz-btn--gold:hover {
+  box-shadow: 0 6px 22px rgba(232, 194, 122, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.wz-btn--ghost {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.04);
+  color: #eef2ee;
+}
+
+.wz-btn--ghost:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wz-btn--sm {
+  height: 30px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.avatar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px 0 4px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 194, 122, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: #eef2ee;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.avatar-chip:hover {
+  border-color: rgba(232, 194, 122, 0.55);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.avatar-circle {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, #214b3c, #112a21);
+  border: 2px solid #e8c27a;
+  color: #ffe3a3;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: block;
+}
+
+.avatar__dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #30c27a;
+  border: 2px solid #08110e;
+}
+
+.user-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .games-dropdown,
@@ -312,7 +709,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 .games-menu {
   position: absolute;
-  top: 42px;
+  top: 46px;
   left: 0;
   z-index: var(--z-dropdown);
   width: 340px;
@@ -320,10 +717,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   padding: 10px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
+  border-radius: 16px;
+  border: 1px solid rgba(232, 194, 122, 0.22);
+  background: #0f201a;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
 
 .games-item {
@@ -331,10 +728,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   align-items: center;
   gap: 10px;
   padding: 9px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: 10px;
   border: 1px solid transparent;
   text-decoration: none;
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .games-item:hover {
@@ -342,8 +739,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 }
 
 .games-item.active {
-  border-color: var(--border-gold);
-  background: rgba(245, 196, 105, 0.1);
+  border-color: rgba(232, 194, 122, 0.45);
+  background: rgba(232, 194, 122, 0.1);
 }
 
 .games-icon {
@@ -352,9 +749,9 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   display: grid;
   place-items: center;
   flex: none;
-  border-radius: var(--radius-sm);
-  background: rgba(245, 196, 105, 0.08);
-  color: var(--accent-gold-hi);
+  border-radius: 8px;
+  background: rgba(232, 194, 122, 0.1);
+  color: #ffe3a3;
 }
 
 .games-text {
@@ -366,101 +763,32 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .games-text strong {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: #eef2ee;
 }
 
 .games-text small {
   font-size: 10.5px;
-  color: var(--text-muted);
-}
-
-.nav-user {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.nav-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
-}
-
-.nav-btn:hover {
-  border-color: var(--border-gold);
-  background: rgba(245, 196, 105, 0.08);
-}
-
-.nav-btn.solid {
-  border-color: var(--accent-gold);
-  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold));
-  color: var(--text-ink);
-  font-weight: 700;
-}
-
-.user-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 10px 0 4px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.user-avatar {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--felt-mid);
-  border: 1px solid var(--border-win);
-  color: #dcfaec;
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.user-name {
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: #6d8077;
 }
 
 .user-menu {
   position: absolute;
-  top: 40px;
+  top: 48px;
   right: 0;
   z-index: var(--z-dropdown);
-  min-width: 192px;
+  min-width: 196px;
   padding: 8px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-default);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
+  border-radius: 14px;
+  border: 1px solid rgba(232, 194, 122, 0.22);
+  background: #0f201a;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
 
 .menu-mail {
   margin: 0 0 6px;
   padding: 6px 8px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-muted);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  color: #6d8077;
   font-size: 11.5px;
   word-break: break-all;
 }
@@ -473,10 +801,10 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   gap: 8px;
   padding: 8px 10px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 12.5px;
+  color: #a9b8b0;
+  font-size: 13px;
   text-decoration: none;
   text-align: left;
   cursor: pointer;
@@ -485,23 +813,35 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .menu-link:hover,
 .menu-logout:hover {
   background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
+  color: #eef2ee;
 }
 
 .burger {
   display: none;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   place-items: center;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--text-primary);
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #eef2ee;
   cursor: pointer;
 }
 
 .mobile-panel {
   display: none;
+}
+
+.shell-main {
+  width: min(1180px, 100%);
+  flex: 1;
+  margin: 0 auto;
+  padding: 0 24px calc(78px + env(safe-area-inset-bottom, 0px));
+}
+
+.shell-main--lobby {
+  width: 100%;
+  padding: 0 0 calc(64px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Shared Auth Form Controls */
@@ -544,35 +884,114 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .drop-enter-active, .drop-leave-active { transition: opacity 150ms ease, transform 150ms var(--ease-snappy); }
 .drop-enter-from, .drop-leave-to { opacity: 0; transform: translateY(-6px); }
 
-/* 路由切换：短促淡出淡入，不拖慢进桌速度 */
 .page-enter-active { transition: opacity 200ms ease, transform 220ms var(--ease-snappy); }
 .page-leave-active { transition: opacity 120ms ease, transform 120ms ease; }
 .page-enter-from { opacity: 0; transform: translateY(8px); }
 .page-leave-to { opacity: 0; transform: translateY(-4px); }
 
-@media (max-width: 820px) {
-  .nav-inner, .shell-main { padding-left: 16px; padding-right: 16px; }
-  .shell-main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
-  .links, .nav-user > .nav-btn { display: none; }
-  .burger { display: grid; }
+@media (max-width: 1280px) {
+  .search {
+    width: 160px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .nav {
+    display: none;
+  }
+  .burger {
+    display: grid;
+  }
   .mobile-panel {
-    display: flex; flex-direction: column; gap: 6px; padding: 12px 16px 18px;
-    border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface);
+    position: sticky;
+    top: 64px;
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 16px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(13, 26, 21, 0.96);
+    backdrop-filter: blur(12px);
   }
   .mobile-panel > a {
-    padding: 10px 12px; border-radius: var(--radius-sm);
-    color: var(--text-secondary); font-size: 13.5px; font-weight: 600; text-decoration: none;
+    padding: 10px 12px;
+    border-radius: 10px;
+    color: #a9b8b0;
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: none;
   }
-  .mobile-panel > a.on { background: rgba(245, 196, 105, 0.1); color: var(--accent-gold-hi); }
-  .mobile-group-label { margin: 4px 0 2px; padding: 0 12px; color: var(--text-muted); font-size: 11px; font-weight: 600; }
-  .mobile-games { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .mobile-panel > a.on {
+    background: rgba(232, 194, 122, 0.12);
+    color: #ffe3a3;
+  }
+  .mobile-group-label {
+    margin: 4px 0 2px;
+    padding: 0 12px;
+    color: #6d8077;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .mobile-games {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
   .mobile-games a {
-    display: flex; align-items: center; gap: 8px; padding: 9px 10px;
-    border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);
-    background: rgba(255, 255, 255, 0.025); color: var(--text-secondary); font-size: 12.5px; text-decoration: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.03);
+    color: #a9b8b0;
+    font-size: 12.5px;
+    text-decoration: none;
   }
-  .mobile-games a.on { border-color: var(--border-gold); color: var(--accent-gold-hi); }
-  .mobile-auth { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
-  .user-name { max-width: 80px; }
+  .mobile-games a.on {
+    border-color: rgba(232, 194, 122, 0.45);
+    color: #ffe3a3;
+  }
+  .mobile-auth {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar__inner {
+    padding: 0 14px;
+    gap: 12px;
+  }
+  .brand__logo {
+    width: 34px;
+    height: 34px;
+  }
+  .brand__text small,
+  .search,
+  .wallet__unit,
+  .avatar-chip .user-name,
+  .avatar-chip .caret {
+    display: none;
+  }
+  .topbar__right { gap: 8px; }
+  .auth-nav-btn { padding: 0 10px; }
+  .avatar-chip {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .shell-main:not(.shell-main--lobby) {
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (max-width: 374px) {
+  .auth-nav-btn.wz-btn--gold { display: none; }
 }
 </style>

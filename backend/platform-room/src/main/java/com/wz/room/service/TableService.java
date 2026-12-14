@@ -1,5 +1,6 @@
 package com.wz.room.service;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.ai.bot.BotContext;
 import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.BotStrategy;
@@ -33,6 +34,9 @@ import com.wz.room.repo.GameRepository;
 import com.wz.room.snapshot.TableSnapshot;
 import com.wz.room.snapshot.TableSnapshotStore;
 import com.wz.score.CoinLedger;
+import com.wz.score.game.GameCatalogRepository;
+import com.wz.score.game.GameCodes;
+import com.wz.score.game.GameConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -52,6 +56,9 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 @Service
 public class TableService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     private static final Logger log = LoggerFactory.getLogger(TableService.class);
     private static final int SEAT_COUNT = 3;
@@ -126,7 +133,25 @@ public class TableService {
         return registry.require(tableId);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private GameCatalogRepository catalog;
+
+    private GameConfig checkCatalog(int baseScore) {
+        GameConfig cfg = catalog == null
+                ? new GameConfig(GameCodes.DDZZ, "斗地主", "CARD", "/", "", true, false, 1, 100, 100000, 0, null)
+                : catalog.findByCode(GameCodes.DDZZ).orElseThrow(() ->
+                        new BizException(ErrorCode.GAME_DISABLED, "斗地主尚未开放"));
+        if (!cfg.enabled() || cfg.comingSoon()) {
+            throw new BizException(ErrorCode.GAME_DISABLED, "斗地主暂未开放或正在维护");
+        }
+        if (baseScore < cfg.minBet() || baseScore > cfg.maxBet()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "底分范围为 " + cfg.minBet() + "–" + cfg.maxBet());
+        }
+        return cfg;
+    }
+
     public Table createTable(int baseScore) {
+        checkCatalog(baseScore);
         return registry.create(baseScore);
     }
 
@@ -158,6 +183,7 @@ public class TableService {
      * 人机练习：不进入匹配池，真人入座后补两个机器人，等真人准备后开局。
      */
     public synchronized JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
+        checkCatalog(baseScore);
         Table table = registry.create(baseScore, false, level, true);
         JoinResult joined = joinInternal(table, userId, nickname, null);
         synchronized (table) {
@@ -172,11 +198,13 @@ public class TableService {
      * 好友房：建一张不参与匹配的牌桌并立即入座，其余两个座位留给房号邀请的玩家。
      */
     public synchronized JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
+        checkCatalog(baseScore);
         Table table = registry.create(baseScore, false, BotLevel.NORMAL, false);
         return joinInternal(table, userId, nickname, null);
     }
 
     private Table matchableTable(int baseScore) {
+        checkCatalog(baseScore);
         return registry.all().stream()
                 .filter(Table::matchable)
                 .filter(table -> table.status() == TableStatus.WAITING)
@@ -210,6 +238,7 @@ public class TableService {
             if (table.status() == TableStatus.PLAYING) {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "对局已开始，无法加入");
             }
+            checkCatalog(table.baseScore());
             if (!table.practice()) {
                 coinLedger.ensureBalance(userId, table.baseScore());
             }
@@ -311,6 +340,7 @@ public class TableService {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "对局进行中不能准备");
             }
             Seat seat = requireSeat(table, seatNo, userId);
+            if (ready) checkCatalog(table.baseScore());
             if (ready && !table.practice()) {
                 coinLedger.ensureBalance(userId, table.baseScore());
             }
@@ -666,6 +696,8 @@ public class TableService {
         List<Long> humans = humanUserIds(table);
         boolean charged = false;
         try {
+            var config = checkCatalog(table.baseScore());
+            var rules = roundRules.current(GameCodes.DDZZ, config.maxPayout());
             if (!table.practice() && !humans.isEmpty()) {
                 coinLedger.chargeEntries(table.id(), nextRound, table.baseScore(), humans);
                 charged = true;
@@ -674,7 +706,9 @@ public class TableService {
             int round = table.nextRound();
             String serverSeed = CommitReveal.newServerSeed();
 
-            DealPolicyResolver resolver = new DealPolicyResolver(policyProvider.activePolicies(), killSwitch);
+            DealPolicyResolver resolver = new DealPolicyResolver(
+                    rules.values().required("policyEnabled").asBoolean() ? policyProvider.activePolicies() : List.of(),
+                    killSwitch);
             DealPolicy matched = null;
             int targetSeat = -1;
             for (Seat seat : table.seats()) {
@@ -699,6 +733,8 @@ public class TableService {
             }
             long handId = repository.saveHand(table.id(), round, table.baseScore(), deal,
                     matched == null ? null : matched.id(), userIds);
+            roundRules.bind(GameCodes.DDZZ, handId, rules);
+            state.limitPayout(rules.maxPayout());
             HandRuntime runtime = new HandRuntime(handId, state, deal, deadlineFor(table, state));
             table.setHand(runtime);
             table.setStatus(TableStatus.PLAYING);
@@ -887,6 +923,7 @@ public class TableService {
                     snapshot.serverSeed(), snapshot.swaps());
             HandState state = HandState.standard(deal.hands(), deal.bottom(),
                     Math.floorMod(snapshot.roundNo() - 1, 3), table.baseScore());
+            state.limitPayout(roundRules.forRound(GameCodes.DDZZ, snapshot.handId(), Integer.MAX_VALUE).maxPayout());
             HandRuntime runtime = new HandRuntime(snapshot.handId(), state, deal,
                     snapshot.deadline() > 0 ? snapshot.deadline() : now() + TURN_TIMEOUT_MS);
             for (TableSnapshot.ActionRecord action : snapshot.actions()) {

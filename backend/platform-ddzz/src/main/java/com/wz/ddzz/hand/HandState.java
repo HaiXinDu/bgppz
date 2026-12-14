@@ -43,6 +43,12 @@ public final class HandState {
     private int farmerPlayCount;
 
     private Settlement settlement;
+    private int maxPayout = Integer.MAX_VALUE;
+
+    public void limitPayout(int limit) {
+        if (limit <= 0) throw new IllegalArgumentException("赔付上限必须为正数");
+        maxPayout = limit;
+    }
     private int winnerSeat = -1;
 
     public HandState(List<List<Card>> hands, List<Card> bottomCards, int firstBidSeat, int baseScore) {
@@ -202,7 +208,8 @@ public final class HandState {
             multiplier *= 2;
         }
 
-        int unit = baseScore * multiplier;
+        // Cap total winnings and preserve the zero-sum split between landlord and farmers.
+        int unit = (int) Math.min((long) baseScore * multiplier, maxPayout / 2L);
         List<Integer> deltas = new ArrayList<>(SEAT_COUNT);
         for (int seat = 0; seat < SEAT_COUNT; seat++) {
             if (seat == landlordSeat) {

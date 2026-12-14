@@ -1,6 +1,6 @@
 # 拾光牌桌
 
-三人斗地主平台：Spring Boot 多模块后端 + Vue 3 多应用前端。支持快速匹配、6 位房号、邀请链接、人机练习、断线重连与发牌种子复盘。真人对局消耗蛙币，新用户注册赠送初始蛙币。
+拾光牌桌提供斗地主、麻将、德州扑克、21 点、百家乐、轮盘、双色球和老虎机。后端使用 Java 21、Spring Boot 3.5 和 17 个 Maven 子模块。Vue 3 门户、斗地主牌桌和运营后台分别构建。八款游戏共享账号、蛙币钱包、游戏目录和规则版本管理。
 
 ## 目录
 
@@ -12,18 +12,35 @@ backend/                 Maven 多模块后端
   platform-deal/         发牌、种子承诺、置换策略
   platform-ai/           机器人、手牌特征、胜率表
   platform-room/         牌桌、匹配、WebSocket、快照恢复
-  platform-score/        排行榜
+  platform-score/        钱包、充值、签到、游戏目录、规则快照、排行榜
+  platform-mahjong/      麻将规则、机器人、实时牌桌与 MySQL 快照
+  platform-holdem/       德州扑克
+  platform-blackjack/    21 点
+  platform-baccarat/     百家乐
+  platform-slot/         五线老虎机
+  platform-lottery/      双色球期次与开奖
+  platform-roulette/     轮盘场次与结算
   platform-admin/        运营后台接口
   platform-stats/        分布监控
   platform-boot/         Spring Boot 启动模块与 Flyway 迁移
 frontend/                npm workspaces
-  apps/portal/           门户与大厅（5173）
+  apps/portal/           门户、大厅和除斗地主外的七款游戏（5173）
+  packages/ui/           跨应用组件和样式
   apps/table/            牌桌（5174）
   apps/admin/            运营后台（5175）
   e2e/                   Playwright 端到端测试
 docs/                    发牌规则、充值系统设计与开放接口说明
 scripts/                 WebSocket 压测脚本
 ```
+
+## V27 运行行为
+
+- 目录由 `GET /api/games` 返回。新增游戏页按 `<GameCode>Game.vue` 命名，目录路径采用 `/games/<slug>`。大厅从目录读取底分和开放状态，斗地主服务端在创建、匹配、加入、准备和开局时检查。已入座的玩家可重连。
+- 签到按北京时间零点切换。登录后 `GET /api/wallet/checkin` 查看状态，`POST /api/wallet/checkin` 领取 200 蛙币。重复请求返回当前余额和 `credited=0`。流水类型为 `DAILY_CHECKIN`，业务键包含账号与日期。
+- 游戏页每 30 秒向 `POST /api/lobby/presence` 上报活跃状态。`GET /api/lobby/online` 统计近 90 秒每款游戏前台活跃的登录账号，按账号去重。`GET /api/lobby/payouts` 返回过去一天最近 10 笔匿名游戏入账，含本金返还。今日与本周榜取游戏流水净收益为正的账号，总榜按余额排序。
+- 财务汇总按实际钱包流水计算。21 点加倍和德州加注计入投入，初投笔数只计算开局投入。斗地主负结算计入投入，正结算与退注计入返还。累计返还率包含已扣款但尚未结算的投注。
+- `game_round_rule` 保存游戏编码、局次 ID、版本号、规则 JSON、哈希和赔付上限。版本 0 表示内置规则。升级前核对 V26 已发布配置，升级后这些版本会在新局启用。旧版牌局缺少快照时使用内置参数。详见[规则实施状态](docs/全游戏概率与胜率后台配置设计.md)。
+- 斗地主沿用 Redis 恢复。麻将在推送前写入 `mahjong_table_snapshot`，结算、战绩和结算快照在同一 MySQL 事务中保存。重启时恢复房号、座位、手牌、牌墙、响应和截止时间，超过 30 分钟未活动的桌会清理，解散即删档。麻将尚无跨实例归属协调，部署时请确保只有一个麻将实例管理牌桌。
 
 ## 环境要求
 
@@ -59,6 +76,7 @@ platform.mail.resend-api-key=re_xxx
 | `WS_ALLOWED_ORIGINS` | WebSocket 允许来源，逗号分隔 | 本地 5173/5174/5175 |
 | `SNAPSHOT_MAX_RESTORE` | 启动时最多恢复多少张牌桌快照 | `100` |
 | `SNAPSHOT_MAX_AGE_HOURS` | 超过多少小时的快照不再恢复并定期清理 | `24` |
+| `MAHJONG_MAX_RESTORE` | 单实例启动时最多恢复的麻将桌数 | `100` |
 | `REGISTER_GIFT_COIN` | 新用户注册赠送的蛙币数量 | `1000` |
 | `HOLDEM_RAKE_PERCENT` | 德州扑克底池抽水比例（%） | `5` |
 | `HOLDEM_MIN_HAND_INTERVAL_MS` | 同一用户两局德州之间的最小间隔（毫秒） | `3000` |
@@ -97,9 +115,9 @@ java -jar platform-boot/target/platform-boot-1.0.0-SNAPSHOT.jar
 ```bash
 # 前端（在 frontend 目录）
 npm install
-npm run dev:portal   # http://127.0.0.1:5173
-npm run dev:table    # http://127.0.0.1:5174
-npm run dev:admin    # http://127.0.0.1:5175
+npm run dev:portal   # http://127.0.0.1:5173/portal/
+npm run dev:table    # http://127.0.0.1:5174/table/
+npm run dev:admin    # http://127.0.0.1:5175/admin/
 ```
 
 首次启动会由 Flyway 自动建表，并创建配置中的管理员账号。
@@ -107,10 +125,10 @@ npm run dev:admin    # http://127.0.0.1:5175
 ## 测试
 
 ```bash
-# 后端规则/房间模块单元测试
-./mvnw -pl platform-room -am test
+# 不连接业务库的后端单元测试，Windows 使用 mvnw.cmd
+./mvnw -pl '!platform-boot' test
 
-# 后端集成测试（需要本地 MySQL + Redis）
+# 集成测试会写入并清理测试数据，请使用隔离的 MySQL + Redis
 ./mvnw -pl platform-boot -am test
 
 # 前端类型检查与构建
@@ -119,17 +137,20 @@ npm run -w @wz/table typecheck
 npm run -w @wz/admin typecheck
 npm run build
 
-# 端到端（需要后端已在 8081 启动）
+# 大厅目录和异常态回归使用隔离的接口响应
+npm run e2e -- lobby-data.spec.ts
+
+# 全量端到端（需要后端已在 8081 启动）
 npm run e2e
 ```
 
 ## 对局入口
 
-- 大厅“快速开始”：按大厅选择的底分（1/2/5/10）加入同底分的等待桌，没有则新建。
+- 大厅“快速开始”：按目录中斗地主的最低底分加入同底分的等待桌，没有则新建。
 - 大厅“输入房号”：输入 6 位房号加入好友桌。
-- 大厅“创建好友房”：按当前底分新建一张不参与快速匹配的牌桌并立即入座，房号可通过牌桌顶栏邀请链接分享。
+- 大厅“创建好友房”：按目录最低底分新建一张不参与快速匹配的牌桌并立即入座，房号可通过牌桌顶栏邀请链接分享。
 - 牌桌顶栏“邀请”：复制门户邀请链接，链接只带房号，不带分享者 token。
-- 大厅“简单人机/普通人机/困难人机”：创建不参与匹配的练习桌，自动补两个机器人。简单难度会保守叫分并偶尔漏压，普通难度按最小代价压牌并配合队友，困难难度会记牌、保留顺子并优先选择剩余手数最少的出牌。
+- 大厅“人机练习”默认使用普通难度：创建不参与匹配的练习桌，自动补两个机器人。简单难度会保守叫分并偶尔漏压，普通难度按最小代价压牌并配合队友，困难难度会记牌、保留顺子并优先选择剩余手数最少的出牌。
 
 ## 牌桌功能
 

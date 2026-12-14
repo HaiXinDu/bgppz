@@ -1,5 +1,8 @@
 package com.wz.blackjack;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wz.score.game.rules.RoundRules;
+
 import com.wz.common.crypto.ProvableRandom;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +12,17 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlackjackEngineTest {
+    @Test
+    void appliesConfiguredRules() {
+        var rules = RoundRules.builtIn(5).current("blackjack", 1000);
+        ((ObjectNode) rules.values()).put("dealerSoft17", "HIT").put("winReturn", 4)
+                .put("blackjackProfitNumerator", 5);
+        assertTrue(engine.shouldDealerHit(List.of("SA", "H6"), rules));
+        assertFalse(engine.shouldDealerHit(List.of("SK", "H7"), rules));
+        assertEquals(35, engine.resolveNatural(10, List.of("SA", "HK"), List.of("D7", "C8"), rules).payoutAmount());
+        assertEquals(40, engine.resolveFinal(10, List.of("SK", "H9"), List.of("D7", "C10"), rules).payoutAmount());
+    }
+
 
     private final BlackjackEngine engine = new BlackjackEngine();
 

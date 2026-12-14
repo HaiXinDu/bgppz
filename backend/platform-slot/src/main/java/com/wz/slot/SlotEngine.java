@@ -3,6 +3,7 @@ package com.wz.slot;
 import com.wz.common.crypto.ProvableRandom;
 import org.springframework.stereotype.Component;
 
+import com.wz.score.game.rules.RoundRules;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -16,9 +17,40 @@ public class SlotEngine {
 
     public static final int GRID_SIZE = 3;
     public static final int LINE_COUNT = 5;
-    public static final double THEORETICAL_RTP = 95.63;
+    private final RoundRules.Snapshot rules;
+    private final int totalWeight;
 
-    private static final int TOTAL_WEIGHT;
+    public SlotEngine() {
+        this(RoundRules.builtIn(5).current("slot", 0));
+    }
+
+    public SlotEngine(RoundRules.Snapshot rules) {
+        this.rules = rules;
+        this.totalWeight = java.util.Arrays.stream(SlotSymbol.values()).mapToInt(this::weight).sum();
+    }
+
+    public int weight(SlotSymbol symbol) { return rules.multiplier("weights", symbol); }
+    public int payout3(SlotSymbol symbol) { return rules.multiplier("payout3", symbol); }
+    public int payout2(SlotSymbol symbol) {
+        return symbol == SlotSymbol.CHERRY ? rules.number("cherryPayout2") : 0;
+    }
+
+    /** Expected line return before the per-spin cap and bet rounding. */
+    public double theoreticalRtp() {
+        double expected = 0;
+        for (var a : SlotSymbol.values()) {
+            for (var b : SlotSymbol.values()) {
+                for (var c : SlotSymbol.values()) {
+                    LineMatch match = matchLine(a, b, c);
+                    if (match != null) {
+                        expected += (double) weight(a) * weight(b) * weight(c) * match.multiplier();
+                    }
+                }
+            }
+        }
+        return Math.round(expected / Math.pow(totalWeight, 3) * 10000) / 100.0;
+    }
+
     private static final List<PaylineDef> PAYLINES = List.of(
             new PaylineDef(1, "上横线", new int[][]{{0, 0}, {0, 1}, {0, 2}}),
             new PaylineDef(2, "中横线", new int[][]{{1, 0}, {1, 1}, {1, 2}}),
@@ -27,13 +59,6 @@ public class SlotEngine {
             new PaylineDef(5, "副对角", new int[][]{{2, 0}, {1, 1}, {0, 2}})
     );
 
-    static {
-        int sum = 0;
-        for (SlotSymbol symbol : SlotSymbol.values()) {
-            sum += symbol.weight();
-        }
-        TOTAL_WEIGHT = sum;
-    }
 
     public SpinOutcome spin(int betAmount, int maxPayout) {
         String serverSeed = ProvableRandom.newServerSeed();
@@ -46,7 +71,7 @@ public class SlotEngine {
         for (int r = 0; r < GRID_SIZE; r++) {
             List<String> row = new ArrayList<>(GRID_SIZE);
             for (int c = 0; c < GRID_SIZE; c++) {
-                int roll = ProvableRandom.nextInt(serverSeed, "slot:" + r + ":" + c, TOTAL_WEIGHT);
+                int roll = ProvableRandom.nextInt(serverSeed, "slot:" + r + ":" + c, totalWeight);
                 SlotSymbol symbol = pickByWeight(roll);
                 matrix[r][c] = symbol;
                 row.add(symbol.name());
@@ -82,7 +107,7 @@ public class SlotEngine {
 
             LineMatch match = matchLine(a, b, c);
             if (match != null) {
-                int linePayout = lineBet * match.multiplier();
+                long linePayout = (long) lineBet * match.multiplier();
                 totalMultiplier += match.multiplier();
                 rawPayout += linePayout;
                 List<List<Integer>> cells = List.of(
@@ -105,7 +130,7 @@ public class SlotEngine {
 
     private LineMatch matchLine(SlotSymbol a, SlotSymbol b, SlotSymbol c) {
         if (a == SlotSymbol.WILD && b == SlotSymbol.WILD && c == SlotSymbol.WILD) {
-            return new LineMatch(SlotSymbol.WILD, 3, SlotSymbol.WILD.payout3());
+            return new LineMatch(SlotSymbol.WILD, 3, payout3(SlotSymbol.WILD));
         }
         Set<SlotSymbol> nonWilds = EnumSet.noneOf(SlotSymbol.class);
         if (a != SlotSymbol.WILD) nonWilds.add(a);
@@ -114,20 +139,20 @@ public class SlotEngine {
 
         if (nonWilds.size() == 1) {
             SlotSymbol target = nonWilds.iterator().next();
-            return new LineMatch(target, 3, target.payout3());
+            return new LineMatch(target, 3, payout3(target));
         }
         boolean leftCherry = (a == SlotSymbol.CHERRY || a == SlotSymbol.WILD)
                 && (b == SlotSymbol.CHERRY || b == SlotSymbol.WILD);
         if (leftCherry) {
-            return new LineMatch(SlotSymbol.CHERRY, 2, SlotSymbol.CHERRY.payout2());
+            return new LineMatch(SlotSymbol.CHERRY, 2, payout2(SlotSymbol.CHERRY));
         }
         return null;
     }
 
-    private static SlotSymbol pickByWeight(int roll) {
+    private SlotSymbol pickByWeight(int roll) {
         int acc = 0;
         for (SlotSymbol symbol : SlotSymbol.values()) {
-            acc += symbol.weight();
+            acc += weight(symbol);
             if (roll < acc) {
                 return symbol;
             }
@@ -158,7 +183,7 @@ public class SlotEngine {
     }
 
     public record WinLine(int lineIndex, String lineName, String symbol, int count,
-                          int multiplier, int payout, List<List<Integer>> cells) {
+                          int multiplier, long payout, List<List<Integer>> cells) {
     }
 
     public record SpinOutcome(List<List<String>> grid, List<WinLine> winLines,

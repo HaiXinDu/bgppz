@@ -79,10 +79,15 @@ public class RouletteEngine {
 
     public int computePayout(RouletteBetType type, Integer betNumber,
                              int winningNumber, int betAmount, int maxPayout) {
+        return computePayout(type, betNumber, winningNumber, betAmount, maxPayout, type.multiplier());
+    }
+
+    public int computePayout(RouletteBetType type, Integer betNumber,
+                             int winningNumber, int betAmount, int maxPayout, int multiplier) {
         if (!isWin(type, betNumber, winningNumber)) {
             return 0;
         }
-        long raw = (long) betAmount * type.multiplier();
+        long raw = (long) betAmount * multiplier;
         return maxPayout > 0
                 ? (int) Math.min(raw, maxPayout)
                 : (int) Math.min(raw, Integer.MAX_VALUE);

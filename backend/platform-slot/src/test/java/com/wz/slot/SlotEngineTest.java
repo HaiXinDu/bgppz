@@ -1,11 +1,25 @@
 package com.wz.slot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wz.score.game.rules.RoundRules;
+
 import com.wz.common.crypto.ProvableRandom;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SlotEngineTest {
+    @Test
+    void appliesConfiguredRules() {
+        var rules = RoundRules.builtIn(5).current("slot", 90);
+        var weights = (ObjectNode) rules.values().get("weights");
+        for (var symbol : SlotSymbol.values()) weights.put(symbol.name(), symbol == SlotSymbol.WILD ? 1 : 0);
+        ((ObjectNode) rules.values().get("payout3")).put("WILD", 7);
+        var engine = new SlotEngine(rules);
+        assertEquals(70, engine.spinWithSeed("00".repeat(32), 10, 90).payoutAmount());
+        assertEquals(700.0, engine.theoreticalRtp());
+    }
+
 
     private final SlotEngine engine = new SlotEngine();
 

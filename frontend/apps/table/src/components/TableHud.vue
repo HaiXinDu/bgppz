@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { WzCoinBadge, WzIcon } from '@wz/ui'
+import { ref } from 'vue'
+import { scene, scenes, voices, speak } from '../ambience'
+import wabiLogo from '../assets/wabi.png'
 
+const settings = ref<HTMLDialogElement>()
+const localVoice = ref(false)
+function openSettings() {
+  localVoice.value = window.speechSynthesis?.getVoices().some(v => v.localService && /^zh[-_]CN/i.test(v.lang)) ?? false
+  settings.value?.showModal()
+}
 defineProps<{
   roomCode: string
   connected: boolean
-  baseScore: number
   coin: number
   practice: boolean
   phase: string
@@ -18,7 +26,6 @@ const emit = defineEmits<{
   showResult: []
   showVerify: []
   toggleSound: []
-  toggleCounter: []
   leave: []
 }>()
 </script>
@@ -26,13 +33,14 @@ const emit = defineEmits<{
 <template>
   <header class="hud">
     <div class="hud-left">
-      <div class="brand">
-        <span class="brand-mark"><WzIcon name="spade" :size="15" :stroke-width="2.2" /></span>
+      <button type="button" class="brand" aria-label="切换场景和角色语音" @click="openSettings">
+        <img :src="wabiLogo" alt="" class="brand-logo" />
         <div class="brand-text">
           <b>拾光牌桌</b>
-          <small>欢乐经典场</small>
+          <small>{{ scenes[scene] }}</small>
         </div>
-      </div>
+        <WzIcon name="chevron-down" :size="13" />
+      </button>
 
       <span class="room-chip">
         <span class="room-label">房号</span>
@@ -51,9 +59,8 @@ const emit = defineEmits<{
         {{ connected ? '已连接' : '重连中' }}
       </span>
 
-      <span class="field-chip tabular">底注 {{ baseScore }}</span>
       <WzCoinBadge :value="coin" compact />
-      <span v-if="practice" class="field-chip practice">练习桌 · 不消耗蛙币</span>
+      <span v-if="practice" class="field-chip practice">练习桌<span>不消耗蛙币</span></span>
 
       <button
         v-if="phase === 'SETTLE' && resultHidden"
@@ -71,35 +78,58 @@ const emit = defineEmits<{
       >
         一键验牌
       </button>
-      <button class="hud-btn" type="button" @click="emit('toggleSound')">
+      <button class="hud-btn sound" type="button" :aria-label="soundMuted ? '静音' : '音效'" @click="emit('toggleSound')">
         <WzIcon :name="soundMuted ? 'volume-x' : 'volume'" :size="14" />
         <span>{{ soundMuted ? '静音' : '音效' }}</span>
-      </button>
-      <button class="hud-btn" type="button" @click="emit('toggleCounter')">
-        <WzIcon name="cards" :size="14" />
-        <span>记牌器</span>
       </button>
       <button class="hud-btn danger" type="button" @click="emit('leave')">
         <WzIcon name="logout" :size="14" />
         <span>离开</span>
       </button>
     </div>
+    <dialog ref="settings" aria-label="牌桌设置">
+      <form method="dialog"><button class="hud-btn">关闭</button></form>
+      <h2>牌桌场景</h2>
+      <div class="choices">
+        <button v-for="(name, i) in scenes" :key="name" type="button" :aria-pressed="scene === i" @click="scene = i">
+          <span :style="{ backgroundPosition: (i % 2 ? '0%' : '100%') + ' ' + (i > 2 ? '100%' : '0%') }"></span>
+          {{ name }}
+        </button>
+      </div>
+      <label><input type="checkbox" v-model="voices" /> 角色语音</label>
+      <button type="button" class="hud-btn" :disabled="!voices || soundMuted || !localVoice" @click="speak(3, '这局我来当地主')">试听</button>
+      <p v-if="!localVoice">设备当前没有可用的本地普通话语音。</p>
+      <p v-else-if="soundMuted">当前已静音。</p>
+      <p>点击理牌按张数分组，双击桌面空白处取消选牌。</p>
+    </dialog>
   </header>
 </template>
 
 <style scoped>
 .hud {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 18px;
-  border-radius: 18px;
-  border: 1px solid rgba(245, 196, 105, 0.14);
-  background: linear-gradient(180deg, rgba(22, 16, 14, 0.86), rgba(11, 15, 21, 0.88));
+  padding: 8px 16px;
+  border-radius: 13px;
+  border: 1px solid rgba(232, 194, 122, 0.2);
+  background: linear-gradient(120deg, #103835, #071e20 70%, #112d2d);
   backdrop-filter: blur(16px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 227, 163, 0.1), 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+
+.hud::after {
+  content: '';
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(232, 194, 122, 0.55), transparent);
+  pointer-events: none;
 }
 
 .hud-left,
@@ -111,20 +141,18 @@ const emit = defineEmits<{
 }
 
 .brand {
+  background: none; border: 0; padding: 0; cursor: pointer; color: #ffe1a3;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
 }
 
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  border: 1px solid var(--border-gold);
-  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold-deep));
-  color: var(--text-ink);
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  filter: drop-shadow(0 2px 8px rgba(232, 194, 122, 0.45));
 }
 
 .brand-text {
@@ -134,13 +162,20 @@ const emit = defineEmits<{
 }
 
 .brand-text b {
-  font-size: 13.5px;
-  font-weight: 700;
+  font-family: var(--display);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  background: linear-gradient(180deg, #ffe3a3, #e8c27a);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .brand-text small {
-  color: var(--text-muted);
-  font-size: 10.5px;
+  color: #b5cdc4;
+  font-size: 9.5px;
+  letter-spacing: 1.2px;
 }
 
 .room-chip,
@@ -152,8 +187,8 @@ const emit = defineEmits<{
   height: 28px;
   padding: 0 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
+  border: 1px solid rgba(232, 194, 122, 0.16);
+  background: rgba(6, 16, 12, 0.65);
   color: var(--text-secondary);
   font-size: 12px;
   white-space: nowrap;
@@ -182,6 +217,7 @@ const emit = defineEmits<{
 
 .conn.live i {
   background: var(--accent-win);
+  box-shadow: 0 0 8px rgba(46, 229, 157, 0.65);
 }
 
 .field-chip.practice {
@@ -196,7 +232,7 @@ const emit = defineEmits<{
   height: 28px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-secondary);
   font-size: 12px;
@@ -206,8 +242,8 @@ const emit = defineEmits<{
 }
 
 .hud-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+  border-color: rgba(232, 194, 122, 0.42);
+  color: var(--accent-gold-hi);
 }
 
 .hud-btn.accent {
@@ -221,4 +257,37 @@ const emit = defineEmits<{
   color: #ff9ba4;
   background: var(--accent-loss-soft);
 }
+@media (max-width: 1080px) {
+  .hud { padding: 6px 10px; gap: 5px; }
+  .hud-left, .hud-right { gap: 5px; }
+  .brand-logo { width: 28px; height: 28px; }
+  .practice span, .sound span { display: none; }
+}
+@media (max-width: 860px) {
+  .hud { border-radius: 10px; }
+  .hud-left, .hud-right { flex: 1 0 auto; max-width: 100%; justify-content: space-between; }
+  .brand-text { flex-direction: row; align-items: center; gap: 6px; }
+  .brand-text b { font-size: 16px; }
+  .brand-text small { font-size: 11px; letter-spacing: 0; }
+  .brand { gap: 5px; }
+  .room-chip, .conn, .field-chip, .hud-btn { font-size: 11px; padding: 0 6px; gap: 3px; }
+  .hud-btn { min-width: 30px; justify-content: center; }
+}
+@media (max-width: 540px) {
+  .hud-left, .hud-right { flex-basis: 100%; }
+  .hud { padding: 4px 6px; gap: 4px; }
+}
+@media (max-width: 365px) {
+  .brand-text small { display: none; }
+}
+dialog { color: #ffdfa0; width: min(500px,94vw); border-radius: 20px; border: 1px solid #efd49488; background: linear-gradient(145deg,#123f3d,#071d1e); }
+dialog::backdrop { background:#021213c9; }
+dialog form { float:right; }
+dialog h2 { margin:0; font:700 22px var(--display); }
+dialog p { font-size:12px; color:#bed4ce; }
+.choices { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin:16px 0; }
+.choices button { cursor:pointer; background:#021518; padding:0 0 4px; border:1px solid #ffffff26; border-radius:10px; overflow:hidden; font-size:13px; }
+.choices button[aria-pressed=true] { border-color:gold; background:#684119; }
+.choices span { display:block; aspect-ratio:2; background:url('../assets/seasons.webp') 0 0 / 200% 200%; }
+.choices button:first-child span { background:url('../assets/lantern-lake.webp') center / cover; }
 </style>

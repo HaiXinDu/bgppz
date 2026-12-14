@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
 import org.springframework.beans.factory.annotation.Value;
@@ -167,16 +166,12 @@ public class GameRuleService {
     }
 
     private GameRuleModels.RulesState state(String code) {
-        return new GameRuleModels.RulesState(code, false, repository.draft(code).orElse(null),
+        return new GameRuleModels.RulesState(code, true, repository.draft(code).orElse(null),
                 repository.activeRevision(code), repository.active(code).orElse(null), defaults(code));
     }
 
     private JsonNode defaults(String code) {
-        JsonNode defaults = GameRuleValidator.defaults(code);
-        if ("holdem".equals(code)) {
-            ((ObjectNode) defaults).put("rakeBps", rakePercent * 100);
-        }
-        return defaults;
+        return RoundRules.defaults(code, rakePercent);
     }
 
     private void ensureGame(String code) {

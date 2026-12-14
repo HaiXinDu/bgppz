@@ -62,12 +62,11 @@ export function sortHand(hand: string[]): string[] {
 
 export function cardFanStyle(index: number, total: number): Record<string, string> {
   const middle = (total - 1) / 2
-  const step = total > 17 ? 0.72 : 1.15
+  const step = total > 17 ? 0.38 : 0.55
   const rot = (index - middle) * step
   return {
     '--rot': `${rot.toFixed(2)}deg`,
-    '--z': String(index + 1),
-    '--overlap': total > 17 ? '44px' : total > 12 ? '36px' : '28px'
+    '--z': String(index + 1)
   }
 }
 
@@ -124,4 +123,199 @@ export function detectSmartCombo(selectedCount: number, rangeCodes: string[]): s
     return picked
   }
   return null
+}
+
+export interface DetectedCombo {
+  type: number
+  mainRank: number
+  length: number
+  label: string
+  special: 'rocket' | 'bomb' | 'plane' | 'straight' | 'normal'
+}
+
+/**
+ * 本地精准识别斗地主合法牌型（逻辑与后端 PlayParser 保持一致）。
+ */
+export function evaluateSelection(codes: string[]): DetectedCombo | null {
+  const n = codes.length
+  if (n === 0) return null
+
+  const seen = new Set<string>()
+  const counts = new Array<number>(18).fill(0)
+  for (const code of codes) {
+    if (seen.has(code)) return null
+    seen.add(code)
+    const v = cardValue(code)
+    if (v < 3 || v > 17) return null
+    counts[v] += 1
+  }
+
+  let distinct = 0
+  for (let r = 3; r <= 17; r++) {
+    if (counts[r] > 0) distinct += 1
+  }
+  const rankWithCount = (target: number) => {
+    for (let r = 3; r <= 17; r++) {
+      if (counts[r] === target) return r
+    }
+    return -1
+  }
+  const ranksWithCount = (arr: number[], target: number) => {
+    let total = 0
+    for (let r = 3; r <= 17; r++) {
+      if (arr[r] === target) total += 1
+    }
+    return total
+  }
+  const distinctIn = (arr: number[]) => {
+    let total = 0
+    for (let r = 3; r <= 17; r++) {
+      if (arr[r] > 0) total += 1
+    }
+    return total
+  }
+
+  // 王炸
+  if (n === 2 && counts[16] === 1 && counts[17] === 1) {
+    return { type: 13, mainRank: 17, length: 2, label: '王炸', special: 'rocket' }
+  }
+  // 炸弹
+  if (n === 4 && distinct === 1) {
+    return { type: 12, mainRank: rankWithCount(4), length: 4, label: '炸弹', special: 'bomb' }
+  }
+  // 单张
+  if (n === 1) {
+    return { type: 0, mainRank: rankWithCount(1), length: 1, label: '单张', special: 'normal' }
+  }
+  // 对子
+  if (n === 2 && distinct === 1) {
+    return { type: 1, mainRank: rankWithCount(2), length: 2, label: '对子', special: 'normal' }
+  }
+  // 三张
+  if (n === 3 && distinct === 1) {
+    return { type: 2, mainRank: rankWithCount(3), length: 3, label: '三张', special: 'normal' }
+  }
+
+  // 三带一 / 三带二
+  const tripleRank = rankWithCount(3)
+  if (n === 4 && tripleRank > 0) {
+    return { type: 3, mainRank: tripleRank, length: 4, label: '三带一', special: 'normal' }
+  }
+  if (n === 5 && tripleRank > 0 && rankWithCount(2) > 0) {
+    return { type: 4, mainRank: tripleRank, length: 5, label: '三带二', special: 'normal' }
+  }
+
+  // 顺子 (5+ 连续单张，3~A)
+  if (n >= 5 && distinct === n) {
+    let min = 0
+    let max = 0
+    let ok = true
+    for (let r = 3; r <= 17; r++) {
+      if (counts[r] === 0) continue
+      if (r > 14) {
+        ok = false
+        break
+      }
+      if (min === 0) min = r
+      max = r
+    }
+    if (ok && max - min + 1 === n) {
+      return { type: 5, mainRank: max, length: n, label: `${n}张顺子`, special: 'straight' }
+    }
+  }
+
+  // 连对 (3+ 连续对子，3~A)
+  if (n >= 6 && n % 2 === 0 && distinct * 2 === n && distinct >= 3) {
+    let min = 0
+    let max = 0
+    let ok = true
+    for (let r = 3; r <= 17; r++) {
+      if (counts[r] === 0) continue
+      if (r > 14 || counts[r] !== 2) {
+        ok = false
+        break
+      }
+      if (min === 0) min = r
+      max = r
+    }
+    if (ok && max - min + 1 === distinct) {
+      return { type: 6, mainRank: max, length: n, label: `${distinct}连对`, special: 'straight' }
+    }
+  }
+
+  // 四带二 / 四带两对
+  const fourRank = rankWithCount(4)
+  if (n === 6 && fourRank > 0) {
+    return { type: 10, mainRank: fourRank, length: 6, label: '四带二', special: 'normal' }
+  }
+  if (n === 8 && fourRank > 0) {
+    const left = counts.slice()
+    left[fourRank] -= 4
+    if (distinctIn(left) === 2 && ranksWithCount(left, 2) === 2) {
+      return { type: 11, mainRank: fourRank, length: 8, label: '四带两对', special: 'normal' }
+    }
+  }
+
+  // 飞机（不带 / 带单 / 带对，禁止翅膀与机身点数重叠）
+  const triples: number[] = []
+  for (let r = 3; r <= 14; r++) {
+    if (counts[r] >= 3) triples.push(r)
+  }
+  if (triples.length >= 2) {
+    for (let start = triples.length - 2; start >= 0; start--) {
+      for (let end = triples.length - 1; end > start; end--) {
+        const bodySize = end - start + 1
+        if (bodySize < 2) continue
+        if (triples[end] - triples[start] + 1 !== bodySize) continue
+
+        const left = counts.slice()
+        for (let idx = start; idx <= end; idx++) {
+          left[triples[idx]] -= 3
+        }
+        let wingOverlapsBody = false
+        for (let idx = start; idx <= end; idx++) {
+          if (left[triples[idx]] > 0) {
+            wingOverlapsBody = true
+            break
+          }
+        }
+        if (wingOverlapsBody) continue
+
+        let leftSize = 0
+        for (let r = 3; r <= 17; r++) leftSize += left[r]
+        const mainRank = triples[end]
+        if (leftSize === 0) {
+          return { type: 7, mainRank, length: n, label: '飞机', special: 'plane' }
+        }
+        if (leftSize === bodySize) {
+          return { type: 8, mainRank, length: n, label: '飞机带单', special: 'plane' }
+        }
+        if (leftSize === bodySize * 2 && ranksWithCount(left, 2) === bodySize) {
+          return { type: 9, mainRank, length: n, label: '飞机带对', special: 'plane' }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * 判断候选牌型能否压过上家出牌（与后端 PlayRules.canBeat 一致）。
+ */
+export function canBeatPlay(selectedCodes: string[], lastPlayCodes: string[]): boolean {
+  const candidate = evaluateSelection(selectedCodes)
+  if (!candidate) return false
+  if (!lastPlayCodes.length) return true
+
+  const previous = evaluateSelection(lastPlayCodes)
+  if (!previous) return true
+
+  if (candidate.type === 13) return previous.type !== 13
+  if (previous.type === 13) return false
+  if (candidate.type === 12 && previous.type !== 12) return true
+  if (previous.type === 12 && candidate.type !== 12) return false
+  if (candidate.type !== previous.type) return false
+  if (candidate.length !== previous.length) return false
+  return candidate.mainRank > previous.mainRank
 }

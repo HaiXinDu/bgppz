@@ -1,5 +1,6 @@
 package com.wz.room;
 
+import com.wz.common.exception.BizException;
 import com.wz.ai.bot.BotContext;
 import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.RuleBotStrategy;
@@ -37,6 +38,27 @@ class TableServiceTest {
     void setUp() {
         registry = new TableRegistry();
         service = new TestableTableService(registry, new DealPipeline(WinRateTable.empty()));
+    }
+
+    @Test
+    void catalogAppliesToMatchingPrivateRoomsAndNewHands() {
+        var cfg = new java.util.concurrent.atomic.AtomicReference<>(
+                new com.wz.score.game.GameConfig("ddzz", "斗地主", "CARD", "/", "", true, false, 5, 20, 200, 1, null));
+        var catalog = new com.wz.score.game.GameCatalogRepository(null) {
+            @Override
+            public java.util.Optional<com.wz.score.game.GameConfig> findByCode(String code) {
+                return java.util.Optional.of(cfg.get());
+            }
+        };
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "catalog", catalog);
+        assertThatThrownBy(() -> service.matchTableId(1)).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> service.createFriendRoom(10L, "P", 21)).isInstanceOf(BizException.class);
+        var table = service.createTable(5);
+        service.join(table.id(), 1L, "P", "s1");
+        cfg.set(new com.wz.score.game.GameConfig("ddzz", "斗地主", "CARD", "/", "", false, false, 5, 20, 200, 1, null));
+        assertThatThrownBy(() -> service.ready(table.id(), 0, 1L, true)).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> service.join(table.id(), 2L, "Q", "s2")).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> service.matchTableId(5)).isInstanceOf(BizException.class);
     }
 
     private Table threeBots(long baseUserId) {

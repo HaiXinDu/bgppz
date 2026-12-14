@@ -1,0 +1,91 @@
+/* 横屏手机将对手和出牌区排在同一行，为手牌留出独立的操作区域。 */
+@media (min-width: 620px) and (max-height: 560px) {
+  .table-app {
+    padding: 2px 5px calc(56px + env(safe-area-inset-bottom, 0px));
+    gap: 3px;
+  }
+  .table-app .hud { padding: 2px 6px; gap: 4px; }
+  .table-app .brand-text small, .table-app .practice span { display: none; }
+  .table-app .hud-left, .table-app .hud-right { gap: 4px; flex-basis: auto; }
+  .table-app .arena-rail { padding: 2px; border-radius: 16px; }
+  .table-app .arena {
+    grid-template-columns: clamp(112px, 17vw, 154px) minmax(0, 1fr) clamp(112px, 17vw, 154px);
+    grid-template-areas: 'top top top' 'left center right' 'self hand hand' 'bar bar bar';
+    grid-template-rows: auto 1fr auto auto;
+    padding: 5px 10px 7px;
+    gap: 2px 8px;
+    border-radius: 14px;
+    background-size: auto, 100% auto;
+  }
+  .table-app .arena::before { inset: 3px; border-radius: 10px; }
+  .table-app .arena .topline-right { flex-direction: row; }
+  .table-app .arena .bottom-cards { padding: 1px 4px; }
+  .table-app .arena .bottom-cards .card.small, .table-app .arena .card-back {
+    width: 27px;
+    height: 38px;
+  }
+  .table-app .arena .player, .table-app .arena .self-seat {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    border-radius: 12px;
+    padding: 5px;
+    line-height: 1.2;
+  }
+  .table-app .arena .avatar-wrap { width: 44px; height: 44px; display: grid; }
+  .table-app .arena .avatar { width: 36px; height: 36px; }
+  .table-app .arena .timer-ring { width: 44px; left: 0; }
+  .table-app .arena .role { position: absolute; font-size: 10px; padding: 0 4px; }
+  .table-app .arena .p-meta { display: block; }
+  .table-app .arena .self-seat .role { position: absolute; }
+  .table-app .arena .self-seat .avatar-wrap { display: grid; width: 44px; height: 44px; }
+  .table-app .arena .self-seat .timer-ring { left: 0; }
+  .table-app .arena .self-seat .avatar { width: 36px; height: 36px; }
+  .table-app .arena .crown-badge { display: none; }
+  .table-app .arena .p-name, .table-app .arena .p-score, .table-app .arena .p-count { font-size: 11px; }
+  .table-app .arena .back-stack { display: none; }
+  .table-app .arena .center-stage, .table-app .arena .play-zone { gap: 2px; min-height: 0; padding: 0; }
+  .table-app .arena .played-cards { --shown-width: 35px; }
+  .table-app .arena .play-owner, .table-app .arena .turn-tip, .table-app .arena .wait-tip {
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  .table-app .arena .hand-area { padding: 28px 1px 3px; }
+  .table-app .arena .hand {
+    --columns: var(--count);
+    --card-w: 48px;
+    --step: 35px;
+    grid-template-rows: auto;
+  }
+  .table-app .arena .hand .card { --angle: 0deg; }
+  .table-app .arena .hand .corner.top { top: 3px; left: 3px; }
+  .table-app .arena .hand .corner b { font-size: 15px; }
+  .table-app .arena .hand .corner i { font-size: 12px; }
+  .table-app .arena .hand .ten .corner b { font-size: 13px; }
+  .table-app .arena .hand .card.selected { --lift: -14px; }
+  .table-app .arena .hand .joker::before { display: none; }
+  .table-app .arena .combo-preview {
+    top: -7px;
+    left: 0;
+    transform: none;
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .table-app .arena .action-bar { flex-direction: row; padding: 2px 0 0; gap: 5px; }
+  .table-app .arena .controls .tbl-btn { min-width: 64px; height: 33px; padding: 0 7px; font-size: 14px; }
+  .table-app .arena .tool { padding: 0 6px; }
+  .table-app .arena .hand .card.joker:not(:last-child) .pip { top: 66%; }
+  .table-app .arena .hand .card:not(:last-child) .corner.bottom { display: none; }
+  .table-app .arena .play-zone .pip { visibility: hidden; }
+  .table-app .arena .play-zone .corner.top { inset: 0; justify-content: center; }
+  .table-app .arena .play-zone .corner.bottom { display: none; }
+  .table-app .arena .play-zone .joker::before { content: none; }
+}
+@media (min-width: 620px) and (max-height: 385px) {
+  .table-app .arena .play-zone .played-cards { --shown-width: 30px; }
+  .table-app .arena .bottom-cards .card.small, .table-app .arena .card-back { width: 24px; height: 34px; }
+  .table-app .arena .hand { --card-w: 45px; }
+  .table-app .arena .combo-count { display: none; }
+}

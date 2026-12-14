@@ -1,14 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { WzBadge, WzGameArt, WzIcon, type IconName } from '@wz/ui'
 import { authState, isLoggedIn, updateCoinBalance } from '../lib/auth'
 import { ApiError, http } from '../lib/http'
+import { lobbySearch, pendingLobbySection } from '../lib/lobbyState'
 import { openTableWithHandoff } from '../lib/navigation'
 
+import { WzIcon } from '@wz/ui'
+import heroDdzz from '../assets/lobby/hero/moonlit-ddzz.webp'
+
+import { catalogError, games, loadCatalog, type LobbyGame } from '../lib/gameCatalog'
+import { useLobbyActivity, rouletteColorOf } from '../lib/useLobbyActivity'
+import { useDailyCheckin } from '../lib/useDailyCheckin'
+import { useLobbySparkles } from '../lib/useLobbySparkles'
+
+const sparklesRef = useLobbySparkles()
+const { online, tickerItems, rouletteHistory, rouletteBetting, rouletteLeft, rouletteDashOffset,
+  lotteryIssue, lotteryBet, lotteryCd, lotteryLastReds, lotteryLastBlue, beadCells, beadStats } = useLobbyActivity()
+const { checkedInToday, claiming, reward, handleCheckin } = useDailyCheckin(showToast)
+
+/* ---------- Types ---------- */
 interface HealthBody {
   status: string
-  dependencies: Record<string, string>
+  dependencies?: Record<string, string>
 }
 
 interface RankRow {
@@ -18,34 +32,10 @@ interface RankRow {
   coin: number
 }
 
-interface WaitingTable {
-  tableId: number
-  roomCode: string
-  baseScore: number
-  status: string
-  matchable: boolean
-  seated: number
-  humans: number
-  waitingSince: number
-}
-
 interface JoinResponse {
   tableId: number
   roomCode: string
   seat: number
-}
-
-interface GameCatalogItem {
-  gameCode: string
-  name: string
-  category: string
-  routePath: string
-  description: string
-  enabled: boolean
-  comingSoon: boolean
-  minBet: number
-  maxBet: number
-  maxPayout: number
 }
 
 interface HandRow {
@@ -61,1257 +51,876 @@ interface HandRow {
   endedAt: string | null
 }
 
-type StartMode = 'quick' | 'easy' | 'normal' | 'hard' | 'code' | 'friend'
-
-const startModes: { key: StartMode; label: string; icon: IconName; hint: string }[] = [
-  { key: 'quick', label: '快速匹配', icon: 'spade', hint: '按底分自动匹配等待中的牌桌，没有就为你新建一张。' },
-  { key: 'easy', label: '简单人机', icon: 'bot', hint: '机器人保守叫分、偶尔漏压，适合熟悉规则。' },
-  { key: 'normal', label: '普通人机', icon: 'bot', hint: '机器人按最小代价压牌，并会配合队友。' },
-  { key: 'hard', label: '困难人机', icon: 'bot', hint: '机器人记牌、保留顺子，优先出剩余手数最少的牌。' },
-  { key: 'code', label: '房号入座', icon: 'users', hint: '输入 6 位房号加入好友牌桌。' },
-  { key: 'friend', label: '创建好友房', icon: 'users', hint: '按当前底分新建一张不参与匹配的牌桌并立即入座。' }
-]
-const practiceLevel: Partial<Record<StartMode, 'EASY' | 'NORMAL' | 'HARD'>> = {
-  easy: 'EASY',
-  normal: 'NORMAL',
-  hard: 'HARD'
+interface CategoryDef {
+  key: string
+  label: string
+  match?: string[]
 }
 
+/* ---------- Utilities ---------- */
+const fmt = (n: number) => Math.round(n).toLocaleString('zh-CN')
+const pad = (n: number) => String(n).padStart(2, '0')
+/* ---------- Static Metadata (aligned with wz-lobby) ---------- */
+const CATEGORIES: CategoryDef[] = [
+  { key: 'ALL', label: '全部' },
+  { key: 'CARD', label: '棋牌' },
+  { key: 'MAHJONG', label: '麻将' },
+  { key: 'POKER', label: '扑克', match: ['HOLDEM', 'BLACKJACK', 'BACCARAT', 'POKER'] },
+  { key: 'TABLE', label: '桌面', match: ['ROULETTE', 'TABLE'] },
+  { key: 'SLOT', label: '电子' },
+  { key: 'LOTTERY', label: '彩票' }
+]
+
+const HERO_TABS = [
+  { key: 'ddzz', tab: '经典斗地主', icon: 'cards' },
+  { key: 'lottery', tab: '幸运双色球', icon: 'lottery' },
+  { key: 'holdem', tab: '德州扑克', icon: 'holdem' },
+  { key: 'roulette', tab: '幸运轮盘', icon: 'roulette' }
+] as const
+
+const AVA_BG = ['#e8c27a', '#7fb0ff', '#6ee0a3', '#ff9a8b', '#c39bff', '#ffd36e', '#8fe3ff', '#f7a8d0']
+/* ---------- Reactive State ---------- */
 const router = useRouter()
+const loggedIn = computed(() => isLoggedIn() && !!authState.user)
+const busy = ref(false)
+
+// Games & filters
+const ddzz = computed(() => games.value.find(game => game.code === 'ddzz'))
+const curCat = ref('ALL')
+
+// Health
 const health = ref<HealthBody | null>(null)
 const healthFailed = ref(false)
-const ranks = ref<RankRow[]>([])
-const myRank = ref<number>(-1)
-const joinError = ref('')
-const busy = ref(false)
-const roomCodeInput = ref('')
-const baseScore = ref(1)
-const waitingTables = ref<WaitingTable[]>([])
-const catalogGames = ref<GameCatalogItem[]>([])
-const recentHands = ref<HandRow[]>([])
-const startMode = ref<StartMode>('quick')
-let tableTimer: number | undefined
-let unmounted = false
-
-const activeMode = computed(() => startModes.find((mode) => mode.key === startMode.value) ?? startModes[0])
-const loggedIn = computed(() => isLoggedIn() && !!authState.user)
-const healthState = computed<'checking' | 'up' | 'degraded' | 'down'>(() => {
-  if (healthFailed.value) return 'down'
-  if (!health.value) return 'checking'
-  return health.value.status === 'UP' ? 'up' : 'degraded'
-})
+const healthOk = computed(() => !healthFailed.value && health.value?.status === 'UP')
 const healthLabel = computed(() => {
-  if (healthState.value === 'up') return '全服运行正常'
-  if (healthState.value === 'degraded') return '部分服务波动'
-  if (healthState.value === 'down') return '服务暂时不可用'
-  return '连接检查中'
-})
-const healthSummary = computed(() => {
-  if (!health.value) return healthLabel.value
-  const deps = Object.entries(health.value.dependencies ?? {})
-    .map(([k, v]) => `${k}:${v}`)
-    .join(' · ')
-  return deps ? `服务 ${health.value.status} (${deps})` : `服务 ${health.value.status}`
+  if (healthFailed.value) return '服务暂时不可用'
+  if (!health.value) return '服务状态检查中'
+  return health.value.status === 'UP' ? '全服运行正常' : '部分服务波动'
 })
 
-const settledHands = computed(() => recentHands.value.filter((hand) => hand.finalScore !== null))
-const winRate = computed(() => {
-  if (!settledHands.value.length) return -1
-  return Math.round((settledHands.value.filter((hand) => hand.won).length / settledHands.value.length) * 100)
-})
-const netScore = computed(() => settledHands.value.reduce((sum, hand) => sum + (hand.finalScore ?? 0), 0))
-const openGames = computed(() => catalogGames.value.filter((game) => game.enabled && !game.comingSoon))
-const soonGames = computed(() => catalogGames.value.filter((game) => game.comingSoon || !game.enabled))
+// Toast
+const toastMsg = ref('')
+const toastVisible = ref(false)
+let toastTimer: number | undefined
 
-function medal(rank: number) {
-  return rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : ''
+function showToast(msg: string) {
+  toastMsg.value = msg
+  toastVisible.value = true
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    toastVisible.value = false
+  }, 2600)
 }
 
-function shortTime(value: string | null) {
-  return value ? value.slice(5, 16) : '刚刚'
+/* ---------- Hero Carousel ---------- */
+const heroRef = ref<HTMLElement | null>(null)
+const heroIdx = ref(0)
+const heroPaused = ref(false)
+const heroProgressKey = ref(0)
+const heroPx = ref(0)
+const heroPy = ref(0)
+let swipeStartX: number | null = null
+
+function goHero(i: number) {
+  const len = HERO_TABS.length
+  heroIdx.value = ((i % len) + len) % len
+  heroProgressKey.value += 1
 }
 
-async function enter(joinCall: () => Promise<JoinResponse>) {
+function onHeroTabAnimEnd(e: AnimationEvent, idx: number) {
+  if (idx === heroIdx.value && e.animationName.includes('htabProgress')) {
+    goHero(heroIdx.value + 1)
+  }
+}
+
+function onHeroKeydown(e: KeyboardEvent) {
+  if (e.key === 'ArrowLeft') goHero(heroIdx.value - 1)
+  if (e.key === 'ArrowRight') goHero(heroIdx.value + 1)
+}
+
+function onHeroPointerDown(e: PointerEvent) {
+  if (e.pointerType !== 'mouse') swipeStartX = e.clientX
+}
+
+function onHeroPointerUp(e: PointerEvent) {
+  if (swipeStartX === null) return
+  const dx = e.clientX - swipeStartX
+  swipeStartX = null
+  if (Math.abs(dx) > 50) goHero(heroIdx.value + (dx < 0 ? 1 : -1))
+}
+
+function onHeroMouseMove(e: MouseEvent) {
+  const el = heroRef.value
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  heroPx.value = Number(((e.clientX - r.left) / r.width - 0.5).toFixed(3))
+  heroPy.value = Number(((e.clientY - r.top) / r.height - 0.5).toFixed(3))
+}
+
+function onHeroMouseLeave() {
+  heroPx.value = 0
+  heroPy.value = 0
+}
+
+/* ---------- 6-Digit Room Code ---------- */
+const codeDigits = ref<string[]>(['', '', '', '', '', ''])
+const codeInputRefs = ref<(HTMLInputElement | null)[]>([])
+const codeError = ref(false)
+
+function setCodeInputRef(el: unknown, idx: number) {
+  codeInputRefs.value[idx] = el as HTMLInputElement | null
+}
+
+function onCodeInput(idx: number, e: Event) {
+  const inp = e.target as HTMLInputElement
+  const clean = inp.value.replace(/\D/g, '').slice(-1)
+  codeDigits.value[idx] = clean
+  inp.value = clean
+  if (clean && idx < 5) {
+    codeInputRefs.value[idx + 1]?.focus()
+  }
+}
+
+function onCodeKeydown(idx: number, e: KeyboardEvent) {
+  if (e.key === 'Backspace' && !codeDigits.value[idx] && idx > 0) {
+    codeInputRefs.value[idx - 1]?.focus()
+  }
+}
+
+function onCodePaste(e: ClipboardEvent) {
+  const digits = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6)
+  if (!digits) return
+  e.preventDefault()
+  for (let i = 0; i < 6; i++) {
+    codeDigits.value[i] = digits[i] ?? ''
+  }
+  codeInputRefs.value[Math.min(digits.length, 5)]?.focus()
+}
+
+function triggerCodeError() {
+  codeError.value = false
+  requestAnimationFrame(() => {
+    codeError.value = true
+    window.setTimeout(() => {
+      codeError.value = false
+    }, 400)
+  })
+}
+
+async function submitRoomCode() {
+  const code = codeDigits.value.join('')
+  if (!/^\d{6}$/.test(code)) {
+    triggerCodeError()
+    showToast('请输入完整的 6 位房号')
+    return
+  }
+  await enterTable(() => http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode: code } }))
+}
+
+/* ---------- Real Table Entry Actions ---------- */
+async function enterTable(joinCall: () => Promise<JoinResponse>) {
+  if (!ddzz.value || ddzz.value.status !== 'ON' || catalogError.value) {
+    showToast('斗地主暂不可用，请稍后再试')
+    return
+  }
   if (!loggedIn.value) {
     router.push({ path: '/login', query: { redirect: '/' } })
     return
   }
-  joinError.value = ''
+  if (busy.value) return
   busy.value = true
   try {
     const joined = await joinCall()
     await openTableWithHandoff(joined.tableId)
   } catch (e) {
-    joinError.value = e instanceof ApiError ? e.message : '进入牌桌失败，请稍后重试'
+    showToast(e instanceof ApiError ? e.message : '进入牌桌失败，请稍后重试')
   } finally {
     busy.value = false
   }
 }
 
 function quickStart() {
-  return enter(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: baseScore.value } }))
+  return enterTable(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: ddzz.value?.minBet } }))
 }
 
-function joinByCode() {
-  const code = roomCodeInput.value.trim()
-  if (!/^\d{6}$/.test(code)) {
-    joinError.value = '请输入 6 位数字房号'
-    return
-  }
-  return enter(() => http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode: code } }))
+function practice(level: 'EASY' | 'NORMAL' | 'HARD' = 'NORMAL') {
+  return enterTable(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: ddzz.value?.minBet, level } }))
 }
 
 function createFriendRoom() {
-  return enter(() => http<JoinResponse>('/api/tables/friend-room', { body: { baseScore: baseScore.value } }))
+  return enterTable(() => http<JoinResponse>('/api/tables/friend-room', { body: { baseScore: ddzz.value?.minBet } }))
 }
 
-function practice(level: 'EASY' | 'NORMAL' | 'HARD') {
-  return enter(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: baseScore.value, level } }))
-}
-
-function start() {
-  const level = practiceLevel[startMode.value]
-  if (level) return practice(level)
-  if (startMode.value === 'code') return joinByCode()
-  if (startMode.value === 'friend') return createFriendRoom()
-  return quickStart()
-}
-
-function joinTable(row: WaitingTable) {
-  roomCodeInput.value = row.roomCode
-  startMode.value = 'code'
-  return joinByCode()
-}
-
-async function loadRanks() {
-  try {
-    ranks.value = await http<RankRow[]>('/api/leaderboard?gameCode=global&limit=8&period=total')
-  } catch {
-    ranks.value = []
+function playGame(code: string) {
+  const g = games.value.find((item) => item.code === code)
+  if (!g || catalogError.value) return showToast('游戏目录暂不可用')
+  if (g.status === 'OFF') {
+    showToast(`${g.name} 维护中，请稍后再来`)
+    return
   }
+  if (g.status === 'SOON') {
+    showToast(`${g.name} 即将上线，敬请期待`)
+    return
+  }
+  if (g.code === 'ddzz') {
+    void quickStart()
+    return
+  }
+  router.push(g.route)
+}
+
+/* ---------- Game Catalog Filtering ---------- */
+function catMatch(c: CategoryDef, g: LobbyGame): boolean {
+  if (c.key === 'ALL') return true
+  if (c.match) return c.match.includes(g.category)
+  return c.key === g.category
+}
+
+function countByCategory(c: CategoryDef): number {
+  return games.value.filter((g) => catMatch(c, g)).length
+}
+
+const filteredGames = computed(() => {
+  const cat = CATEGORIES.find((c) => c.key === curCat.value) ?? CATEGORIES[0]
+  const kw = lobbySearch.value.trim().toLowerCase()
+  return games.value.filter(
+    (g) => catMatch(cat, g) && (!kw || g.name.toLowerCase().includes(kw) || g.code.toLowerCase().includes(kw))
+  )
+})
+
+watch(lobbySearch, (val) => {
+  if (val.trim()) {
+    if (curCat.value !== 'ALL') curCat.value = 'ALL'
+    const el = document.getElementById('lobby')
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+})
+
+/* ---------- Side Column: Profile & Check-in ---------- */
+const recentHands = ref<HandRow[]>([])
+const myRank = ref(-1)
+const settledHands = computed(() => recentHands.value.filter((h) => h.finalScore !== null))
+const winRateText = computed(() => {
+  if (!settledHands.value.length) return '--'
+  const wins = settledHands.value.filter((h) => h.won).length
+  return `${((wins / settledHands.value.length) * 100).toFixed(1)}%`
+})
+const maxStreak = computed(() => {
+  let best = 0
+  let cur = 0
+  for (const h of settledHands.value) {
+    if (h.won) {
+      cur += 1
+      if (cur > best) best = cur
+    } else {
+      cur = 0
+    }
+  }
+  return best
+})
+const vipLevel = computed(() => {
+  const coin = authState.user?.coin ?? 0
+  if (coin >= 500000) return 5
+  if (coin >= 100000) return 4
+  if (coin >= 30000) return 3
+  if (coin >= 5000) return 2
+  return 1
+})
+const vipProgress = computed(() => {
+  const coin = authState.user?.coin ?? 0
+  const thresholds = [0, 5000, 30000, 100000, 500000]
+  const lv = vipLevel.value
+  const floor = thresholds[lv - 1] ?? 0
+  const ceil = thresholds[lv] ?? 500000
+  const pct = lv === 5 ? 100 : Math.min(100, Math.max(0, Math.round(((coin - floor) / Math.max(1, ceil - floor)) * 100)))
+  return { pct, remain: Math.max(0, ceil - coin), next: lv + 1 }
+})
+
+/* ---------- Side Column: Leaderboard ---------- */
+type RankPeriod = 'day' | 'week' | 'total'
+const rankTab = ref<RankPeriod>('day')
+const rankRows = ref<RankRow[]>([])
+const rankLoading = ref(false)
+const rankError = ref(false)
+let rankRequest = 0
+async function loadLeaderboard(periodKey: RankPeriod) {
+  const request = ++rankRequest
+  rankTab.value = periodKey
+  rankLoading.value = true
+  rankError.value = false
+  rankRows.value = []
+  try {
+    const rows = await http<RankRow[]>('/api/leaderboard?gameCode=global&limit=8&period=' + periodKey)
+    if (request === rankRequest) rankRows.value = rows
+  } catch {
+    if (request === rankRequest) rankError.value = true
+  } finally {
+    if (request === rankRequest) rankLoading.value = false
+  }
+}
+
+/* ---------- Side Column: Recent Records ---------- */
+function formatShortTime(value: string | null): string {
+  if (!value) return '刚刚'
+  return value.slice(5, 16)
+}
+
+async function loadUserData() {
   if (!loggedIn.value) {
+    recentHands.value = []
     myRank.value = -1
     return
   }
-  try {
-    const me = await http<{ rank: number }>('/api/leaderboard/me?gameCode=global')
-    myRank.value = me.rank
-  } catch {
-    myRank.value = -1
+  const [profileRes, handsRes, meRankRes] = await Promise.allSettled([
+    http<{ coin: number }>('/api/auth/me'),
+    http<HandRow[]>('/api/hands/recent?limit=5'),
+    http<{ rank: number }>('/api/leaderboard/me?gameCode=global')
+  ])
+  if (profileRes.status === 'fulfilled' && !claiming.value && !checkedInToday.value) {
+    updateCoinBalance(profileRes.value.coin)
   }
-}
-
-async function loadWaitingTables() {
-  if (!loggedIn.value) {
-    waitingTables.value = []
-    return
+  if (handsRes.status === 'fulfilled') {
+    recentHands.value = handsRes.value
   }
-  try {
-    const rows = await http<WaitingTable[]>('/api/tables')
-    waitingTables.value = rows
-      .filter((row) => row.status === 'WAITING' && row.matchable && row.humans < 3)
-      .sort((a, b) => b.humans - a.humans || a.waitingSince - b.waitingSince)
-  } catch {
-    waitingTables.value = []
-  }
-}
-
-async function loadRecentHands() {
-  if (!loggedIn.value) {
-    recentHands.value = []
-    return
-  }
-  try {
-    recentHands.value = await http<HandRow[]>('/api/hands/recent?limit=5')
-  } catch {
-    recentHands.value = []
-  }
-}
-
-function startTablePolling() {
-  stopTablePolling()
-  tableTimer = window.setInterval(() => {
-    if (document.visibilityState !== 'visible') return
-    void loadWaitingTables()
-  }, 5000)
-}
-
-function stopTablePolling() {
-  if (tableTimer) {
-    window.clearInterval(tableTimer)
-    tableTimer = undefined
+  if (meRankRes.status === 'fulfilled') {
+    myRank.value = meRankRes.value.rank
   }
 }
 
 function onVisibilityChange() {
-  if (!loggedIn.value) return
-  if (document.visibilityState === 'visible') {
-    void loadWaitingTables()
-    if (!tableTimer) startTablePolling()
-  } else {
-    stopTablePolling()
-  }
+  heroPaused.value = document.hidden
 }
 
 onMounted(async () => {
-  const [healthResult, gamesResult] = await Promise.allSettled([
+  document.addEventListener('visibilitychange', onVisibilityChange)
+
+  // Handle pending anchor scroll from topbar navigation
+  if (pendingLobbySection.value) {
+    const target = pendingLobbySection.value
+    pendingLobbySection.value = null
+    await nextTick()
+    document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  // Parallel backend hydration
+  const [healthRes] = await Promise.allSettled([
     http<HealthBody>('/api/health'),
-    http<GameCatalogItem[]>('/api/games')
+    loadCatalog(),
+    loadLeaderboard('day'),
+    loadUserData()
   ])
-  if (healthResult.status === 'fulfilled') {
-    health.value = healthResult.value
+  if (healthRes.status === 'fulfilled') {
+    health.value = healthRes.value
     healthFailed.value = false
   } else {
     health.value = null
     healthFailed.value = true
   }
-  catalogGames.value =
-    gamesResult.status === 'fulfilled' ? gamesResult.value.filter((item) => item.gameCode !== 'ddzz') : []
-  await loadRanks()
-
-  if (loggedIn.value) {
-    try {
-      const profile = await http<{ coin: number }>('/api/auth/me')
-      updateCoinBalance(profile.coin)
-    } catch {
-      // 余额刷新失败时保留本地缓存值
-    }
-    if (unmounted) return
-    await Promise.all([loadWaitingTables(), loadRecentHands()])
-    if (unmounted) return
-    startTablePolling()
-  }
-  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
-  unmounted = true
-  stopTablePolling()
+  window.clearTimeout(toastTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
 <template>
-  <div class="lobby-page">
-    <!-- 1. 主舞台：开局优先 -->
-    <section class="hero-stage" aria-labelledby="table-entry-title">
-      <div class="hero-card">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">
-            <WzBadge tone="win" dot>三人斗地主 · 实时开桌</WzBadge>
-            <span class="hero-tag">发牌可验算 · 断线秒续</span>
-          </div>
+  <div class="wz-lobby-root">
+    <canvas ref="sparklesRef" id="sparkles" aria-hidden="true"></canvas>
 
-          <h1 id="table-entry-title">经典斗地主</h1>
-          <p class="hero-sub">选好底分和开局方式，一键入座。每一副牌都支持客户端本地 SHA-256 核验。</p>
+    <!-- ========== 中奖播报 ========== -->
+    <div v-if="tickerItems.length" class="ticker" role="marquee" aria-label="中奖播报">
+      <span class="ticker__label"><WzIcon name="bell" :size="15" /> 播报</span>
+      <div class="ticker__track">
+        <div class="ticker__list">
+          <template v-for="copy in 2" :key="copy">
+            <span v-for="(item, idx) in tickerItems" :key="`${copy}-${idx}`">
+              「{{ item.gameName }}」结算入账 <span class="coin coin--sm"></span><b>{{ fmt(item.amount) }}</b> 蛙币
+            </span>
+          </template>
+        </div>
+      </div>
+    </div>
 
-          <template v-if="loggedIn">
-            <div class="start-modes" role="group" aria-label="选择开局方式">
-              <button
-                v-for="mode in startModes"
-                :key="mode.key"
-                type="button"
-                class="mode-chip"
-                :class="{ active: startMode === mode.key }"
-                :aria-pressed="startMode === mode.key"
-                :disabled="busy"
-                @click="startMode = mode.key"
-              >
-                <WzIcon :name="mode.icon" :size="13" />
-                <span>{{ mode.label }}</span>
-              </button>
-            </div>
-
-            <div class="hero-controls">
-              <div class="stake-pills" role="group" aria-label="选择底分">
-                <span class="stake-caption">底分</span>
-                <button
-                  v-for="score in [1, 2, 5, 10]"
-                  :key="score"
-                  class="stake-pill tabular"
-                  :class="{ active: baseScore === score }"
-                  type="button"
-                  :aria-pressed="baseScore === score"
-                  :disabled="busy"
-                  @click="baseScore = score"
-                >
-                  {{ score }}
+    <div class="layout">
+      <!-- Hero 轮播 -->
+      <section
+        ref="heroRef"
+        class="hero"
+        :class="{ 'is-paused': heroPaused }"
+        :style="{ '--px': heroPx, '--py': heroPy }"
+        id="hero"
+        aria-roledescription="carousel"
+        aria-label="精选推荐"
+        tabindex="0"
+        @keydown="onHeroKeydown"
+        @pointerdown="onHeroPointerDown"
+        @pointerup="onHeroPointerUp"
+        @mousemove="onHeroMouseMove"
+        @mouseleave="onHeroMouseLeave"
+      >
+        <div class="hero__slides">
+          <!-- Slide 1: 斗地主 -->
+          <article class="slide slide--ddzz" :class="{ 'is-active': heroIdx === 0 }" :aria-hidden="heroIdx !== 0">
+            <div class="slide__bg"><img :src="heroDdzz" fetchpriority="high" alt="" /></div>
+            <div class="slide__body">
+              <span class="pill">拾光精选</span>
+              <h1>经典斗地主<span class="seal">三人</span></h1>
+              <p>三人叫分，抢当地主。约上好友，开桌见分晓。</p>
+              <div class="slide__meta">
+                <span v-if="online('ddzz')"><i class="dot dot--live"></i><b class="mono">{{ online('ddzz') }}</b> 人近期在线</span>
+                <span>底分 <b>{{ ddzz?.minBet ?? "—" }}</b></span>
+                <span><WzIcon name="shield" :size="15" /> 发牌可验证</span>
+              </div>
+              <div class="slide__cta">
+                <button type="button" class="btn btn--gold btn--lg cta" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
+                  {{ busy ? '正在入座…' : '立即匹配' }}
+                </button>
+                <button type="button" class="btn btn--ghost btn--lg" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="practice('NORMAL')">
+                  人机练习
                 </button>
               </div>
+            </div>
+          </article>
 
-              <input
-                v-if="startMode === 'code'"
-                id="room-code"
-                v-model="roomCodeInput"
-                class="room-input tabular"
-                maxlength="6"
-                inputmode="numeric"
-                pattern="[0-9]*"
-                placeholder="6 位房号"
-                aria-label="6 位房间号"
-                @keyup.enter="start"
-              />
+          <!-- Slide 2: 双色球 -->
+          <article class="slide slide--lottery" :class="{ 'is-active': heroIdx === 1 }" :aria-hidden="heroIdx !== 1">
+            <div class="slide__bg"><div class="scene cv-lottery"></div></div>
+            <div class="slide__body">
+              <span class="pill">定期开奖 · 6 红 1 蓝</span>
+              <h1>幸运双色球</h1>
+              <p>本期投注 <span class="coin coin--sm"></span> <strong>{{ lotteryBet }}</strong></p>
+              <p>本期距封盘 <strong class="mono cd-chip">{{ lotteryCd }}</strong></p>
+              <div class="slide__cta">
+                <button type="button" class="btn btn--gold btn--lg" @click="playGame('lottery')">去选号</button>
+                <button type="button" class="btn btn--ghost btn--lg" @click="playGame('lottery')">开奖记录</button>
+              </div>
+            </div>
+          </article>
 
-              <button class="cta" type="button" :disabled="busy" :aria-busy="busy" @click="start">
-                <WzIcon :name="busy ? 'refresh' : 'spade'" :size="17" :class="{ spin: busy }" />
-                <span class="cta-main">{{ busy ? '正在入座…' : '立即开始' }}</span>
-                <span class="cta-meta tabular">底分 {{ baseScore }}</span>
-                <WzIcon name="arrow-right" :size="16" class="cta-arrow" />
+          <!-- Slide 3: 德州扑克 -->
+          <article class="slide slide--holdem" :class="{ 'is-active': heroIdx === 2 }" :aria-hidden="heroIdx !== 2">
+            <div class="slide__bg"><div class="scene cv-holdem"></div></div>
+            <div class="slide__body">
+              <span class="pill">双人对决</span>
+              <h1>德州扑克</h1>
+              <p>翻牌、转牌、河牌，七张牌中挑出最强五张。</p>
+              <div class="slide__meta">
+                <span v-if="online('holdem')"><i class="dot dot--live"></i><b class="mono">{{ online('holdem') }}</b> 人近期在线</span>
+                <span>盲注 <b>{{ games.find(g => g.code === 'holdem')?.minBet ?? '—' }}</b> 起</span>
+              </div>
+              <div class="slide__cta">
+                <button type="button" class="btn btn--gold btn--lg" @click="playGame('holdem')">立即入座</button>
+                <button type="button" class="btn btn--ghost btn--lg" @click="router.push('/rules')">牌型说明</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Slide 4: 幸运轮盘 -->
+          <article class="slide slide--roulette" :class="{ 'is-active': heroIdx === 3 }" :aria-hidden="heroIdx !== 3">
+            <div class="slide__bg"><div class="scene cv-roulette"></div></div>
+            <div class="slide__body">
+              <span class="pill">欧式轮盘 · 37 格</span>
+              <h1>幸运轮盘</h1>
+              <p>
+                多人同屏，定时开奖。<span v-if="rouletteLeft">{{ rouletteBetting ? '下注剩余' : '开奖中，下一局' }}</span>
+                <strong class="mono cd-chip">{{ rouletteLeft ? rouletteLeft + 's' : '—' }}</strong>
+              </p>
+              <div class="slide__meta">
+                <span v-if="online('roulette')"><i class="dot dot--live"></i><b class="mono">{{ online('roulette') }}</b> 人近期在线</span>
+                <span>红 / 黑 / 单 / 双</span>
+              </div>
+              <div class="slide__cta">
+                <button type="button" class="btn btn--gold btn--lg" @click="playGame('roulette')">进入下注</button>
+                <button type="button" class="btn btn--ghost btn--lg" @click="playGame('roulette')">历史走势</button>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <button type="button" class="hero__nav hero__nav--prev" aria-label="上一张" @click="goHero(heroIdx - 1)">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+        <button type="button" class="hero__nav hero__nav--next" aria-label="下一张" @click="goHero(heroIdx + 1)">
+          <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg>
+        </button>
+
+        <div class="hero__tabs" role="tablist" aria-label="精选游戏">
+          <button
+            v-for="(t, i) in HERO_TABS"
+            :key="t.key"
+            type="button"
+            class="htab"
+            :class="{ 'is-active': heroIdx === i }"
+            role="tab"
+            :aria-label="t.tab"
+            :aria-selected="heroIdx === i"
+            @click="goHero(i)"
+          >
+            <i class="htab__bar">
+              <b :key="heroIdx === i ? heroProgressKey : -1" @animationend="onHeroTabAnimEnd($event, i)"></b>
+            </i>
+            <span class="htab__ico"><WzIcon :name="t.icon" :size="21" /></span>
+            <span class="htab__txt">
+              <strong>{{ t.tab }}</strong>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 快速入口 -->
+      <section class="quick" aria-label="快速入口">
+        <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
+          <span class="quick__icon"><WzIcon name="zap" :size="23" /></span>
+          <span><strong>快速匹配</strong><small>斗地主匹配</small></span>
+        </button>
+
+        <form class="quick__room" autocomplete="off" @submit.prevent="submitRoomCode">
+          <span class="room-label">房号</span>
+          <div class="roomcode" :class="{ 'is-error': codeError }">
+            <input
+              v-for="idx in 6"
+              :key="idx"
+              :ref="(el) => setCodeInputRef(el, idx - 1)"
+              :value="codeDigits[idx - 1]"
+              inputmode="numeric"
+              maxlength="1"
+              :aria-label="`房号第${idx}位`"
+              @input="onCodeInput(idx - 1, $event)"
+              @keydown="onCodeKeydown(idx - 1, $event)"
+              @paste="onCodePaste"
+            />
+          </div>
+          <button class="btn btn--gold btn--sm" type="submit" :disabled="busy || ddzz?.status !== 'ON' || catalogError">进房</button>
+        </form>
+
+        <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="createFriendRoom">
+          <span class="quick__icon"><WzIcon name="users" :size="23" /></span>
+          <span><strong>好友房</strong><small>创建并邀请</small></span>
+        </button>
+
+        <button type="button" class="quick__item" @click="router.push('/rules')">
+          <span class="quick__icon"><WzIcon name="shield" :size="23" /></span>
+          <span><strong>种子验证</strong><small>查看发牌规则</small></span>
+        </button>
+      </section>
+
+      <div class="main-col">
+        <!-- 游戏大厅 -->
+        <section class="section" id="lobby">
+          <div class="section__head">
+            <h2>游戏大厅 <small>{{ filteredGames.length }} 款</small></h2>
+            <div class="tabs" role="tablist" aria-label="游戏分类">
+              <button
+                v-for="c in CATEGORIES"
+                :key="c.key"
+                type="button"
+                role="tab"
+                :aria-selected="curCat === c.key"
+                :class="{ 'is-active': curCat === c.key }"
+                @click="curCat = c.key"
+              >
+                {{ c.label }}<i>{{ countByCategory(c) }}</i>
               </button>
             </div>
+          </div>
 
-            <p class="mode-hint">{{ activeMode.hint }}</p>
+          <div class="games">
+            <article
+              v-for="(g, i) in filteredGames"
+              :key="g.code"
+              class="game"
+              :class="{ 'game--featured': g.featured, 'is-off': g.status !== 'ON' }"
+              :style="{ animationDelay: `${i * 40}ms` }"
+              tabindex="0"
+              @click="playGame(g.code)"
+              @keydown.enter="playGame(g.code)"
+            >
+              <div class="game__cover" :class="`cv-${g.code}`">
+                <div v-if="g.hasArt" class="scene game__img"></div>
+                <WzIcon v-else class="game__glyph" :name="g.icon" :size="48" />
+                <span class="game__shine"></span>
+                <div class="game__badges">
+                  <span v-if="g.status === 'OFF'" class="game__badge">维护中</span>
+                  <span v-else-if="g.status === 'SOON'" class="game__badge">即将上线</span>
+                  <span v-else-if="g.badge === 'hot'" class="game__badge game__badge--hot">热门</span>
+                  <span v-else-if="g.badge === 'new'" class="game__badge game__badge--new">新游</span>
+                </div>
+                <span class="game__playicon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                </span>
+                <span v-if="online(g.code)" class="game__online" title="过去 90 秒访问游戏的登录人数"><b class="mono">{{ online(g.code) }}</b> 人近期在线</span>
+              </div>
+
+              <div class="game__body">
+                <div class="game__title">
+                  <h3>{{ g.name }}</h3>
+                </div>
+                <p class="game__desc">{{ g.desc }}</p>
+                <div class="game__foot">
+                  <span class="game__limit">限额 <b>{{ fmt(g.minBet) }}</b> – <b>{{ fmt(g.maxBet) }}</b></span>
+                  <button
+                    type="button"
+                    class="btn btn--gold btn--sm"
+                    :disabled="g.status !== 'ON'"
+                    @click.stop="playGame(g.code)"
+                  >
+                    {{ g.status === 'OFF' ? '维护' : g.status === 'SOON' ? '敬请期待' : '开始' }}
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+          <p v-if="catalogError" class="empty">游戏目录暂时不可用，<button @click="loadCatalog()">重试</button></p>
+          <p v-else-if="!filteredGames.length" class="empty">没有找到匹配的游戏 🐸</p>
+        </section>
+
+        <!-- 实时开奖 -->
+        <section class="section" id="live">
+          <div class="section__head">
+            <h2>实时开奖 <small>LIVE</small></h2>
+          </div>
+
+          <div class="live">
+            <!-- 幸运轮盘 -->
+            <article class="live__card live--roulette">
+              <header>
+                <h3><WzIcon name="roulette" :size="18" /> 幸运轮盘</h3>
+                <span class="tag tag--live">百人同屏</span>
+              </header>
+              <div
+                class="ring"
+                :class="{
+                  'is-urgent': rouletteBetting && rouletteLeft <= 10,
+                  'is-drawing': !rouletteBetting
+                }"
+              >
+                <svg viewBox="0 0 120 120" aria-hidden="true">
+                  <circle class="ring__bg" cx="60" cy="60" r="52" />
+                  <circle
+                    class="ring__fg"
+                    cx="60"
+                    cy="60"
+                    r="52"
+                    :style="{ strokeDashoffset: rouletteDashOffset }"
+                  />
+                </svg>
+                <div class="ring__txt">
+                  <b class="mono">{{ rouletteLeft || '—' }}</b>
+                  <small>{{ !rouletteLeft ? '等待更新' : rouletteBetting ? '下注中' : '开奖中' }}</small>
+                </div>
+              </div>
+              <div class="history" aria-label="近期开奖号码">
+                <i v-for="(n, idx) in rouletteHistory" :key="`${idx}-${n}`" :class="rouletteColorOf(n)">{{ n }}</i>
+              </div>
+              <button type="button" class="btn btn--gold btn--block" @click="playGame('roulette')">进入下注</button>
+            </article>
+
+            <!-- 幸运双色球 -->
+            <article class="live__card live--lottery">
+              <header>
+                <h3><WzIcon name="lottery" :size="18" /> 幸运双色球</h3>
+                <span class="tag">第 <b class="mono">{{ lotteryIssue }}</b> 期</span>
+              </header>
+              <div class="pool">
+                <small>本期已投注（蛙币）</small>
+                <strong class="mono"><span class="coin coin--md"></span><span>{{ lotteryBet }}</span></strong>
+              </div>
+              <div class="cd">
+                <span>距封盘</span>
+                <b class="mono">{{ lotteryCd }}</b>
+              </div>
+              <div class="last">
+                <small>上期开奖</small>
+                <div class="balls balls--sm">
+                  <i v-for="n in lotteryLastReds" :key="`r-${n}`" class="ball ball--r">{{ pad(n) }}</i>
+                  <i v-if="lotteryLastBlue != null" class="ball ball--b">{{ pad(lotteryLastBlue) }}</i>
+                  <small v-else>暂无开奖记录</small>
+                </div>
+              </div>
+              <button type="button" class="btn btn--gold btn--block" @click="playGame('lottery')">立即投注</button>
+            </article>
+
+            <!-- 百家乐珠盘路 -->
+            <article class="live__card live--baccarat">
+              <header>
+                <h3><WzIcon name="baccarat" :size="18" /> 百家乐 · 我的珠盘路</h3>
+                <span class="tag">8 副牌</span>
+              </header>
+              <small v-if="!loggedIn || !beadCells.length">{{ loggedIn ? '暂无个人记录' : '登录后查看个人记录' }}</small>
+              <div v-else class="bead" aria-label="珠盘路">
+                <i v-for="(cell, idx) in beadCells" :key="idx" :class="cell">
+                  {{ cell === 'B' ? '庄' : cell === 'P' ? '闲' : cell === 'T' ? '和' : '' }}
+                </i>
+              </div>
+              <div v-if="loggedIn && beadCells.length" class="bead__stat">
+                <span class="B">庄<b>{{ beadStats.B }}</b></span>
+                <span class="P">闲<b>{{ beadStats.P }}</b></span>
+                <span class="T">和<b>{{ beadStats.T }}</b></span>
+                <span>局数<b>{{ beadStats.total }}</b></span>
+              </div>
+              <button type="button" class="btn btn--gold btn--block" @click="playGame('baccarat')">进入牌桌</button>
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <!-- ========== 侧栏 ========== -->
+      <aside class="side-col">
+        <!-- 个人名片 / 游客欢迎卡 -->
+        <section class="panel profile">
+          <template v-if="loggedIn && authState.user">
+            <div class="profile__head">
+              <div class="profile__ava" aria-hidden="true"></div>
+              <div>
+                <strong>{{ authState.user.nickname }}</strong>
+                <small>UID {{ authState.user.userId }} · 余额等级 {{ vipLevel }}</small>
+              </div>
+            </div>
+            <div class="profile__coin">
+              <span>我的蛙币</span>
+              <b><span class="coin"></span><span>{{ fmt(authState.user.coin ?? 0) }}</span></b>
+            </div>
+            <div class="profile__vip" title="仅按当前余额计算展示等级">
+              <div class="bar"><i :style="{ width: `${vipProgress.pct}%` }"></i></div>
+              <small>
+                {{
+                  vipProgress.remain > 0
+                    ? `距等级 ${vipProgress.next} 还需 ${fmt(vipProgress.remain)} 蛙币`
+                    : '已达最高余额等级'
+                }}
+              </small>
+            </div>
+            <div class="profile__stats">
+              <div><b>{{ settledHands.length }}</b><small>近局数</small></div>
+              <div><b>{{ winRateText }}</b><small>胜率</small></div>
+              <div><b>{{ myRank > 0 ? `#${myRank}` : maxStreak }}</b><small>{{ myRank > 0 ? '总榜排名' : '最高连胜' }}</small></div>
+            </div>
+            <button
+              type="button"
+              class="btn btn--gold btn--block"
+              :disabled="checkedInToday || claiming"
+              @click="handleCheckin"
+            >
+              <template v-if="checkedInToday">今日已签到 ✓</template>
+              <template v-else>{{ claiming ? '领取中…' : reward ? '每日签到 +' + reward : '每日签到' }} <span class="coin coin--sm"></span></template>
+            </button>
           </template>
 
           <template v-else>
-            <div class="hero-guest">
-              <router-link to="/register" class="cta guest-cta">
-                <WzIcon name="spade" :size="17" />
-                <span class="cta-main">注册领币开桌</span>
-                <WzIcon name="arrow-right" :size="16" class="cta-arrow" />
-              </router-link>
-              <router-link to="/login" class="guest-login">已有账号，直接登录</router-link>
+            <div class="profile__head">
+              <div class="profile__ava" aria-hidden="true"></div>
+              <div>
+                <strong>拾光牌桌 · 游客</strong>
+                <small>登录同步蛙币与全站战绩</small>
+              </div>
             </div>
-            <p class="mode-hint">登录后可选择快速匹配、人机练习、房号入座或创建好友房。</p>
+            <div class="profile__stats profile__stats--guest">
+              <div><b>{{ games.length }} 款</b><small>热门玩法</small></div>
+              <div><b>6 位</b><small>好友房号</small></div>
+              <div><b>复盘</b><small>种子验证</small></div>
+            </div>
+            <div class="profile__guest-cta">
+              <router-link class="btn btn--gold btn--block" to="/register">注册领币</router-link>
+              <router-link class="btn btn--ghost btn--block" to="/login">登录</router-link>
+            </div>
           </template>
-        </div>
+        </section>
 
-        <div class="hero-art" aria-hidden="true">
-          <div class="art-ring"></div>
-          <div class="fan-card c1"><span>♠</span></div>
-          <div class="fan-card c2"><b>A</b><span>♥</span><small>A</small></div>
-          <div class="fan-card c3"><b>2</b><span>♣</span><small>2</small></div>
-        </div>
-      </div>
-
-      <p v-if="joinError" class="form-alert join-alert" role="alert">{{ joinError }}</p>
-    </section>
-
-    <!-- 2. 我的近况：让回访用户一眼看到价值 -->
-    <section v-if="loggedIn" class="stat-strip" aria-label="我的近况">
-      <div class="stat-item">
-        <span class="stat-label">蛙币余额</span>
-        <strong class="stat-value tabular">{{ authState.user?.coin ?? 0 }}</strong>
-      </div>
-      <div class="stat-item">
-        <span class="stat-label">蛙币榜排名</span>
-        <strong class="stat-value tabular">{{ myRank > 0 ? `#${myRank}` : '未上榜' }}</strong>
-      </div>
-      <div class="stat-item">
-        <span class="stat-label">近 5 局胜率</span>
-        <strong class="stat-value tabular">{{ winRate < 0 ? '暂无' : `${winRate}%` }}</strong>
-      </div>
-      <div class="stat-item">
-        <span class="stat-label">近 5 局净分</span>
-        <strong class="stat-value tabular" :class="{ plus: netScore > 0, minus: netScore < 0 }">
-          {{ netScore > 0 ? '+' : '' }}{{ netScore }}
-        </strong>
-      </div>
-      <div class="stat-actions">
-        <router-link to="/recharge" class="stat-link primary">
-          <WzIcon name="wallet" :size="14" />
-          <span>充值</span>
-        </router-link>
-        <router-link to="/history" class="stat-link">
-          <WzIcon name="history" :size="14" />
-          <span>战绩</span>
-        </router-link>
-      </div>
-    </section>
-
-    <section v-else class="guest-strip" aria-label="注册引导">
-      <div class="guest-copy">
-        <strong>新用户注册即送初始蛙币</strong>
-        <span>8 款玩法共用同一账户与余额，先玩人机也不消耗蛙币。</span>
-      </div>
-      <div class="guest-actions">
-        <router-link to="/register" class="stat-link primary">注册领币</router-link>
-        <router-link to="/login" class="stat-link">已有账号登录</router-link>
-      </div>
-    </section>
-
-    <!-- 3. 等待中的牌桌 -->
-    <section v-if="loggedIn" class="resume-strip" aria-label="等待中的牌桌">
-      <header class="strip-head">
-        <h2>等待中的牌桌</h2>
-        <span class="strip-count tabular">{{ waitingTables.length }}</span>
-      </header>
-      <ul v-if="waitingTables.length" class="strip-list">
-        <li v-for="row in waitingTables.slice(0, 4)" :key="row.tableId">
-          <span class="w-code tabular">{{ row.roomCode }}</span>
-          <span class="row-name tabular">{{ row.humans }}/3 人 · 底分 {{ row.baseScore }}</span>
-          <button
-            type="button"
-            class="w-join"
-            :disabled="busy"
-            :aria-label="`加入房间 ${row.roomCode}`"
-            @click="joinTable(row)"
-          >
-            加入
-          </button>
-        </li>
-      </ul>
-      <p v-else class="strip-empty">暂无等待中牌桌，上方「快速匹配」会自动为你开桌。</p>
-    </section>
-
-    <!-- 4. 娱乐场馆 -->
-    <section v-if="catalogGames.length" class="gallery-section" aria-label="娱乐场馆">
-      <header class="section-head">
-        <div>
-          <h2>娱乐场馆</h2>
-          <p>全站共用统一蛙币钱包，点击即可入场</p>
-        </div>
-        <router-link v-if="loggedIn" class="head-action" to="/history">
-          <WzIcon name="history" :size="14" />
-          <span>查看全部战绩</span>
-        </router-link>
-      </header>
-
-      <div class="gallery-grid">
-        <router-link
-          v-for="game in [...openGames, ...soonGames]"
-          :key="game.gameCode"
-          :to="game.routePath"
-          class="gallery-card"
-          :class="{ soon: game.comingSoon || !game.enabled }"
-        >
-          <div class="card-cover">
-            <WzGameArt :category="game.category" :code="game.gameCode" />
-            <WzBadge
-              class="cover-badge"
-              :tone="game.enabled && !game.comingSoon ? 'win' : game.comingSoon ? 'gold' : 'neutral'"
-              :dot="game.enabled && !game.comingSoon"
-            >
-              {{ game.comingSoon ? '即将上线' : game.enabled ? '开放中' : '维护中' }}
-            </WzBadge>
-          </div>
-
-          <div class="card-info">
-            <div class="card-title-row">
-              <strong>{{ game.name }}</strong>
-              <WzIcon name="arrow-right" :size="14" class="card-arrow" />
+        <!-- 排行榜 -->
+        <section class="panel" id="rank">
+          <div class="panel__head">
+            <h3 title="今日和本周按游戏净收益排序，总榜按钱包余额排序"><WzIcon name="trophy" :size="18" /> {{ rankTab === 'total' ? '余额榜' : '收益榜' }}</h3>
+            <div class="seg">
+              <button type="button" :class="{ 'is-active': rankTab === 'day' }" @click="loadLeaderboard('day')">今日</button>
+              <button type="button" :class="{ 'is-active': rankTab === 'week' }" @click="loadLeaderboard('week')">本周</button>
+              <button type="button" :class="{ 'is-active': rankTab === 'total' }" @click="loadLeaderboard('total')">总榜</button>
             </div>
-            <p class="card-desc">{{ game.description }}</p>
-            <span class="card-limit tabular">限额 {{ game.minBet }}–{{ game.maxBet }} 币</span>
           </div>
-        </router-link>
-      </div>
-    </section>
+          <ol v-if="rankRows.length" class="rank">
+            <li v-for="(r, i) in rankRows" :key="`${rankTab}-${r.userId}-${i}`">
+              <span class="rank__no">{{ r.rank || i + 1 }}</span>
+              <span
+                class="rank__ava"
+                :style="{ background: `${AVA_BG[i % AVA_BG.length]}22`, color: AVA_BG[i % AVA_BG.length] }"
+              >
+                {{ (r.nickname || '玩').slice(0, 1) }}
+              </span>
+              <span class="rank__name">
+                {{ r.nickname }}
+                <em v-if="loggedIn && r.userId === authState.user?.userId" class="rank__me">我</em>
+              </span>
+              <span class="rank__score">{{ fmt(r.coin) }}</span>
+            </li>
+          </ol>
+          <p v-else class="side-empty">{{ rankLoading ? '加载榜单中…' : rankError ? '榜单暂时不可用，请稍后重试' : '暂无上榜记录，来开第一局吧！' }}</p>
+        </section>
 
-    <!-- 5. 最近对局 + 排行榜 -->
-    <section class="bottom-grid" aria-label="最近对局与排行榜">
-      <div class="panel-card">
-        <div class="panel-tabs">
-          <span class="ptab active">
-            <WzIcon name="trophy" :size="14" />
-            <span>蛙币榜</span>
+        <!-- 最近战绩 -->
+        <section class="panel" id="records">
+          <div class="panel__head">
+            <h3><WzIcon name="history" :size="18" /> 最近战绩</h3>
+            <router-link :to="loggedIn ? '/history' : '/login?redirect=/history'" class="panel-link">全部 ›</router-link>
+          </div>
+          <ul v-if="loggedIn && recentHands.length" class="records">
+            <li v-for="h in recentHands" :key="h.handId">
+              <span class="records__ico" style="background: #1f5a40"><WzIcon name="cards" :size="18" /></span>
+              <span class="records__main">
+                <strong>经典斗地主</strong>
+                <small>{{ h.role === 'LANDLORD' ? '地主' : '农民' }} · ×{{ h.multiplier }} · {{ formatShortTime(h.endedAt) }}</small>
+              </span>
+              <span class="records__amt" :class="(h.finalScore ?? 0) >= 0 ? 'win' : 'lose'">
+                {{ (h.finalScore ?? 0) > 0 ? '+' : '' }}{{ fmt(h.finalScore ?? 0) }}
+              </span>
+            </li>
+          </ul>
+          <p v-else-if="loggedIn" class="side-empty">还没有对局记录，快去开一局吧！</p>
+          <p v-else class="side-empty">
+            <router-link to="/login" class="side-login-link">登录账号</router-link> 后查看你的最近对局与流水。
+          </p>
+        </section>
+
+        <!-- 公告 -->
+        <section class="panel notice">
+          <div class="panel__head"><h3><WzIcon name="bell" :size="18" /> 公告</h3></div>
+          <ul>
+            <li><span class="tag tag--new">新</span>欢乐麻将上线人机补位，等人不再久</li>
+            <li><span class="tag">签到</span>每日按北京时间更新签到状态</li>
+            <li><span class="tag">说明</span>近期在线按过去 90 秒内访问游戏的登录账号去重</li>
+          </ul>
+        </section>
+      </aside>
+    </div>
+
+    <!-- ========== 页脚 ========== -->
+    <footer class="footer">
+      <div class="footer__inner">
+        <div class="footer__badges">
+          <span><WzIcon name="lock" :size="14" /> 发牌种子承诺 · 可验证公平</span>
+          <span><WzIcon name="coin" :size="14" /> 统一钱包 · 业务幂等结算</span>
+          <span><WzIcon name="shield" :size="14" /> 账号安全 · 全链路鉴权</span>
+          <span class="footer__health">
+            <i class="health-dot" :class="{ ok: healthOk }" aria-hidden="true"></i>
+            {{ healthLabel }}
           </span>
-          <span class="panel-note">按蛙币余额排名</span>
         </div>
-
-        <ol v-if="ranks.length" class="clean-list">
-          <li v-for="row in ranks.slice(0, 6)" :key="row.userId">
-            <span class="rank-no tabular" :class="medal(row.rank)">{{ String(row.rank).padStart(2, '0') }}</span>
-            <span class="row-name">{{ row.nickname }}</span>
-            <span v-if="loggedIn && row.userId === authState.user?.userId" class="me-flag">我</span>
-            <span class="row-val tabular">{{ row.coin }}</span>
-          </li>
-        </ol>
-        <p v-else class="panel-empty">暂无上榜记录，来开第一局。</p>
-      </div>
-
-      <div class="panel-card">
-        <div class="panel-tabs">
-          <span class="ptab active">
-            <WzIcon name="history" :size="14" />
-            <span>最近对局</span>
-          </span>
-          <router-link v-if="loggedIn" class="panel-more" to="/history">全部</router-link>
-        </div>
-
-        <ul v-if="recentHands.length" class="clean-list">
-          <li v-for="hand in recentHands" :key="hand.handId">
-            <span class="hand-flag" :class="hand.won ? 'win' : 'loss'">{{ hand.won ? '胜' : '负' }}</span>
-            <span class="row-name tabular">
-              {{ hand.role === 'LANDLORD' ? '地主' : '农民' }} · ×{{ hand.multiplier }} · {{ shortTime(hand.endedAt) }}
-            </span>
-            <span class="row-val tabular" :class="{ minus: (hand.finalScore ?? 0) < 0 }">
-              {{ (hand.finalScore ?? 0) > 0 ? '+' : '' }}{{ hand.finalScore ?? 0 }}
-            </span>
-          </li>
-        </ul>
-        <p v-else-if="loggedIn" class="panel-empty">还没有对局记录，开一局试试。</p>
-        <p v-else class="panel-empty">
-          <router-link to="/login" class="inline-link">登录</router-link> 后查看你的对局记录与胜率。
+        <p class="footer__warn">
+          抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。<br />
+          蛙币为平台内虚拟道具，仅限娱乐使用，未满 18 周岁请勿参与。
+        </p>
+        <p class="footer__copy">
+          © 2026 拾光牌桌 wz ·
+          <router-link to="/rules">公平验证协议</router-link> ·
+          <router-link to="/rules">发牌规则</router-link> ·
+          <router-link :to="loggedIn ? '/history' : '/login'">战绩查询</router-link> ·
+          <router-link :to="loggedIn ? '/recharge' : '/login'">蛙币钱包</router-link>
         </p>
       </div>
-    </section>
-
-    <!-- 6. Footer -->
-    <footer class="lobby-foot">
-      <span class="health-pill" :title="healthSummary">
-        <i class="health-dot" :class="{ ok: healthState === 'up' }" aria-hidden="true"></i>
-        <span>{{ healthLabel }}</span>
-      </span>
-      <div class="foot-links">
-        <router-link to="/rules">公平验证协议</router-link>
-      </div>
     </footer>
+
+    <!-- Toast -->
+    <div class="toast" :class="{ 'is-show': toastVisible }" role="status" aria-live="polite">{{ toastMsg }}</div>
   </div>
 </template>
 
-<style scoped>
-.lobby-page {
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  padding-top: 28px;
-  animation: wz-fade-up 220ms var(--ease-snappy);
-}
-
-/* 1. Hero Stage */
-.hero-stage {
-  border-radius: var(--radius-xl);
-  border: 1px solid rgba(46, 229, 157, 0.16);
-  background:
-    radial-gradient(640px 300px at 78% 18%, rgba(245, 196, 105, 0.11), transparent 65%),
-    linear-gradient(135deg, var(--felt-mid) 0%, var(--felt-deep) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), var(--shadow-lg);
-  overflow: hidden;
-}
-
-.hero-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 240px;
-  gap: 20px;
-  padding: 34px 36px 30px;
-  align-items: center;
-}
-
-.hero-eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.hero-tag {
-  color: rgba(242, 246, 244, 0.65);
-  font-size: 12px;
-}
-
-.hero-copy h1 {
-  margin: 0;
-  font-size: clamp(32px, 4.2vw, 44px);
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.1;
-  color: var(--text-primary);
-}
-
-.hero-sub {
-  margin: 10px 0 22px;
-  max-width: 480px;
-  color: rgba(242, 246, 244, 0.72);
-  font-size: 13.5px;
-}
-
-.start-modes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 16px;
-}
-
-.mode-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.mode-chip:hover:not(:disabled) {
-  border-color: var(--border-gold);
-  color: var(--text-primary);
-}
-
-.mode-chip.active {
-  border-color: var(--border-gold);
-  background: rgba(245, 196, 105, 0.12);
-  color: var(--accent-gold-hi);
-}
-
-.mode-chip:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.mode-hint {
-  margin: 12px 0 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.hero-controls {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.stake-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(7, 10, 14, 0.35);
-}
-
-.stake-caption {
-  padding: 0 8px 0 6px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.stake-pill {
-  min-width: 34px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.stake-pill:hover:not(:disabled) {
-  color: var(--text-primary);
-}
-
-.stake-pill.active {
-  background: var(--accent-gold-hi);
-  color: var(--text-ink);
-}
-
-.cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 18px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--accent-gold-hi);
-  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold));
-  color: var(--text-ink);
-  font-size: 14px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: var(--shadow-gold);
-  transition: transform var(--dur-fast) var(--ease-snappy), filter var(--dur-fast) ease;
-}
-
-.cta:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
-}
-
-.cta:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.cta:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.cta-meta {
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: rgba(26, 18, 7, 0.14);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.hero-art {
-  position: relative;
-  height: 158px;
-  display: grid;
-  place-items: center;
-}
-
-.art-ring {
-  position: absolute;
-  width: 190px;
-  height: 110px;
-  border-radius: 50%;
-  border: 1px solid rgba(245, 196, 105, 0.25);
-  transform: rotate(-18deg);
-}
-
-.fan-card {
-  position: absolute;
-  width: 66px;
-  height: 94px;
-  padding: 6px;
-  border-radius: 9px;
-  border: 1px solid rgba(25, 36, 29, 0.18);
-  background: linear-gradient(165deg, #ffffff, #eceee4);
-  color: #17201c;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.42);
-}
-
-.fan-card b { font-size: 16px; line-height: 1; }
-.fan-card span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 24px; }
-.fan-card small { align-self: flex-end; transform: rotate(180deg); font-size: 10px; }
-
-.fan-card.c1 {
-  transform: translateX(-44px) rotate(-16deg);
-  background: linear-gradient(145deg, #1b3f30, #0f251d);
-  border-color: rgba(245, 196, 105, 0.35);
-  color: var(--accent-gold);
-}
-.fan-card.c2 { z-index: 2; transform: translateY(-6px) rotate(3deg); color: #c42937; }
-.fan-card.c3 { transform: translateX(46px) rotate(16deg); }
-
-.room-input {
-  width: 112px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  color: var(--text-primary);
-  font-size: 12px;
-  text-align: center;
-}
-
-.room-input::placeholder {
-  color: var(--text-muted);
-}
-
-.join-alert {
-  margin: 0;
-  border-radius: 0;
-  border-left: 0;
-  border-right: 0;
-  border-bottom: 0;
-}
-
-/* 2. Stats / Guest strip */
-.stat-strip,
-.guest-strip {
-  display: flex;
-  align-items: center;
-  gap: 28px;
-  flex-wrap: wrap;
-  padding: 14px 20px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.stat-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.stat-label {
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-.stat-value {
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-  color: var(--text-primary);
-}
-
-.stat-value.plus { color: var(--accent-win); }
-.stat-value.minus { color: var(--accent-loss); }
-
-.stat-actions,
-.guest-actions {
-  display: flex;
-  gap: 8px;
-  margin-left: auto;
-  flex-wrap: wrap;
-}
-
-.stat-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: var(--bg-inset);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: border-color var(--dur-fast) ease;
-}
-
-.stat-link:hover {
-  border-color: var(--border-gold);
-  color: var(--accent-gold-hi);
-}
-
-.stat-link.primary {
-  border-color: var(--accent-gold);
-  background: linear-gradient(135deg, var(--accent-gold-hi), var(--accent-gold));
-  color: var(--text-ink);
-  font-weight: 700;
-}
-
-.guest-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.guest-copy strong {
-  font-size: 14.5px;
-}
-
-.guest-copy span {
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-
-/* 3. Waiting tables */
-.resume-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 16px 20px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.strip-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.strip-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.strip-count {
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: rgba(245, 196, 105, 0.12);
-  color: var(--accent-gold-hi);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.strip-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 2px 20px;
-}
-
-.strip-list li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 4px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 13px;
-}
-
-.strip-empty {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-  font-size: 12.5px;
-}
-
-/* 4. Gallery Section */
-.section-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.section-head h2 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.section-head p {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-  font-size: 12.5px;
-}
-
-.head-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--accent-gold);
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.head-action:hover {
-  color: var(--accent-gold-hi);
-}
-
-.gallery-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.gallery-card {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  padding: 8px;
-  text-decoration: none;
-  transition: transform var(--dur-fast) var(--ease-snappy), border-color var(--dur-fast) ease, background var(--dur-fast) ease;
-}
-
-.gallery-card:hover {
-  transform: translateY(-3px);
-  border-color: var(--border-gold);
-  background: var(--bg-elevated);
-}
-
-.gallery-card:hover .card-arrow {
-  transform: translateX(3px);
-  color: var(--accent-gold-hi);
-}
-
-.gallery-card.soon {
-  opacity: 0.72;
-}
-
-.card-cover {
-  position: relative;
-}
-
-.cover-badge {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-}
-
-.card-info {
-  padding: 11px 8px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.card-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.card-title-row strong {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.card-arrow {
-  color: var(--text-muted);
-  transition: transform var(--dur-fast) ease, color var(--dur-fast) ease;
-}
-
-.card-desc {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-}
-
-.card-limit {
-  color: var(--text-muted);
-  font-size: 11.5px;
-}
-
-/* 5. Bottom Grid */
-.bottom-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.panel-card {
-  padding: 18px 20px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.panel-tabs {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.ptab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-gold);
-  background: rgba(245, 196, 105, 0.1);
-  color: var(--accent-gold-hi);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.panel-more {
-  margin-left: auto;
-  color: var(--accent-gold);
-  font-size: 12px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.panel-more:hover {
-  color: var(--accent-gold-hi);
-}
-
-.period-toggle {
-  display: inline-flex;
-  margin-left: auto;
-  padding: 2px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-}
-
-.period-toggle button {
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.period-toggle button.on {
-  background: rgba(245, 196, 105, 0.16);
-  color: var(--accent-gold-hi);
-}
-
-.clean-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.clean-list li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 4px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 13px;
-}
-
-.rank-no {
-  width: 24px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.rank-no.gold { color: var(--accent-gold-hi); }
-.rank-no.silver { color: #d0ddd6; }
-.rank-no.bronze { color: #e2a878; }
-
-.w-code {
-  color: var(--accent-gold-hi);
-  font-weight: 700;
-}
-
-.row-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-val {
-  color: var(--accent-win);
-  font-weight: 700;
-}
-
-.row-val.minus {
-  color: var(--accent-loss);
-}
-
-.hand-flag {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.hand-flag.win {
-  background: var(--accent-win-soft);
-  color: var(--accent-win);
-}
-
-.hand-flag.loss {
-  background: rgba(255, 93, 108, 0.12);
-  color: var(--accent-loss);
-}
-
-.w-join {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-win);
-  background: var(--accent-win-soft);
-  color: var(--accent-win);
-  font-size: 11.5px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.panel-empty {
-  margin: 14px 0 0;
-  color: var(--text-muted);
-  font-size: 12.5px;
-}
-
-.inline-link {
-  color: var(--accent-gold);
-  text-decoration: none;
-  font-weight: 600;
-}
-
-/* 6. Quiet Footer */
-.lobby-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.health-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.health-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent-warn);
-}
-
-.health-dot.ok {
-  background: var(--accent-win);
-}
-
-.foot-links {
-  display: flex;
-  gap: 18px;
-}
-
-.foot-links a {
-  text-decoration: none;
-}
-
-.foot-links a:hover {
-  color: var(--accent-gold-hi);
-}
-
-@media (max-width: 1020px) {
-  .gallery-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 820px) {
-  .hero-card {
-    grid-template-columns: 1fr;
-    padding: 24px 20px;
-  }
-  .hero-art {
-    display: none;
-  }
-  .bottom-grid {
-    grid-template-columns: 1fr;
-  }
-  .stat-actions,
-  .guest-actions {
-    margin-left: 0;
-  }
-}
-
-@media (max-width: 560px) {
-  .stat-strip {
-    gap: 16px 20px;
-  }
-  .gallery-grid {
-    grid-template-columns: 1fr;
-  }
-}
-</style>
+<style scoped src="./lobby.css"></style>

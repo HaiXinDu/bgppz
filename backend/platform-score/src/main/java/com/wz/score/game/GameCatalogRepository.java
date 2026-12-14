@@ -1,5 +1,7 @@
 package com.wz.score.game;
 
+import com.wz.common.api.ErrorCode;
+import com.wz.common.exception.BizException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -41,6 +43,11 @@ public class GameCatalogRepository {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
+    public GameConfig requireConfig(String code) {
+        return findByCode(code).orElseThrow(() ->
+                new BizException(ErrorCode.GAME_DISABLED, "游戏未配置"));
+    }
+
     public int updateConfig(String gameCode, boolean enabled, int minBet, int maxBet, int maxPayout) {
         return jdbcTemplate.update(
                 "UPDATE game_catalog SET enabled = ?, min_bet = ?, max_bet = ?, max_payout = ?, updated_at = ? "
@@ -52,9 +59,14 @@ public class GameCatalogRepository {
         String sql = """
                 SELECT game_code,
                        COUNT(DISTINCT user_id) AS unique_players,
-                       SUM(CASE WHEN source IN ('ENTRY', 'GAME_BET') THEN 1 ELSE 0 END) AS rounds,
-                       SUM(CASE WHEN delta < 0 AND source IN ('ENTRY', 'GAME_BET') THEN -delta ELSE 0 END) AS total_bet,
-                       SUM(CASE WHEN delta > 0 AND source IN ('SETTLE', 'GAME_WIN', 'REFUND') THEN delta ELSE 0 END) AS total_payout
+                       SUM(CASE WHEN source IN ('ENTRY','GAME_BET','BLACKJACK_BET','HOLDEM_ANTE')
+                                THEN 1 ELSE 0 END) AS rounds,
+                       SUM(CASE WHEN delta < 0 AND source IN
+                                ('ENTRY','GAME_BET','BLACKJACK_BET','BLACKJACK_DOUBLE','HOLDEM_ANTE','HOLDEM_BET','SETTLE')
+                                THEN -delta ELSE 0 END) AS total_bet,
+                       SUM(CASE WHEN delta > 0 AND source IN
+                                ('SETTLE','GAME_WIN','REFUND','BLACKJACK_WIN','HOLDEM_WIN')
+                                THEN delta ELSE 0 END) AS total_payout
                 FROM coin_ledger
                 WHERE game_code IS NOT NULL AND game_code <> 'platform'
                 GROUP BY game_code

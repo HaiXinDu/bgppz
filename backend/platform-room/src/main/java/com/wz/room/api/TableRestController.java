@@ -148,11 +148,7 @@ public class TableRestController {
     }
 
     private int baseScore(Integer requested) {
-        int baseScore = requested == null ? 1 : requested;
-        if (baseScore <= 0 || baseScore > 100) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "底分必须在 1 到 100 之间");
-        }
-        return baseScore;
+        return requested == null ? 1 : requested;
     }
 
     public record QuickJoinRequest(Integer baseScore) {

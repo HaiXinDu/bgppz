@@ -18,6 +18,55 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MahjongServiceTest {
+    @Test
+    void restartRestoresPrivateHandsAndRoomIndexAndDissolutionRemovesIt() {
+        var db = new org.h2.jdbcx.JdbcDataSource();
+        db.setURL("jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(db);
+        jdbc.execute("CREATE TABLE mahjong_table_snapshot(table_id BIGINT PRIMARY KEY, state_json TEXT, updated_at TIMESTAMP)");
+        var store = new MahjongSnapshots(jdbc, new org.springframework.jdbc.datasource.DataSourceTransactionManager(db), 100);
+        var users = new FakeCoinLedger(1000);
+        users.balances.put(101L, 1000);
+        var ids = new SnowflakeIdGenerator(1, 1);
+        java.util.function.Supplier<MahjongService> restart = () -> {
+            var service = new MahjongService(new InMemoryMahjongRepo(), fakeCatalog(true, false, 1, 100, 100_000),
+                    users, ids, new MahjongBroadcaster());
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "snapshots", store);
+            service.recover();
+            return service;
+        };
+        var first = restart.get();
+        var room = first.createFriendRoom(100L, "Tester", 5);
+        var next = restart.get();
+        assertEquals(room.tableId(), next.joinByCode(101L, "Guest", room.roomCode()).tableId());
+        long id = Long.parseLong(room.tableId());
+        var started = next.fillBotsAndStart(id, 100L);
+        var after = restart.get();
+        var restored = after.findActiveTableForUser(100L);
+        assertEquals(started.seats().get(0).hand(), restored.seats().get(0).hand());
+        assertTrue(restored.seats().get(1).hand().isEmpty());
+        assertEquals(started.phase(), restored.phase());
+        after.dissolveTable(id);
+        assertNull(restart.get().findActiveTableForUser(100L));
+    }
+
+    @Test
+    void snapshotContinuesTheOriginalWallAndHands() throws Exception {
+        MahjongTable table = new MahjongTable(555, "123456", 2, true, false);
+        table.seat(0).sit(123, "test", false, true);
+        table.setStatus("PLAYING");
+        var state = MahjongGameState.deal(666, table.nextRound(), 2, 300, 0, "ab".repeat(32), 1000);
+        state.setEasyBots(true);
+        table.setGame(state);
+        state.discard(0, state.firstAutoDiscardTile(0), 1200);
+        var restored = MahjongSnapshots.decode(MahjongSnapshots.encode(table));
+        assertEquals(123L, restored.seat(0).userId());
+        assertEquals(4, restored.seats().size());
+        assertTrue(restored.game().easyBots());
+        assertEquals(MahjongSnapshots.encode(table), MahjongSnapshots.encode(restored));
+        assertEquals(state.turnDeadlineMs(), restored.game().turnDeadlineMs());
+    }
+
 
     @Test
     void practiceTableHidesOpponentHandsUntilSettledAndSkipsCoins() {

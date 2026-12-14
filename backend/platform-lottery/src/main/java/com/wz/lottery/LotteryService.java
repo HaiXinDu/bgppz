@@ -1,5 +1,6 @@
 package com.wz.lottery;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
@@ -26,6 +27,9 @@ import java.util.Optional;
 
 @Service
 public class LotteryService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.LOTTERY;
     private static final Logger log = LoggerFactory.getLogger(LotteryService.class);
@@ -64,12 +68,16 @@ public class LotteryService {
         this(engine, repository, gameCatalogRepository, coinLedger, idGenerator, 300, 15);
     }
 
+    @Transactional
     public LotteryConfigView config() {
         GameConfig cfg = currentConfig();
         boolean active = cfg.enabled() && !cfg.comingSoon();
-        IssueView current = active ? IssueView.from(ensureOpenIssue()) : null;
+        LotteryIssue issue = active ? ensureOpenIssue() : null;
+        IssueView current = active ? IssueView.from(issue) : null;
+        var rules = active ? roundRules.forRound(GAME_CODE, issue.id(), cfg.maxPayout())
+                : roundRules.current(GAME_CODE, cfg.maxPayout());
         List<PrizeTierView> tiers = Arrays.stream(LotteryPrizeTier.values())
-                .map(t -> new PrizeTierView(t.level(), t.label(), t.rule(), t.multiplier()))
+                .map(t -> new PrizeTierView(t.level(), t.label(), t.rule(), rules.multiplier("prizeMultipliers", t)))
                 .toList();
         return new LotteryConfigView(
                 cfg.gameCode(),
@@ -78,7 +86,7 @@ public class LotteryService {
                 LotteryEngine.UNIT_PRICE,
                 cfg.minBet(),
                 cfg.maxBet(),
-                cfg.maxPayout(),
+                rules.maxPayout(),
                 issueSeconds,
                 closeBeforeSeconds,
                 System.currentTimeMillis(),
@@ -86,6 +94,7 @@ public class LotteryService {
                 current);
     }
 
+    @Transactional
     public synchronized LotteryIssue ensureOpenIssue() {
         Optional<LotteryIssue> existing = repository.findCurrentOpen();
         if (existing.isPresent()) {
@@ -118,10 +127,11 @@ public class LotteryService {
                 now);
         try {
             repository.insertIssue(issue);
-            return issue;
         } catch (DataIntegrityViolationException ex) {
             return repository.findCurrentOpen().orElseThrow(() -> ex);
         }
+        roundRules.start(GAME_CODE, issue.id(), currentConfig().maxPayout());
+        return issue;
     }
 
     @Transactional
@@ -189,6 +199,7 @@ public class LotteryService {
         return TicketView.from(ticket, balanceAfter);
     }
 
+    @Transactional
     public void tick() {
         LocalDateTime now = LocalDateTime.now();
         for (LotteryIssue due : repository.findDueForDraw(now)) {
@@ -203,6 +214,7 @@ public class LotteryService {
         }
     }
 
+    @Transactional
     public IssueView drawNow(String issueNo) {
         LotteryIssue issue = repository.findByIssueNo(issueNo)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "期号不存在"));
@@ -223,14 +235,14 @@ public class LotteryService {
             return;
         }
         LotteryEngine.DrawResult draw = engine.drawWithSeed(issue.serverSeed(), issue.issueNo());
-        int maxPayout = currentConfig().maxPayout();
+        var rules = roundRules.forRound(GAME_CODE, issue.id(), currentConfig().maxPayout());
 
         List<LotteryTicket> pending = repository.findPendingTicketsByIssue(issue.id());
         for (LotteryTicket ticket : pending) {
             LotteryEngine.Evaluation eval = engine.evaluate(
                     ticket.redBalls(), ticket.blueBall(),
                     draw.redBalls(), draw.blueBall(),
-                    ticket.betAmount(), maxPayout);
+                    ticket.betAmount(), rules);
             String nextStatus = eval.payoutAmount() > 0 ? "WON" : "LOST";
             boolean updated = repository.settleTicket(
                     ticket.id(), nextStatus, eval.prizeLevel(),
@@ -302,9 +314,7 @@ public class LotteryService {
     }
 
     private GameConfig currentConfig() {
-        return gameCatalogRepository.findByCode(GAME_CODE)
-                .orElse(new GameConfig(GAME_CODE, "幸运双色球", "LOTTERY", "/games/lottery",
-                        "每 5 分钟一期，6 红 1 蓝选号冲击奖池", true, false, 10, 500, 500000, 30, null));
+        return gameCatalogRepository.requireConfig(GAME_CODE);
     }
 
     private static String normalizeReqId(String clientReqId) {

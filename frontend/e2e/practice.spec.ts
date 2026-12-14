@@ -16,7 +16,7 @@ test('人机练习补两个机器人并正常开局', async ({ page, request }) 
   )
 
   await page.goto(PORTAL)
-  await page.getByRole('button', { name: '普通人机' }).click()
+  await page.getByRole('button', { name: '人机练习' }).click()
 
   await expect(page).toHaveURL(/127\.0\.0\.1(?::\d+)?\/table/)
   await expect(page.locator('.code')).toHaveText(/\d{6}/, { timeout: 30_000 })

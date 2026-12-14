@@ -9,6 +9,12 @@ import java.util.HashSet;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RouletteEngineTest {
+    @Test
+    void appliesConfiguredRules() {
+        assertEquals(50, engine.computePayout(RouletteBetType.STRAIGHT, 0, 0, 10, 1000, 5));
+        assertEquals(0, engine.computePayout(RouletteBetType.STRAIGHT, 0, 1, 10, 1000, 5));
+    }
+
 
     private final RouletteEngine engine = new RouletteEngine();
 

@@ -254,7 +254,7 @@ public final class GameRuleValidator {
     private static void mahjong(ObjectNode node) {
         fields(node, "algorithmVersion", "botDifficulty");
         text(node, "algorithmVersion", "mahjong-v1");
-        text(node, "botDifficulty", "CURRENT");
+        text(node, "botDifficulty", "CURRENT", "EASY");
     }
 
     private static BizException bad(String message) {

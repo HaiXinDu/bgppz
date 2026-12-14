@@ -1,5 +1,8 @@
 package com.wz.baccarat;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wz.score.game.rules.RoundRules;
+
 import com.wz.common.crypto.ProvableRandom;
 import org.junit.jupiter.api.Test;
 
@@ -8,6 +11,16 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BaccaratEngineTest {
+    @Test
+    void appliesConfiguredRules() {
+        var rules = RoundRules.builtIn(5).current("baccarat", 1000);
+        ((ObjectNode) rules.values()).put("playerReturn", 1.75).put("pushOnTie", false);
+        var win = engine.dealFromCards(List.of("S9", "D4", "HK", "C4", "S5", "H5"));
+        assertEquals(17, engine.settleBet(BaccaratBetType.PLAYER, 10, win, rules).payoutAmount());
+        var tie = engine.dealFromCards(List.of("S9", "D5", "HK", "C4", "S5", "H5"));
+        assertEquals(0, engine.settleBet(BaccaratBetType.PLAYER, 10, tie, rules).payoutAmount());
+    }
+
 
     private final BaccaratEngine engine = new BaccaratEngine();
 

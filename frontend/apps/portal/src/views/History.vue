@@ -261,6 +261,7 @@ function sourceLabel(source: string): string {
     case 'HOLDEM_BET': return '德州加注'
     case 'HOLDEM_WIN': return '德州派奖'
     case 'RECHARGE': return '充值到账'
+    case 'DAILY_CHECKIN': return '每日签到'
     case 'REGISTER_BONUS': return '注册赠送'
     case 'ADMIN_ADJUST': return '后台调整'
     default: return source

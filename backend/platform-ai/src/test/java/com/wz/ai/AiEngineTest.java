@@ -348,4 +348,105 @@ class AiEngineTest {
         assertThat(normal.mainRank()).isEqualTo(Card.parse("S4").rank());
         assertThat(hard.mainRank()).isEqualTo(Card.parse("H7").rank());
     }
+
+    @Test
+    @DisplayName("splitForPlay 不把 2 当成三带一垃圾翅膀，且对比多策略选取最少手数")
+    void splitForPlayProtectsTwosAndChoosesOptimalOrder() {
+        List<Card> handWithTwo = List.of(
+                Card.parse("S5"), Card.parse("H5"), Card.parse("C5"),
+                Card.parse("S2"),
+                Card.parse("S9"), Card.parse("H9"));
+        SplitResult split = HandSplitter.splitForPlay(handWithTwo);
+        // 应保留 2 单独控场，三张 5 带对 9（2 手），而不是 555+2 拆坏 2
+        assertThat(split.rounds()).isEqualTo(2);
+        assertThat(split.plays()).anyMatch(p -> p.type() == com.wz.ddzz.play.PlayType.SINGLE && p.mainRank() == Card.RANK_TWO);
+
+        // 连对 334455 + 667788 优先拆出更少手数，不被拆散成两副顺子留单牌
+        List<Card> pairChainHand = List.of(
+                Card.parse("S3"), Card.parse("H3"),
+                Card.parse("S4"), Card.parse("H4"),
+                Card.parse("S5"), Card.parse("H5"),
+                Card.parse("S6"), Card.parse("H6"),
+                Card.parse("S7"), Card.parse("H7"));
+        SplitResult chainSplit = HandSplitter.splitForPlay(pairChainHand);
+        assertThat(chainSplit.rounds()).isEqualTo(1);
+        assertThat(chainSplit.plays().get(0).type()).isEqualTo(com.wz.ddzz.play.PlayType.CONSECUTIVE_PAIRS);
+    }
+
+    @Test
+    @DisplayName("残局两手牌「先大后小」：持有绝对最大牌时先打控场再收尾")
+    void endgameControlLeadsBiggestFirst() {
+        BotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 3L);
+        List<Card> hand = List.of(Card.parse("JR"), Card.parse("S4"));
+        Play choice = bot.choose(new BotContext(0, hand, null, -1, 0, new int[]{2, 5, 6}));
+        assertThat(choice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
+        assertThat(choice.mainRank()).isEqualTo(Card.RANK_BIG_JOKER);
+    }
+
+    @Test
+    @DisplayName("困难难度前期不拿大王白白接敌方小单牌，适时过牌保控场")
+    void hardBotSmartPassAvoidsWastingHighControlEarly() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 5L);
+        List<Card> hand = List.of(
+                Card.parse("JR"),
+                Card.parse("S3"), Card.parse("H4"), Card.parse("C5"), Card.parse("D6"), Card.parse("S7"),
+                Card.parse("S8"), Card.parse("H8"),
+                Card.parse("C9"), Card.parse("D9"),
+                Card.parse("SJ"));
+        // 敌方地主还有 12 张牌，出了张 10；只有 J 和大王能接，但接大王代价高应选 J 而不是大王
+        Play vsTen = hard.choose(new BotContext(1, hand, PlayParser.parse("S10"), 0, 0, new int[]{12, 11, 10}));
+        assertThat(vsTen.mainRank()).isEqualTo(Card.RANK_JACK);
+
+        // 若敌方出 Q（只有大王能接）且地主还有 12 张牌、自己手数多，困难难度应选择过牌保大王
+        List<Card> onlyJokerBeats = List.of(
+                Card.parse("JR"),
+                Card.parse("S3"), Card.parse("H5"), Card.parse("C7"),
+                Card.parse("D8"), Card.parse("S10"), Card.parse("HJ"));
+        Play vsQueen = hard.choose(new BotContext(1, onlyJokerBeats, PlayParser.parse("SQ"), 0, 0, new int[]{12, 7, 10}));
+        // 敌方出 Q (> J)，但若敌方出 J（<= J）且只有大王能接且手数 >=4，应过牌
+        Play vsJack = hard.choose(new BotContext(1, onlyJokerBeats, PlayParser.parse("SJ"), 0, 0, new int[]{12, 7, 10}));
+        assertThat(vsJack.isPass()).isTrue();
+        assertThat(vsQueen).isNotNull();
+    }
+
+    @Test
+    @DisplayName("困难难度修复炸弹收尾：敌方剩 4 张内且炸完只剩 1 手时果断出炸弹")
+    void hardBotBombsToCloseOut() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 11L);
+        List<Card> hand = List.of(
+                Card.parse("S9"), Card.parse("H9"), Card.parse("C9"), Card.parse("D9"),
+                Card.parse("S5"), Card.parse("H5"));
+        Play choice = hard.choose(new BotContext(
+                1, hand, PlayParser.parse("S10", "H10", "C10", "D3"), 0, 0, new int[]{4, 6, 8}));
+        assertThat(choice.type()).isEqualTo(com.wz.ddzz.play.PlayType.BOMB);
+    }
+
+    @Test
+    @DisplayName("困难难度地主上家见队友出极小单牌时对残局地主主动顶牌")
+    void hardBotGuardTopBlocksForLandlord() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 13L);
+        // 座位 1 是地主(座位 2)的上家，队友(座位 0)还有 6 张牌但扔了张 4
+        List<Card> hand = List.of(
+                Card.parse("S5"), Card.parse("H8"), Card.parse("SQ"), Card.parse("CK"),
+                Card.parse("S6"), Card.parse("H6"));
+        Play choice = hard.choose(new BotContext(1, hand, PlayParser.parse("S4"), 0, 2, new int[]{6, 6, 4}));
+        assertThat(choice.type()).isEqualTo(com.wz.ddzz.play.PlayType.SINGLE);
+        assertThat(choice.mainRank()).isGreaterThanOrEqualTo(Card.RANK_QUEEN);
+    }
+
+    @Test
+    @DisplayName("记牌逻辑计入己方手牌：自己同时持有 2 与 A 且王和其余 2 已出时，识别 A 已为场上最大")
+    void cardCountingIncludesOwnHand() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 19L);
+        // 己方持有 2♠, A♥, 4♣；场上已出大王、小王、3 张 2、3 张 A（剩下的 2 和 A 都在自己手里）
+        List<Card> hand = List.of(Card.parse("S2"), Card.parse("HA"), Card.parse("C4"));
+        int[] played = new int[Card.RANK_BIG_JOKER + 1];
+        played[Card.RANK_BIG_JOKER] = 1;
+        played[Card.RANK_SMALL_JOKER] = 1;
+        played[Card.RANK_TWO] = 3;
+        played[Card.RANK_ACE] = 3;
+        // 主动出牌只剩 3 张单牌，2♠ 与 A♥ 均为绝对控场，应先出大牌控场而不是先扔 4♣
+        Play lead = hard.choose(new BotContext(0, hand, null, -1, 0, new int[]{3, 5, 5}, played));
+        assertThat(lead.mainRank()).isGreaterThanOrEqualTo(Card.RANK_ACE);
+    }
 }

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { cast } from '../ambience'
+import { computed } from 'vue'
 import type { SeatView } from '../game'
 import { isBotSeat, ringOffset } from '../utils/tableHelpers'
 
-defineProps<{
+const props = defineProps<{
   seat: SeatView | null
   side: 'left' | 'right' | 'mine'
   acting: boolean
@@ -11,30 +13,61 @@ defineProps<{
   bubble: string
   selfHandCount?: number
   isTrustee?: boolean
+  settleDelta?: number | null
 }>()
+
+const actor = computed(() => props.role === '地主' ? 3 : props.seat?.seat ?? 0)
+const alarmLabel = computed(() => {
+  if (props.side === 'mine' || !props.seat?.occupied) return ''
+  if (props.seat.handSize === 1) return '报单!'
+  if (props.seat.handSize === 2) return '报双!'
+  return ''
+})
+
+const bubbleTone = computed(() => {
+  const b = props.bubble
+  if (!b) return ''
+  if (b === '不出' || b === '不叫') return 'pass'
+  if (b.startsWith('叫 ')) return 'bid'
+  if ([...b].length <= 2) return 'emoji'
+  return ''
+})
 </script>
 
 <template>
   <div
     :class="[
       side === 'mine' ? 'self-seat mine' : `player seat opponent ${side}`,
-      { acting, 'low-cards': side !== 'mine' && !!seat?.occupied && seat.handSize > 0 && seat.handSize <= 3 }
+      {
+        acting,
+        'is-landlord': role === '地主',
+        'low-cards': side !== 'mine' && !!seat?.occupied && seat.handSize > 0 && seat.handSize <= 3
+      }
     ]"
   >
-    <div class="avatar-wrap" :class="{ small: side === 'mine' }">
+    <div class="avatar-wrap" :title="seat?.occupied ? cast[actor] : undefined" :class="{ small: side === 'mine' }">
+      <svg v-if="role === '地主'" class="crown-badge" width="30" height="20" viewBox="0 0 30 20" aria-hidden="true">
+        <path fill="#ffcf6a" stroke="#79451c" d="M4 16 1 4l8 5 6-8 6 8 8-5-3 12Z"/>
+        <path fill="#b4331d" d="m15 6 3 4-3 4-3-4z"/>
+        <path stroke="#ffe9b1" stroke-width="2" d="M4 18h22"/>
+      </svg>
       <svg class="timer-ring" viewBox="0 0 64 64" aria-hidden="true">
         <circle class="ring-bg" cx="32" cy="32" r="29" />
         <circle
           class="ring-fg"
-          :class="{ urgent: remaining <= 3 }"
+          :class="{ urgent: remaining <= 5 }"
           cx="32"
           cy="32"
           r="29"
           :style="{ strokeDashoffset: ringOffset(acting, remaining) }"
         />
       </svg>
-      <span class="avatar">
-        {{ side === 'mine' ? (seat?.nickname ?? '我').slice(0, 1) : seat?.occupied ? (seat.nickname ?? '?').slice(0, 1) : '空' }}
+      <span class="avatar" aria-hidden="true">
+        <i v-if="seat?.occupied" class="portrait" :data-actor="actor" :class="{
+          cheer: (settleDelta ?? 0) > 0,
+          worried: (settleDelta ?? 0) < 0 || (!!alarmLabel && settleDelta == null)
+        }"></i>
+        <template v-else>空</template>
       </span>
       <span v-if="role" class="role" :class="{ landlord: role === '地主' }">{{ role }}</span>
     </div>
@@ -55,12 +88,29 @@ defineProps<{
       <div v-if="side === 'mine'" class="p-count tabular">剩 {{ selfHandCount ?? 0 }} 张</div>
       <div v-else class="p-count tabular">
         <span class="back-stack"><i v-for="n in Math.min(seat?.handSize ?? 0, 3)" :key="n"></i></span>
-        {{ seat?.handSize ?? 0 }} 张
+        <span>{{ seat?.handSize ?? 0 }} 张</span>
+        <span v-if="alarmLabel" class="alarm-badge">{{ alarmLabel }}</span>
       </div>
     </div>
 
     <transition name="fade">
-      <span v-if="bubble" class="bubble" :class="{ 'self-bubble': side === 'mine' }">{{ bubble }}</span>
+      <span
+        v-if="bubble"
+        class="bubble"
+        :class="[{ 'self-bubble': side === 'mine' }, bubbleTone ? `is-${bubbleTone}` : '']"
+      >
+        {{ bubble }}
+      </span>
+    </transition>
+
+    <transition name="delta-pop">
+      <span
+        v-if="settleDelta !== null && settleDelta !== undefined && settleDelta !== 0"
+        class="delta-float tabular"
+        :class="settleDelta > 0 ? 'plus' : 'minus'"
+      >
+        {{ settleDelta > 0 ? '+' : '' }}{{ settleDelta }}
+      </span>
     </transition>
   </div>
 </template>
@@ -72,34 +122,49 @@ defineProps<{
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 9px;
-  padding: 16px 12px;
+  align-self: center;
+  justify-self: center;
+  min-width: 0;
+  width: 100%;
+  max-width: 156px;
+  gap: 12px;
+  padding: 12px 8px;
   border-radius: 22px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.04), rgba(5, 14, 10, 0.42));
-  backdrop-filter: blur(6px);
+  border: 1px solid #d3e4c549;
+  background: linear-gradient(175deg, #082c2dc9, #051f20f2);
+  box-shadow: inset 0 1px #fff0cb26, 0 10px 22px #00131042;
   text-align: center;
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
-.player.left { grid-area: left; }
-.player.right { grid-area: right; }
+.player.left {
+  grid-area: left;
+}
+.player.right {
+  grid-area: right;
+}
 .self-seat {
   grid-area: self;
   flex-direction: row;
   text-align: left;
-  padding: 12px 14px;
+  max-width: none;
+  padding: 12px 8px;
+}
+
+.is-landlord {
+  border-color: rgba(245, 196, 105, 0.34);
+  background: radial-gradient(circle at 50% 0%, rgba(245, 196, 105, 0.12), rgba(14, 24, 18, 0.62));
 }
 
 .acting {
-  border-color: rgba(245, 196, 105, 0.65);
-  background: radial-gradient(circle at 50% 25%, rgba(245, 196, 105, 0.14), rgba(14, 34, 24, 0.72));
-  box-shadow: 0 0 32px rgba(245, 196, 105, 0.25);
+  border-color: rgba(245, 196, 105, 0.78);
+  background: radial-gradient(circle at 50% 25%, rgba(245, 196, 105, 0.18), rgba(14, 34, 24, 0.78));
+  box-shadow: 0 0 34px rgba(245, 196, 105, 0.3), inset 0 0 18px rgba(245, 196, 105, 0.1);
 }
 
 .low-cards:not(.acting) {
-  border-color: rgba(255, 93, 108, 0.45);
-  animation: wz-urgent-pulse 1.8s infinite;
+  border-color: rgba(255, 93, 108, 0.58);
+  animation: wz-urgent-pulse 1.5s infinite;
 }
 
 .low-cards .p-count {
@@ -109,16 +174,39 @@ defineProps<{
 
 .avatar-wrap {
   position: relative;
-  width: 64px;
-  height: 64px;
+  width: 90px;
+  height: 90px;
   display: grid;
   place-items: center;
   flex: none;
 }
 
 .avatar-wrap.small {
-  width: 56px;
-  height: 56px;
+  width: 64px;
+  height: 64px;
+}
+
+.crown-badge {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  font-size: 16px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(245, 196, 105, 0.65));
+  animation: crown-drop 420ms cubic-bezier(0.18, 0.89, 0.32, 1.28) both;
+}
+
+@keyframes crown-drop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(1.4);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
 }
 
 .timer-ring {
@@ -138,54 +226,68 @@ defineProps<{
 .ring-fg {
   fill: none;
   stroke: var(--accent-gold);
-  stroke-width: 3;
+  stroke-width: 3.2;
   stroke-linecap: round;
   stroke-dasharray: 182.2;
+  filter: drop-shadow(0 0 6px rgba(245, 196, 105, 0.55));
   transition: stroke-dashoffset 450ms linear, stroke 150ms ease;
 }
 
 .ring-fg.urgent {
   stroke: var(--accent-loss);
+  filter: drop-shadow(0 0 8px rgba(255, 93, 108, 0.7));
 }
 
 .avatar {
-  width: 44px;
-  height: 44px;
+  width: 83%;
+  height: 83%;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: linear-gradient(145deg, var(--bg-elevated), var(--bg-canvas));
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: linear-gradient(145deg, #1b382c, #0a1712);
   color: var(--text-primary);
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 800;
 }
 
+.avatar { overflow:hidden; }
+.acting .portrait { filter:brightness(1.12); }
+@media (min-width: 861px) and (min-height: 761px) {
+  .player .avatar-wrap { width:122px; height:122px; }
+  .player .avatar { border-radius: 42% 42% 36% 36%; }
+  .player .p-count { font-size:17px; }
+}
 .role {
   position: absolute;
   bottom: -4px;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-win);
-  background: #143d2f;
-  color: var(--accent-win);
-  font-size: 10px;
-  font-weight: 700;
+  background: #115544;
+  color: #c7ffdf;
+  font-size: 12px;
+  font-weight: 800;
 }
 
 .role.landlord {
-  border-color: var(--accent-gold);
-  background: var(--accent-gold);
-  color: var(--text-ink);
+  border-color: var(--accent-gold-hi);
+  background: linear-gradient(180deg, #cd4420, #972411);
+  color: #fff0b9;
+  box-shadow: 0 2px 8px rgba(245, 196, 105, 0.4);
 }
 
 .p-meta {
+  max-width: 100%;
   min-width: 0;
 }
 
 .p-name {
   margin: 0;
-  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 15px;
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -215,10 +317,23 @@ defineProps<{
 .p-count {
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
+  font-weight: 700;
   gap: 5px;
   margin: 0;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 14px;
+}
+
+.alarm-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff4d5e, #d92638);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  box-shadow: 0 0 10px rgba(255, 77, 94, 0.65);
+  animation: wz-pulse-dot 1s infinite;
 }
 
 .back-stack {
@@ -230,31 +345,86 @@ defineProps<{
   width: 7px;
   height: 11px;
   border-radius: 2px;
-  background: var(--accent-gold-hi);
-  opacity: 0.7;
+  background: linear-gradient(160deg, #ffe3a3, #c8913a);
+  opacity: 0.8;
 }
 
 .bubble {
   position: absolute;
-  top: -12px;
-  z-index: 4;
-  max-width: 170px;
-  padding: 5px 10px;
+  top: -14px;
+  z-index: 6;
+  max-width: 176px;
+  padding: 5px 12px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-gold);
-  background: rgba(17, 24, 32, 0.96);
+  background: rgba(17, 26, 22, 0.96);
   color: var(--accent-gold-hi);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.bubble.is-pass {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(15, 22, 26, 0.9);
+  color: var(--text-secondary);
+}
+
+.bubble.is-bid {
+  border-color: var(--accent-gold-hi);
+  background: linear-gradient(180deg, rgba(64, 42, 12, 0.96), rgba(30, 20, 8, 0.96));
+  color: #fff0c2;
+  box-shadow: 0 0 18px rgba(245, 196, 105, 0.35);
+}
+
+.bubble.is-emoji {
+  padding: 4px 10px;
+  font-size: 20px;
+  line-height: 1.1;
 }
 
 .self-bubble {
   top: -28px;
   left: 14px;
+}
+
+.delta-float {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  z-index: 8;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 900;
+  pointer-events: none;
+  animation: delta-rise 500ms cubic-bezier(0.2, 0.85, 0.25, 1.2) both;
+}
+
+.delta-float.plus {
+  background: rgba(46, 229, 157, 0.18);
+  border: 1px solid rgba(46, 229, 157, 0.55);
+  color: #7ef0b4;
+}
+
+.delta-float.minus {
+  background: rgba(255, 93, 108, 0.18);
+  border: 1px solid rgba(255, 93, 108, 0.55);
+  color: #ff9ba4;
+}
+
+@keyframes delta-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .fade-enter-active,
@@ -265,12 +435,57 @@ defineProps<{
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(4px) scale(0.94);
 }
 
+.delta-pop-enter-active,
+.delta-pop-leave-active {
+  transition: opacity 220ms ease;
+}
+.delta-pop-enter-from,
+.delta-pop-leave-to {
+  opacity: 0;
+}
+
+@media (min-width: 861px) and (max-height: 760px) {
+  .player { padding: 7px; gap: 7px; }
+  .avatar-wrap { width: 76px; height: 76px; }
+}
 @media (max-width: 860px) {
-  .self-seat {
-    display: none;
+  .player, .self-seat {
+    flex-direction: row;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 5px;
+    max-width: 242px;
+    border-radius: 14px;
+    text-align: left;
   }
+  .avatar-wrap { width: clamp(48px, 14vw, 64px); height: auto; aspect-ratio: 1; }
+  .crown-badge { width: 20px; top: -9px; }
+  .role { font-size: 10px; padding: 0 5px; }
+  .p-name, .p-count { font-size: 12px; }
+  .p-score { margin: 0; font-size: 11px; }
+  .back-stack { display: none; }
+  .self-seat { max-width: 290px; padding: 2px 8px; }
+  .self-seat .avatar-wrap { display: flex; width: auto; height: 30px; aspect-ratio: auto; gap: 4px; }
+  .self-seat .crown-badge { display: none; }
+  .self-seat .role { position: static; white-space: nowrap; font-size: 11px; }
+  .self-seat .avatar { flex: none; width: 26px; height: 26px; }
+  .self-seat .timer-ring { width: 30px; left: -2px; }
+  .self-seat .p-meta { display: flex; gap: 7px; align-items: center; }
+  .self-seat .p-name { max-width: 90px; }
+  .self-seat .p-score { white-space: nowrap; }
+}
+@media (max-width: 375px) {
+  .player { gap: 4px; }
+  .alarm-badge { padding: 0 3px; }
+}
+@media (max-width: 540px) and (max-height: 740px) {
+  .player { padding: 5px; }
+  .player .p-meta { line-height: 1.18; }
+  .player .avatar-wrap { width: 44px; }
+  .self-seat { padding: 0 6px; }
+  .bubble { top: 1px; max-width: 100%; }
 }
 </style>

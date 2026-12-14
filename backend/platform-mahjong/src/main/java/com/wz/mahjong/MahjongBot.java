@@ -15,6 +15,9 @@ public final class MahjongBot {
         if (state.canZimo(seat)) {
             return new TurnDecision("ZIMO", -1);
         }
+        if (state.easyBots()) {
+            return new TurnDecision("DISCARD", state.firstAutoDiscardTile(seat));
+        }
         List<Integer> kongs = state.legalTurnKongs(seat);
         if (!kongs.isEmpty()) {
             return new TurnDecision("KONG", kongs.get(0));
@@ -56,6 +59,7 @@ public final class MahjongBot {
         if (allowed.contains("HU")) {
             return "HU";
         }
+        if (state.easyBots()) return "PASS";
         if (allowed.contains("KONG")) {
             return "KONG";
         }

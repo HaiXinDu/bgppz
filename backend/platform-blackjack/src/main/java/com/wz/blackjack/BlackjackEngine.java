@@ -3,6 +3,7 @@ package com.wz.blackjack;
 import com.wz.common.crypto.ProvableRandom;
 
 import java.util.ArrayList;
+import com.wz.score.game.rules.RoundRules;
 import java.util.List;
 
 /**
@@ -64,13 +65,24 @@ public class BlackjackEngine {
     }
 
     public boolean shouldDealerHit(List<String> dealerCards) {
-        return evaluate(dealerCards).total() < 17;
+        return shouldDealerHit(dealerCards, RoundRules.builtIn(5).current("blackjack", 0));
+    }
+
+    public boolean shouldDealerHit(List<String> dealerCards, RoundRules.Snapshot rules) {
+        HandEval value = evaluate(dealerCards);
+        return value.total() < 17 || (value.total() == 17 && value.soft()
+                && "HIT".equals(rules.values().required("dealerSoft17").asText()));
     }
 
     /**
      * 起手双方各自 2 张牌时检查是否有天胡（BlackJack）。若双方皆非 BlackJack 则返回 null，进入玩家回合。
      */
     public OutcomeResult resolveNatural(int betAmount, List<String> playerCards, List<String> dealerCards) {
+        return resolveNatural(betAmount, playerCards, dealerCards, RoundRules.builtIn(5).current("blackjack", 0));
+    }
+
+    public OutcomeResult resolveNatural(int betAmount, List<String> playerCards, List<String> dealerCards,
+                                        RoundRules.Snapshot rules) {
         HandEval player = evaluate(playerCards);
         HandEval dealer = evaluate(dealerCards);
         if (!player.blackjack() && !dealer.blackjack()) {
@@ -80,7 +92,8 @@ public class BlackjackEngine {
             return new OutcomeResult("PUSH", betAmount);
         }
         if (player.blackjack()) {
-            int payout = betAmount + (betAmount * 3) / 2;
+            long profit = (long) betAmount * rules.number("blackjackProfitNumerator") / rules.number("blackjackProfitDenominator");
+            int payout = (int) Math.min(Integer.MAX_VALUE, betAmount + profit);
             return new OutcomeResult("BLACKJACK", payout);
         }
         return new OutcomeResult("LOSE", 0);
@@ -90,13 +103,18 @@ public class BlackjackEngine {
      * 常规比牌结算（含爆牌判断）。
      */
     public OutcomeResult resolveFinal(int betAmount, List<String> playerCards, List<String> dealerCards) {
+        return resolveFinal(betAmount, playerCards, dealerCards, RoundRules.builtIn(5).current("blackjack", 0));
+    }
+
+    public OutcomeResult resolveFinal(int betAmount, List<String> playerCards, List<String> dealerCards,
+                                        RoundRules.Snapshot rules) {
         HandEval player = evaluate(playerCards);
         if (player.bust()) {
             return new OutcomeResult("BUST", 0);
         }
         HandEval dealer = evaluate(dealerCards);
         if (dealer.bust() || player.total() > dealer.total()) {
-            return new OutcomeResult("WIN", betAmount * 2);
+            return new OutcomeResult("WIN", (int) Math.min(Integer.MAX_VALUE, (long) betAmount * rules.number("winReturn")));
         }
         if (player.total() == dealer.total()) {
             return new OutcomeResult("PUSH", betAmount);

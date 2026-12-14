@@ -69,12 +69,18 @@ public class HoldemEngine {
                                     List<String> communityCards,
                                     int potBefore,
                                     int betAmount) {
+        return shouldDealerCall(serverSeedHex, street, deck, dealerCards, communityCards, potBefore, betAmount, 0);
+    }
+
+    public boolean shouldDealerCall(String serverSeedHex, String street, List<String> deck,
+                                    List<String> dealerCards, List<String> communityCards, int potBefore,
+                                    int betAmount, int offsetBps) {
         if (betAmount <= 0) {
             return true;
         }
         long potAfterCall = (long) potBefore + (long) betAmount * 2L;
         double requiredEquity = betAmount / (double) potAfterCall;
-        return estimateEquity(serverSeedHex, street, deck, dealerCards, communityCards) >= requiredEquity;
+        return estimateEquity(serverSeedHex, street, deck, dealerCards, communityCards) + offsetBps / 10_000.0 >= requiredEquity;
     }
 
     /**

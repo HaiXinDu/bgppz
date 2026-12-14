@@ -52,6 +52,7 @@ public class AuthFilter extends OncePerRequestFilter {
                 || under(path, "/api/leaderboard/me")
                 || under(path, "/api/auth/me")
                 || under(path, "/api/wallet")
+                || path.equals("/api/lobby/presence")
                 || (under(path, "/api/slot") && !path.equals("/api/slot/config"))
                 || (under(path, "/api/lottery")
                         && !path.equals("/api/lottery/config")

@@ -159,7 +159,7 @@ async function loadInitial() {
 }
 
 async function spin() {
-  if (!ensureGameAuth(router, '/games/slot')) return
+  if (!ensureGameAuth(router)) return
   if (spinning.value || !config.value?.enabled) return
 
   error.value = ''
@@ -217,7 +217,7 @@ onUnmounted(clearTimers)
 <template>
   <GameShell
     title="幸运老虎机"
-    :subtitle="`五线 3×3 奖池 · 理论返奖率 ${config?.theoreticalRtp ?? 94}% · 限额 ${config?.minBet ?? 5}–${config?.maxBet ?? 1000} 蛙币`"
+    :subtitle="`五线 3×3 · 封顶前理论返奖率 ${config?.theoreticalRtp ?? '—'}% · 限额 ${config?.minBet ?? 5}–${config?.maxBet ?? 1000} 蛙币`"
     icon="slot"
     max-width="860px"
     :enabled="config?.enabled ?? true"

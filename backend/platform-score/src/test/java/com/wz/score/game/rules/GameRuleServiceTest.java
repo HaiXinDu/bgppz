@@ -66,8 +66,28 @@ class GameRuleServiceTest {
     }
 
     @Test
+    void newRulesDoNotChangeAnExistingHand() {
+        jdbc.execute("""
+                CREATE TABLE game_round_rule(game_code VARCHAR(32), round_id BIGINT, version_no INT,
+                    rules_hash CHAR(64), rules_json VARCHAR(10000), max_payout INT, created_at TIMESTAMP,
+                    PRIMARY KEY(game_code, round_id))
+                """);
+        var rules = new JdbcRoundRules(jdbc, mapper, context.getBean(ObservingRepository.class), 4);
+        rules.start("holdem", 42L, 700);
+        var draft = defaults("holdem");
+        draft.put("rakeBps", 123);
+        service.saveDraft("holdem", 0, draft, "admin");
+        service.publish("holdem", 1, 0, "new", "admin");
+        assertEquals(123, rules.start("holdem", 43L, 800).number("rakeBps"));
+        assertEquals(400, rules.forRound("holdem", 42L, 1000).number("rakeBps"));
+        assertEquals(700, rules.forRound("holdem", 42L, 1000).maxPayout());
+        jdbc.update("UPDATE game_round_rule SET rules_hash = 'bad' WHERE round_id = 43");
+        assertThrows(IllegalStateException.class, () -> rules.forRound("holdem", 43L, 900));
+    }
+
+    @Test
     void publishesDetectsRevisionConflictsAndRollbackCreatesNewVersion() throws Exception {
-        assertFalse(service.get("holdem").runtimeIntegrated());
+        assertTrue(service.get("holdem").runtimeIntegrated());
         assertNull(service.get("holdem").draft());
         Map<String, Object> first = defaults("holdem");
         service.saveDraft("holdem", 0, first, "admin#1");

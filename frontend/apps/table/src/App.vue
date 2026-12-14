@@ -5,10 +5,12 @@ import ActionBar from './components/ActionBar.vue'
 import CenterStage from './components/CenterStage.vue'
 import ChatPanel from './components/ChatPanel.vue'
 import CounterPanel from './components/CounterPanel.vue'
+import Scenery from './components/Scenery.vue'
 import HandFan from './components/HandFan.vue'
 import SeatPanel from './components/SeatPanel.vue'
 import SettleModal from './components/SettleModal.vue'
 import StatusOverlay from './components/StatusOverlay.vue'
+import TableEffects from './components/TableEffects.vue'
 import TableHud from './components/TableHud.vue'
 import TableTopline from './components/TableTopline.vue'
 import VerifyDealModal from './components/VerifyDealModal.vue'
@@ -34,7 +36,7 @@ import {
   type SeatView
 } from './game'
 import { soundMuted, toggleSound } from './sound'
-import { PLAY_TYPE_LABEL, RANK_ROWS, sortHand } from './utils/tableHelpers'
+import { cardValue, canBeatPlay, PLAY_TYPE_LABEL, RANK_ROWS, sortHand } from './utils/tableHelpers'
 import { verifyTableDeal, type DealVerificationReport } from './verifyDeal'
 
 const tick = ref(Date.now())
@@ -55,6 +57,12 @@ const canReady = computed(() => ['WAITING', 'SETTLE', 'REDEAL'].includes(phase.v
 const waitingForBid = computed(() => phase.value === 'BIDDING' && myTurn.value)
 const waitingForPlay = computed(() => phase.value === 'PLAYING' && myTurn.value)
 const lastPlay = computed(() => view.value?.lastPlay ?? [])
+const effectiveLastPlay = computed(() =>
+  view.value?.lastPlaySeat === game.seat ? [] : lastPlay.value
+)
+const canPlaySelected = computed(
+  () => phase.value === 'PLAYING' && game.selected.length > 0 && canBeatPlay(game.selected, effectiveLastPlay.value)
+)
 const bottomCards = computed(() => view.value?.bottomCards ?? [])
 const bombCount = computed(() => view.value?.bombCount ?? 0)
 const highestBid = computed(() => {
@@ -73,6 +81,24 @@ const leftSeat = computed<SeatView | null>(() => {
 const rightSeat = computed<SeatView | null>(() => {
   if (game.seat < 0) return null
   return view.value?.seats[(game.seat + 2) % 3] ?? null
+})
+
+const lastPlayFrom = computed<'left' | 'right' | 'mine' | ''>(() => {
+  const seat = view.value?.lastPlaySeat ?? -1
+  if (seat < 0 || !lastPlay.value.length) return ''
+  if (seat === game.seat) return 'mine'
+  if (seat === leftSeat.value?.seat) return 'left'
+  if (seat === rightSeat.value?.seat) return 'right'
+  return ''
+})
+
+const lastPlayKey = computed(() => {
+  const actions = view.value?.actions ?? []
+  let playCount = 0
+  for (const a of actions) {
+    if (a.type === 'PLAY') playCount += 1
+  }
+  return `${view.value?.handId ?? ''}:${playCount}:${lastPlay.value.join(',')}`
 })
 
 const remaining = computed(() => {
@@ -101,7 +127,20 @@ const counterRows = computed(() => {
   return RANK_ROWS.map((row) => ({ ...row, left: left[row.key] }))
 })
 
-const sortedHand = computed(() => sortHand(game.hand))
+const grouped = ref(false)
+function clearOnBlank(event: MouseEvent) {
+  if (!(event.target as Element).closest('button, .hand, .tbl-modal, input, .player, .self-seat')) game.selected = []
+}
+const sortedHand = computed(() => {
+  const hand = sortHand(game.hand)
+  if (!grouped.value) return hand
+  const sizes = new Map<number, number>()
+  for (const card of hand) {
+    const rank = cardValue(card)
+    sizes.set(rank, (sizes.get(rank) ?? 0) + 1)
+  }
+  return hand.sort((a, b) => sizes.get(cardValue(b))! - sizes.get(cardValue(a))!)
+})
 
 function isActing(seat: number | null | undefined): boolean {
   return seat !== null && seat !== undefined && view.value?.currentSeat === seat
@@ -118,6 +157,11 @@ function roleOf(seat: number | null | undefined): '地主' | '农民' | '' {
   if ((view.value?.landlordSeat ?? -1) < 0) return ''
   if (view.value?.landlordSeat === seat) return '地主'
   return view.value?.seats[seat]?.occupied ? '农民' : ''
+}
+
+function settleDeltaOf(seat: number | null | undefined): number | null {
+  if (phase.value !== 'SETTLE' || seat === null || seat === undefined || seat < 0) return null
+  return view.value?.deltas?.[seat] ?? null
 }
 
 function lastActionOf(seat: number | null | undefined): ActionView | undefined {
@@ -211,7 +255,7 @@ const verifyReport = computed<DealVerificationReport | null>(() => {
   return verifyTableDeal(view.value, lockedCommit.value)
 })
 
-const { announce, bombShake } = useTableAudio({
+const { activeEffect, shakeLevel, dealWave } = useTableAudio({
   view,
   phase,
   myTurn,
@@ -294,8 +338,33 @@ function leave() {
   leaveTable()
 }
 
+function onKeydown(event: KeyboardEvent) {
+  const target = event.target as HTMLElement | null
+  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+  if (showResult.value || showVerify.value || document.querySelector('dialog[open]')) return
+
+  if (event.key === 'Escape' && game.selected.length > 0) {
+    event.preventDefault()
+    game.selected = []
+    return
+  }
+  if (!canAct()) return
+
+  if ((event.key === 'Enter' || event.key === ' ') && canPlaySelected.value) {
+    event.preventDefault()
+    playSelected()
+  } else if ((event.key === 'h' || event.key === 'H') && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault()
+    requestHint()
+  } else if ((event.key === 'p' || event.key === 'P') && effectiveLastPlay.value.length > 0 && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault()
+    pass()
+  }
+}
+
 onMounted(async () => {
   timer = window.setInterval(() => (tick.value = Date.now()), 500)
+  window.addEventListener('keydown', onKeydown)
   if (!game.authenticated) return
   try {
     await connect()
@@ -306,6 +375,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (timer) window.clearInterval(timer)
+  window.removeEventListener('keydown', onKeydown)
   disconnect()
 })
 </script>
@@ -315,7 +385,6 @@ onUnmounted(() => {
     <TableHud
       :room-code="view?.roomCode ?? ''"
       :connected="game.connected"
-      :base-score="baseScore"
       :coin="game.coin"
       :practice="!!view?.practice"
       :phase="phase"
@@ -326,115 +395,126 @@ onUnmounted(() => {
       @show-result="resultHidden = false"
       @show-verify="showVerify = true"
       @toggle-sound="toggleSound"
-      @toggle-counter="showCounter = !showCounter"
       @leave="leave"
     />
 
     <div v-if="game.reconnecting" class="banner" role="status">连接已断开，正在自动重连…</div>
 
     <div class="arena-rail">
-      <section class="arena" :class="{ 'bomb-shake': bombShake }">
-        <div class="arena-watermark" aria-hidden="true">
-          <span class="wm-spade">♠</span>
-          <span class="wm-text">拾光牌桌 · VIP CARD ROOM</span>
-        </div>
+      <section
+        class="arena"
+        @dblclick="clearOnBlank"
+        :class="{
+          'bomb-shake': shakeLevel === 'bomb',
+          'rocket-shake': shakeLevel === 'rocket',
+          'my-turn-glow': myTurn && (phase === 'BIDDING' || phase === 'PLAYING'),
+          'urgent-glow': myTurn && (phase === 'BIDDING' || phase === 'PLAYING') && remaining > 0 && remaining <= 4
+        }"
+      >
+        <Scenery />
+        <TableEffects :effect="activeEffect" />
 
-      <transition name="announce">
-        <div v-if="announce" class="play-announce" aria-live="polite">{{ announce }}</div>
-      </transition>
+        <TableTopline
+          :bottom-cards="bottomCards"
+          :phase="phase"
+          :base-score="baseScore"
+          :multiplier="multiplier"
+          :bomb-count="bombCount"
+          :spring-tag="springTag"
+          :seed-commit="view?.seedCommit"
+          :has-server-seed="!!view?.serverSeed"
+          @show-verify="showVerify = true"
+          @copy-commit="copyCommit"
+        />
 
-      <TableTopline
-        :bottom-cards="bottomCards"
-        :phase="phase"
-        :base-score="baseScore"
-        :multiplier="multiplier"
-        :bomb-count="bombCount"
-        :spring-tag="springTag"
-        :seed-commit="view?.seedCommit"
-        :has-server-seed="!!view?.serverSeed"
-        @show-verify="showVerify = true"
-        @copy-commit="copyCommit"
-      />
+        <SeatPanel
+          :seat="leftSeat"
+          side="left"
+          :acting="isActing(leftSeat?.seat)"
+          :remaining="remaining"
+          :role="roleOf(leftSeat?.seat)"
+          :bubble="bubbleOf(leftSeat?.seat)"
+          :settle-delta="settleDeltaOf(leftSeat?.seat)"
+        />
 
-      <SeatPanel
-        :seat="leftSeat"
-        side="left"
-        :acting="isActing(leftSeat?.seat)"
-        :remaining="remaining"
-        :role="roleOf(leftSeat?.seat)"
-        :bubble="bubbleOf(leftSeat?.seat)"
-      />
+        <SeatPanel
+          :seat="rightSeat"
+          side="right"
+          :acting="isActing(rightSeat?.seat)"
+          :remaining="remaining"
+          :role="roleOf(rightSeat?.seat)"
+          :bubble="bubbleOf(rightSeat?.seat)"
+          :settle-delta="settleDeltaOf(rightSeat?.seat)"
+        />
 
-      <SeatPanel
-        :seat="rightSeat"
-        side="right"
-        :acting="isActing(rightSeat?.seat)"
-        :remaining="remaining"
-        :role="roleOf(rightSeat?.seat)"
-        :bubble="bubbleOf(rightSeat?.seat)"
-      />
+        <CenterStage
+          :phase="phase"
+          :reveal-rows="revealRows"
+          :last-play="lastPlay"
+          :last-play-owner="seatName(view?.lastPlaySeat)"
+          :last-play-from="lastPlayFrom"
+          :last-play-key="lastPlayKey"
+          :play-type-label="playTypeLabel"
+          :stage-hint="stageHint"
+          :waiting-for-play="waitingForPlay"
+          :remaining="remaining"
+          :current-actor-name="seatName(view?.currentSeat)"
+        />
 
-      <CenterStage
-        :phase="phase"
-        :reveal-rows="revealRows"
-        :last-play="lastPlay"
-        :last-play-owner="seatName(view?.lastPlaySeat)"
-        :play-type-label="playTypeLabel"
-        :stage-hint="stageHint"
-        :waiting-for-play="waitingForPlay"
-        :remaining="remaining"
-        :current-actor-name="seatName(view?.currentSeat)"
-      />
+        <SeatPanel
+          :seat="me"
+          side="mine"
+          :acting="isActing(game.seat)"
+          :remaining="remaining"
+          :role="roleOf(game.seat)"
+          :bubble="bubbleOf(game.seat)"
+          :self-hand-count="game.hand.length"
+          :is-trustee="isTrustee"
+          :settle-delta="settleDeltaOf(game.seat)"
+        />
 
-      <SeatPanel
-        :seat="me"
-        side="mine"
-        :acting="isActing(game.seat)"
-        :remaining="remaining"
-        :role="roleOf(game.seat)"
-        :bubble="bubbleOf(game.seat)"
-        :self-hand-count="game.hand.length"
-        :is-trustee="isTrustee"
-      />
+        <HandFan
+          :hand="sortedHand"
+          :last-play="effectiveLastPlay"
+          :selected="game.selected"
+          :phase="phase"
+          :is-landlord="isLandlord && phase === 'PLAYING'"
+          :deal-wave="dealWave"
+          :can-act-now="canAct()"
+          :can-play-selected="canPlaySelected"
+          :has-last-play="!!effectiveLastPlay.length"
+        />
 
-      <HandFan
-        :hand="sortedHand"
-        :selected="game.selected"
-        :phase="phase"
-        :waiting-text="waitingText"
-      />
+        <ActionBar
+          :phase="phase"
+          :grouped="grouped"
+          @sort="grouped = !grouped"
+          :can-ready="canReady"
+          :is-ready="!!me?.ready"
+          :is-trustee="isTrustee"
+          :waiting-for-bid="waitingForBid"
+          :can-act-now="canAct()"
+          :selected-count="game.selected.length"
+          :can-play-selected="canPlaySelected"
+          :has-last-play="!!effectiveLastPlay.length"
+          :highest-bid="highestBid"
+          :current-actor-name="seatName(view?.currentSeat)"
+          :remaining="remaining"
+          @toggle-counter="showCounter = !showCounter"
+          @toggle-chat="showChat = !showChat"
+          @ask-trustee="askTrustee"
+          @toggle-ready="toggleReady"
+          @cancel-trustee="cancelTrustee"
+          @bid="bid"
+          @clear-selection="game.selected = []"
+          @request-hint="requestHint"
+          @pass="pass"
+          @play-selected="playSelected"
+        />
 
-      <ActionBar
-        :phase="phase"
-        :can-ready="canReady"
-        :is-ready="!!me?.ready"
-        :is-trustee="isTrustee"
-        :waiting-for-bid="waitingForBid"
-        :can-act-now="canAct()"
-        :selected-count="game.selected.length"
-        :has-last-play="!!lastPlay.length"
-        :highest-bid="highestBid"
-        :current-actor-name="seatName(view?.currentSeat)"
-        :remaining="remaining"
-        @toggle-counter="showCounter = !showCounter"
-        @toggle-chat="showChat = !showChat"
-        @ask-trustee="askTrustee"
-        @toggle-ready="toggleReady"
-        @cancel-trustee="cancelTrustee"
-        @bid="bid"
-        @clear-selection="game.selected = []"
-        @request-hint="requestHint"
-        @pass="pass"
-        @play-selected="playSelected"
-      />
+        <CounterPanel :open="showCounter" :rows="counterRows" @close="showCounter = false" />
+        <ChatPanel :open="showChat" @close="showChat = false" @say="say" />
 
-      <CounterPanel :open="showCounter" :rows="counterRows" @close="showCounter = false" />
-      <ChatPanel :open="showChat" @close="showChat = false" @say="say" />
-
-      <div v-if="phase === 'WAITING'" class="waiting-note">
-        <span class="pulse-dot"></span>
-        {{ waitingText }}
-      </div>
       </section>
     </div>
 
@@ -493,156 +573,143 @@ onUnmounted(() => {
 .arena-rail {
   flex: 1;
   display: flex;
-  padding: 10px;
-  border-radius: 36px;
-  border: 1px solid rgba(245, 196, 105, 0.24);
-  background: linear-gradient(155deg, #43271a 0%, #24130b 48%, #150b07 100%);
+  min-width: 0;
+  padding: 5px;
+  border-radius: 28px;
+  border: 1px solid rgba(245, 196, 105, 0.3);
+  background:
+    radial-gradient(600px 180px at 50% 0%, rgba(245, 196, 105, 0.14), transparent 72%),
+    linear-gradient(155deg, #845a34, #37201a 22%, #372016 70%, #99663d);
   box-shadow:
-    inset 0 2px 3px rgba(255, 224, 178, 0.14),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.72),
-    0 24px 56px rgba(0, 0, 0, 0.65);
+    inset 0 2px 4px rgba(255, 224, 178, 0.18),
+    inset 0 -3px 10px rgba(0, 0, 0, 0.78),
+    0 26px 60px rgba(0, 0, 0, 0.68);
 }
 
 .arena {
   position: relative;
   flex: 1;
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr) 184px;
-  grid-template-rows: auto minmax(180px, 1fr) auto auto;
+  min-width: 0;
+  --seat-width: clamp(150px, 14vw, 182px);
+  grid-template-columns: var(--seat-width) minmax(0, 1fr) var(--seat-width);
+  grid-template-rows: auto minmax(182px, 1fr) auto auto;
   grid-template-areas:
     'top top top'
     'left center right'
     'self hand hand'
     'bar bar bar';
-  gap: 14px;
-  padding: 20px 24px 18px;
-  border-radius: 28px;
-  border: 1px solid rgba(245, 196, 105, 0.28);
-  background:
-    radial-gradient(680px 360px at 50% 40%, rgba(42, 184, 122, 0.24), transparent 68%),
-    radial-gradient(1100px 600px at 50% 50%, rgba(16, 74, 49, 0.6), transparent 82%),
-    repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.012) 0 1px, transparent 1px 4px),
-    linear-gradient(168deg, #0c2b1e 0%, #071710 100%);
+  gap: 8px 14px;
+  padding: 16px 24px;
+  border-radius: 23px;
+  border: 1px solid rgba(245, 196, 105, 0.32);
+  background: #042925;
   box-shadow:
-    inset 0 0 0 1px rgba(245, 196, 105, 0.1),
-    inset 0 26px 68px rgba(0, 0, 0, 0.45);
+    inset 0 0 0 1px rgba(245, 196, 105, 0.12),
+    inset 0 28px 72px rgba(0, 0, 0, 0.48);
   overflow: hidden;
+  transition: box-shadow 260ms ease, border-color 260ms ease;
 }
 
 .arena::before {
   content: '';
   position: absolute;
-  inset: 12px;
-  border-radius: 20px;
-  border: 1px solid rgba(245, 196, 105, 0.12);
+  inset: 7px;
+  border-radius: 17px;
+  border: 1px solid rgba(245, 196, 105, 0.14);
   pointer-events: none;
+}
+
+.arena.my-turn-glow {
+  border-color: rgba(245, 196, 105, 0.56);
+  box-shadow:
+    inset 0 0 38px rgba(245, 196, 105, 0.14),
+    inset 0 0 0 1px rgba(255, 227, 163, 0.24),
+    inset 0 28px 72px rgba(0, 0, 0, 0.42);
+}
+
+.arena.urgent-glow {
+  border-color: rgba(255, 93, 108, 0.72);
+  box-shadow:
+    inset 0 0 46px rgba(255, 93, 108, 0.2),
+    inset 0 0 0 1px rgba(255, 130, 140, 0.35),
+    inset 0 28px 72px rgba(0, 0, 0, 0.44);
 }
 
 .arena.bomb-shake {
-  animation: wz-shake 400ms ease-in-out;
+  animation: wz-shake 420ms ease-in-out;
 }
 
-.arena-watermark {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: rgba(245, 196, 105, 0.045);
-  pointer-events: none;
-  user-select: none;
+.arena.rocket-shake {
+  animation: wz-rocket-shake 600ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
 
-.wm-spade {
-  font-size: 148px;
-  line-height: 0.9;
+@keyframes wz-rocket-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  12% {
+    transform: translate3d(-9px, 4px, 0) rotate(-0.35deg);
+  }
+  26% {
+    transform: translate3d(9px, -4px, 0) rotate(0.35deg);
+  }
+  42% {
+    transform: translate3d(-7px, -3px, 0) rotate(-0.2deg);
+  }
+  58% {
+    transform: translate3d(7px, 3px, 0) rotate(0.2deg);
+  }
+  74% {
+    transform: translate3d(-4px, 1px, 0);
+  }
+  88% {
+    transform: translate3d(3px, -1px, 0);
+  }
 }
 
-.wm-text {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.36em;
+.arena > :not(.scenery, .fx-layer) { isolation: isolate; }
+.arena::before { z-index: 1; border: 2px solid #a9efd34d; box-shadow: inset 0 0 7px #51e0be40; }
+.arena-rail {
+  background: repeating-linear-gradient(172deg,#481d0f22 0 2px,transparent 3px 7px),
+    linear-gradient(148deg,#b97a40,#433125 25%,#17524b 60%,#8d5325);
 }
 
-.play-announce {
-  position: absolute;
-  top: 42%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 30;
-  padding: 12px 32px;
-  border-radius: var(--radius-pill);
-  border: 1.5px solid var(--accent-gold-hi);
-  background: radial-gradient(circle, rgba(24, 18, 10, 0.96), rgba(9, 13, 17, 0.94));
-  color: var(--accent-gold-hi);
-  font-size: 28px;
-  font-weight: 900;
-  letter-spacing: 0.1em;
-  text-shadow: 0 2px 14px rgba(245, 196, 105, 0.55);
-  box-shadow: 0 0 42px rgba(245, 196, 105, 0.36), 0 16px 40px rgba(0, 0, 0, 0.65);
-  animation: wz-win-burst 1s ease;
-  pointer-events: none;
-}
-
-.waiting-note {
-  position: absolute;
-  left: 50%;
-  bottom: 72px;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-win);
-  background: rgba(9, 13, 17, 0.78);
-  color: var(--accent-win);
-  font-size: 12px;
-}
-
-.pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent-win);
-  animation: wz-pulse-dot 1.8s infinite;
-}
-
-.announce-enter-active,
-.announce-leave-active {
-  transition: opacity 200ms ease, transform 200ms var(--ease-snappy);
-}
-
-.announce-enter-from,
-.announce-leave-to {
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.85);
+@media (min-width: 861px) and (max-height: 760px) {
+  .arena { padding: 12px 18px; gap: 4px 12px; }
 }
 
 @media (max-width: 860px) {
   .arena-rail {
-    padding: 5px;
-    border-radius: 24px;
+    padding: 3px;
+    border-radius: 18px;
   }
 
   .arena {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto auto auto auto auto;
+    grid-template-rows: auto auto minmax(120px, 1fr) auto auto auto;
     grid-template-areas:
       'top top'
       'left right'
       'center center'
+      'self self'
       'hand hand'
       'bar bar';
-    padding: 14px 12px;
-    border-radius: 20px;
+    padding: 10px;
+    gap: 6px;
+    border-radius: 15px;
+
   }
 
   .arena::before {
-    inset: 8px;
-    border-radius: 14px;
+    inset: 4px;
+    border-radius: 11px;
   }
 }
+@media (max-width: 540px) and (max-height: 760px) {
+  .arena { padding: 7px 9px; gap: 4px; grid-template-rows: auto auto minmax(106px, 1fr) auto auto auto; }
+}
 </style>
+
+<style src="./styles/landscape.css"></style>

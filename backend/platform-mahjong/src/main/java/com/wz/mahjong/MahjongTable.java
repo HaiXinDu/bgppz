@@ -20,7 +20,12 @@ public final class MahjongTable {
     private volatile boolean settledPersisted;
     private volatile long lastActiveAtMs;
 
-    public MahjongTable(long id, String roomCode, int baseScore, boolean matchable, boolean practice) {
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public MahjongTable(@com.fasterxml.jackson.annotation.JsonProperty("id") long id,
+                        @com.fasterxml.jackson.annotation.JsonProperty("roomCode") String roomCode,
+                        @com.fasterxml.jackson.annotation.JsonProperty("baseScore") int baseScore,
+                        @com.fasterxml.jackson.annotation.JsonProperty("matchable") boolean matchable,
+                        @com.fasterxml.jackson.annotation.JsonProperty("practice") boolean practice) {
         this.id = id;
         this.roomCode = roomCode;
         this.baseScore = baseScore;

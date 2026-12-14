@@ -3,6 +3,7 @@ package com.wz.baccarat;
 import com.wz.common.crypto.ProvableRandom;
 
 import java.util.ArrayList;
+import com.wz.score.game.rules.RoundRules;
 import java.util.List;
 
 /**
@@ -100,42 +101,51 @@ public class BaccaratEngine {
     }
 
     public SettledBet settleBet(BaccaratBetType type, int betAmount, DealResult deal) {
+        return settleBet(type, betAmount, deal, RoundRules.builtIn(5).current("baccarat", 0));
+    }
+
+    private int returned(int amount, RoundRules.Snapshot rules, String key) {
+        return rules.values().required(key).decimalValue().multiply(java.math.BigDecimal.valueOf(amount))
+                .min(java.math.BigDecimal.valueOf(Integer.MAX_VALUE)).intValue();
+    }
+
+    public SettledBet settleBet(BaccaratBetType type, int betAmount, DealResult deal, RoundRules.Snapshot rules) {
         int payout = 0;
         String status = "LOST";
         switch (type) {
             case PLAYER -> {
                 if ("PLAYER".equals(deal.winner())) {
-                    payout = betAmount * 2;
+                    payout = returned(betAmount, rules, "playerReturn");
                     status = "WON";
-                } else if ("TIE".equals(deal.winner())) {
+                } else if ("TIE".equals(deal.winner()) && rules.values().required("pushOnTie").asBoolean()) {
                     payout = betAmount;
                     status = "PUSH";
                 }
             }
             case BANKER -> {
                 if ("BANKER".equals(deal.winner())) {
-                    payout = deal.bankerSix() ? betAmount + betAmount / 2 : betAmount * 2;
+                    payout = returned(betAmount, rules, deal.bankerSix() ? "bankerSixReturn" : "bankerReturn");
                     status = "WON";
-                } else if ("TIE".equals(deal.winner())) {
+                } else if ("TIE".equals(deal.winner()) && rules.values().required("pushOnTie").asBoolean()) {
                     payout = betAmount;
                     status = "PUSH";
                 }
             }
             case TIE -> {
                 if ("TIE".equals(deal.winner())) {
-                    payout = betAmount * 9;
+                    payout = returned(betAmount, rules, "tieReturn");
                     status = "WON";
                 }
             }
             case PLAYER_PAIR -> {
                 if (deal.playerPair()) {
-                    payout = betAmount * 12;
+                    payout = returned(betAmount, rules, "pairReturn");
                     status = "WON";
                 }
             }
             case BANKER_PAIR -> {
                 if (deal.bankerPair()) {
-                    payout = betAmount * 12;
+                    payout = returned(betAmount, rules, "pairReturn");
                     status = "WON";
                 }
             }

@@ -9,7 +9,8 @@ public final class MahjongSeat {
     private boolean ready;
     private int score;
 
-    public MahjongSeat(int no) {
+    @com.fasterxml.jackson.annotation.JsonCreator
+    public MahjongSeat(@com.fasterxml.jackson.annotation.JsonProperty("no") int no) {
         this.no = no;
     }
 

@@ -44,7 +44,7 @@ public class GameRuleRepository {
     public Optional<GameRuleModels.Active> active(String code) {
         return jdbc.query("""
                 SELECT v.id, v.version_no, v.rules_json, v.rules_hash, v.created_by, v.created_at, v.reason
-                FROM game_rule_active a JOIN game_rule_version v ON v.id = a.active_version_id
+                FROM game_rule_active a JOIN game_rule_version v ON v.id = a.active_version_id AND v.game_code = a.game_code
                 WHERE a.game_code = ?
                 """, (rs, row) -> new GameRuleModels.Active(
                 String.valueOf(rs.getLong("id")), rs.getInt("version_no"), read(rs.getString("rules_json")),

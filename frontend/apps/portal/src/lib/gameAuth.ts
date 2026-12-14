@@ -19,7 +19,7 @@ export async function syncGameBalance(): Promise<number | null> {
 /**
  * 校验登录状态；未登录时跳转至登录页并附带回跳地址。
  */
-export function ensureGameAuth(router: Router, redirectPath: string): boolean {
+export function ensureGameAuth(router: Router, redirectPath = router.currentRoute.value.fullPath): boolean {
   if (isLoggedIn()) return true
   void router.push({ path: '/login', query: { redirect: redirectPath } })
   return false

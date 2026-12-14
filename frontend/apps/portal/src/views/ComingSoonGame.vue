@@ -1,42 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { WzIcon } from '@wz/ui'
-import { http } from '../lib/http'
-
-interface GameItem {
-  gameCode: string
-  name: string
-  category: string
-  routePath: string
-  description: string
-  enabled: boolean
-  comingSoon: boolean
-  minBet: number
-  maxBet: number
-  maxPayout: number
-}
+import { catalog, catalogError } from '../lib/gameCatalog'
 
 const route = useRoute()
-const games = ref<GameItem[]>([])
-const loading = ref(true)
-const loadError = ref('')
-
-const current = computed(() => {
-  const code = String(route.params.code ?? '').toLowerCase()
-  return games.value.find((g) => g.gameCode === code) ?? null
-})
-
-onMounted(async () => {
-  try {
-    games.value = await http<GameItem[]>('/api/games')
-  } catch {
-    loadError.value = '游戏目录加载失败，请稍后重试'
-    games.value = []
-  } finally {
-    loading.value = false
-  }
-})
+const current = computed(() => catalog.value.find(game => game.routePath === route.path))
 </script>
 
 <template>
@@ -47,8 +16,9 @@ onMounted(async () => {
       </div>
       <p class="eyebrow">UPCOMING GAME · UNIFIED WALLET</p>
       <h1 v-if="current">{{ current.name }}</h1>
-      <h1 v-else>{{ loading ? '加载中…' : '即将上线' }}</h1>
-      <p v-if="loadError" class="form-alert" role="alert">{{ loadError }}</p>
+      <h1 v-else>暂不可用</h1>
+      <p v-if="catalogError" class="form-alert" role="alert">游戏目录加载失败，请稍后重试</p>
+      <p v-else>{{ current?.comingSoon ? '即将上线' : '当前暂未开放' }}</p>
       <p class="desc">
         {{ current?.description ?? '该玩法正在建设调试中，上线后将直接共用当前账号与蛙币余额。' }}
       </p>
@@ -58,7 +28,6 @@ onMounted(async () => {
         <div><span>单局封顶</span><strong>{{ current.maxPayout }} 蛙币</strong></div>
       </div>
       <div class="actions">
-        <router-link class="btn primary" to="/games/slot">先玩幸运老虎机</router-link>
         <router-link class="btn" to="/">返回平台大厅</router-link>
       </div>
     </div>

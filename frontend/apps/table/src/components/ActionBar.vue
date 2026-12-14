@@ -2,6 +2,7 @@
 import { WzIcon } from '@wz/ui'
 
 defineProps<{
+  grouped: boolean
   phase: string
   canReady: boolean
   isReady: boolean
@@ -9,6 +10,7 @@ defineProps<{
   waitingForBid: boolean
   canActNow: boolean
   selectedCount: number
+  canPlaySelected: boolean
   hasLastPlay: boolean
   highestBid: number
   currentActorName: string
@@ -16,6 +18,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  sort: []
   toggleCounter: []
   toggleChat: []
   askTrustee: []
@@ -32,6 +35,9 @@ const emit = defineEmits<{
 <template>
   <div class="action-bar">
     <div class="utilities">
+      <button v-if="phase === 'PLAYING' || phase === 'BIDDING'" class="tool" type="button" :aria-pressed="grouped" title="按相同点数的张数分组，再次点击恢复点数排序" @click="emit('sort')">
+        <WzIcon name="sliders" :size="13" />{{ grouped ? '还原' : '理牌' }}
+      </button>
       <button class="tool" type="button" @click="emit('toggleCounter')">
         <WzIcon name="cards" :size="13" />
         <span>记牌器</span>
@@ -66,15 +72,23 @@ const emit = defineEmits<{
         </template>
 
         <template v-else-if="canActNow">
-          <button v-if="selectedCount > 0" class="tbl-btn ghost" type="button" @click="emit('clearSelection')">重选</button>
-          <button class="tbl-btn ghost" type="button" @click="emit('requestHint')">提示</button>
-          <button class="tbl-btn ghost" type="button" :disabled="!hasLastPlay" @click="emit('pass')">不要</button>
-          <button class="tbl-btn primary" type="button" :disabled="selectedCount === 0" @click="emit('playSelected')">
+          <button v-if="selectedCount > 0" class="tbl-btn ghost" type="button" title="快捷键 Esc" @click="emit('clearSelection')">重选</button>
+          <button class="tbl-btn ghost" type="button" title="快捷键 H" @click="emit('requestHint')">提示</button>
+          <button class="tbl-btn ghost" type="button" title="快捷键 P" :disabled="!hasLastPlay" @click="emit('pass')">不要</button>
+          <button
+            class="tbl-btn primary"
+            :class="{ 'is-ready-play': canPlaySelected }"
+            type="button"
+            title="快捷键 Enter / 空格"
+            :disabled="!canPlaySelected"
+            @click="emit('playSelected')"
+          >
             出牌
           </button>
         </template>
 
         <template v-else-if="phase === 'PLAYING'">
+          <button v-if="selectedCount > 0" class="tbl-btn ghost" type="button" title="清空预选牌" @click="emit('clearSelection')">重选</button>
           <span class="hint tabular">等待 {{ currentActorName }} 出牌<span v-if="remaining"> · {{ remaining }}s</span></span>
         </template>
 
@@ -94,7 +108,7 @@ const emit = defineEmits<{
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 14px 2px;
+  padding: 10px 8px 2px;
   border-top: 1px solid rgba(245, 196, 105, 0.12);
 }
 
@@ -110,6 +124,18 @@ const emit = defineEmits<{
   margin-left: auto;
 }
 
+.controls .tbl-btn {
+  min-width: clamp(74px, 7vw, 104px);
+  height: 44px;
+  font-size: 16px;
+  letter-spacing: .08em;
+}
+.controls .primary:not(:disabled) {
+  background: linear-gradient(#fff0b5, #f9ce75 48%, #e2a147);
+  border-color: #ffe8a7;
+}
+.controls .primary:disabled { opacity: .65; }
+.tool svg { color: #f6ce82; }
 .tool {
   display: inline-flex;
   align-items: center;
@@ -143,11 +169,22 @@ const emit = defineEmits<{
   font-size: 12.5px;
 }
 
+.is-ready-play {
+  animation: wz-win-burst 1.5s ease-in-out infinite;
+}
+
+@media (max-width: 960px) {
+  .controls .tbl-btn { min-width: 65px; height: 38px; font-size: 14px; padding: 0 12px; }
+  .tool { padding: 0 8px; }
+}
 @media (max-width: 720px) {
   .action-bar {
     flex-direction: column-reverse;
     align-items: stretch;
+    padding: 6px 0 0;
+    gap: 9px;
   }
+  .controls .tbl-btn { flex: 1; min-width: 0; max-width: 110px; padding: 0 5px; }
   .controls {
     margin-left: 0;
     justify-content: center;
@@ -155,5 +192,15 @@ const emit = defineEmits<{
   .utilities {
     justify-content: center;
   }
+}
+@media (max-width: 540px) and (max-height: 740px) {
+  .action-bar { padding-top: 3px; gap: 6px; }
+  .controls .tbl-btn { height: 35px; }
+  .tool { height: 29px; }
+}
+.tool[aria-pressed="true"] { color: #ffde95; border-color: #efb659; }
+@media (max-width: 740px) {
+  .utilities { gap: 4px; }
+  .utilities .tool { padding: 0 5px; gap: 3px; }
 }
 </style>

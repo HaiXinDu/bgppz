@@ -1,5 +1,6 @@
 package com.wz.blackjack;
 
+import com.wz.score.game.rules.RoundRules;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
@@ -19,6 +20,9 @@ import java.util.Optional;
 
 @Service
 public class BlackjackService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
 
     public static final String GAME_CODE = GameCodes.BLACKJACK;
     private static final List<Integer> DEFAULT_CHIPS = List.of(10, 20, 50, 100, 200, 500);
@@ -50,11 +54,7 @@ public class BlackjackService {
     }
 
     public BlackjackConfigView config() {
-        GameConfig cfg = gameCatalogRepository.findByCode(GAME_CODE).orElse(null);
-        if (cfg == null) {
-            return new BlackjackConfigView(true, false, 10, 500, 100_000, DEFAULT_CHIPS,
-                    "单副 52 张牌（S17 规则），BlackJack 3:2 赔付，支持要牌 / 停牌 / 双倍");
-        }
+        GameConfig cfg = gameCatalogRepository.requireConfig(GAME_CODE);
         List<Integer> chips = DEFAULT_CHIPS.stream()
                 .filter(c -> c >= cfg.minBet() && c <= cfg.maxBet())
                 .toList();
@@ -62,7 +62,7 @@ public class BlackjackService {
             chips = List.of(cfg.minBet());
         }
         return new BlackjackConfigView(cfg.enabled(), cfg.comingSoon(),
-                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), chips, cfg.description());
+                cfg.minBet(), cfg.maxBet(), cfg.maxPayout(), chips, summary(roundRules.current(GAME_CODE, cfg.maxPayout())));
     }
 
     public Optional<HandView> activeHand(long userId) {
@@ -96,6 +96,7 @@ public class BlackjackService {
         }
 
         long handId = idGenerator.nextId();
+        var rules = roundRules.start(GAME_CODE, handId, cfg.maxPayout());
         String serverSeed = ProvableRandom.newServerSeed();
         String seedCommit = ProvableRandom.commit(serverSeed);
         List<String> deck = engine.shuffleDeck(serverSeed);
@@ -108,7 +109,7 @@ public class BlackjackService {
                 userId, betAmount, GAME_CODE, "bj:bet:" + handId, "BLACKJACK_BET", "21点开局下注");
 
         LocalDateTime now = LocalDateTime.now();
-        BlackjackEngine.OutcomeResult natural = engine.resolveNatural(betAmount, playerCards, dealerCards);
+        BlackjackEngine.OutcomeResult natural = engine.resolveNatural(betAmount, playerCards, dealerCards, rules);
         if (natural != null) {
             int payout = capPayout(natural.payoutAmount(), cfg.maxPayout());
             if (payout > 0) {
@@ -211,14 +212,14 @@ public class BlackjackService {
                                            int currentBalance) {
         List<String> dealerCards = new ArrayList<>(hand.dealerCards());
         int cursor = playerCards.size() + dealerCards.size();
-        while (engine.shouldDealerHit(dealerCards) && cursor < hand.deck().size()) {
+        var rules = roundRules.forRound(GAME_CODE, hand.id(), gameCatalogRepository.findByCode(GAME_CODE)
+                .map(GameConfig::maxPayout).orElse(100_000));
+        while (engine.shouldDealerHit(dealerCards, rules) && cursor < hand.deck().size()) {
             dealerCards.add(hand.deck().get(cursor++));
         }
 
-        BlackjackEngine.OutcomeResult result = engine.resolveFinal(totalBet, playerCards, dealerCards);
-        int maxPayout = gameCatalogRepository.findByCode(GAME_CODE)
-                .map(GameConfig::maxPayout)
-                .orElse(100_000);
+        BlackjackEngine.OutcomeResult result = engine.resolveFinal(totalBet, playerCards, dealerCards, rules);
+        int maxPayout = rules.maxPayout();
         int payout = capPayout(result.payoutAmount(), maxPayout);
         int finalBalance = currentBalance;
         if (payout > 0) {
@@ -285,6 +286,7 @@ public class BlackjackService {
 
         return new HandView(
                 String.valueOf(record.id()),
+                playing ? summary(roundRules.forRound(GAME_CODE, record.id(), 100_000)) : null,
                 record.status(),
                 record.betAmount(),
                 record.doubled(),
@@ -317,8 +319,17 @@ public class BlackjackService {
     ) {
     }
 
+    private String summary(RoundRules.Snapshot rules) {
+        boolean hit = "HIT".equals(rules.values().required("dealerSoft17").asText());
+        return "软 17 " + (hit ? "补牌" : "停牌") + " · 天胡净赢 "
+                + rules.number("blackjackProfitNumerator") + ":" + rules.number("blackjackProfitDenominator")
+                + " · 普通胜出含本金 ×" + rules.number("winReturn")
+                + " · 赔付上限 " + rules.maxPayout() + " · 规则 v" + rules.version();
+    }
+
     public record HandView(
             String handId,
+            String ruleSummary,
             String status,
             int betAmount,
             boolean doubled,

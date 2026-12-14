@@ -301,10 +301,15 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return payload.data as T
 }
 
-function quickJoin(): Promise<JoinResponse> {
-  return post<JoinResponse>('/api/tables/quick-join', { baseScore: 1 }).catch((error) => {
+async function quickJoin(): Promise<JoinResponse> {
+  const response = await fetch('/api/games')
+  const catalog: { data?: { gameCode: string; minBet: number; enabled: boolean; comingSoon: boolean }[] } = await response.json()
+  const game = catalog.data?.find(g => g.gameCode === 'ddzz')
+  if (!game?.enabled || game.comingSoon) throw new Error('斗地主暂未开放')
+  const baseScore = game.minBet
+  return post<JoinResponse>('/api/tables/quick-join', { baseScore }).catch((error) => {
     if (error instanceof Error && error.message.includes('牌桌已满')) {
-      return post<JoinResponse>('/api/tables/quick-join', { baseScore: 1 })
+      return post<JoinResponse>('/api/tables/quick-join', { baseScore })
     }
     throw error
   })
@@ -432,8 +437,18 @@ function subscribeTable(tableId: number) {
       ) {
         game.lockedCommits[game.view.handId] = game.view.seedCommit
       }
-      if (previous?.currentSeat !== game.view.currentSeat || previous?.handId !== game.view.handId) {
+      // 仅在新开一局、退出出牌阶段或刚结束己方回合时清空选牌；
+      // 别人出牌期间提前选好的牌会保留到轮到自己时，方便直接点击出牌。
+      const newHand = previous?.handId !== game.view.handId
+      const leftPlaying = game.view.status !== 'PLAYING'
+      const myTurnJustEnded =
+        previous?.status === 'PLAYING'
+        && previous?.currentSeat === game.seat
+        && game.view.currentSeat !== game.seat
+      if (newHand || leftPlaying || myTurnJustEnded) {
         game.selected = []
+      }
+      if (previous?.currentSeat !== game.view.currentSeat || newHand) {
         resetHint()
       }
       // 结算时后端会公开各家剩余手牌，顺带用手牌区展示自己的真实余牌。
@@ -454,9 +469,17 @@ async function enterTable() {
     const tableId = await ensureTable()
     subscribeTable(tableId)
     send('/app/table/join', { tableId })
+    reportPresence()
   } catch (error) {
     game.error = error instanceof Error ? error.message : String(error)
     window.setTimeout(() => (game.error = ''), 2500)
+  }
+}
+
+let presenceTimer: number | undefined
+function reportPresence() {
+  if (game.connected && game.tableId && !document.hidden) {
+    void post('/api/lobby/presence?gameCode=ddzz', {}).catch(() => undefined)
   }
 }
 
@@ -475,6 +498,8 @@ export async function connect(): Promise<void> {
     reconnectDelay: 3000,
     onConnect: () => {
       game.connected = true
+      window.clearInterval(presenceTimer)
+      presenceTimer = window.setInterval(reportPresence, 30_000)
       game.reconnecting = false
       game.error = ''
       void refreshCoin()
@@ -562,6 +587,7 @@ function isJoinFailure(message: string): boolean {
  * 牌桌已不存在 / 已开局 / 已满时自动换一张桌，避免玩家卡死在空页面。
  */
 export function disconnect(): void {
+  window.clearInterval(presenceTimer)
   tableSubscription?.unsubscribe()
   tableSubscription = null
   handSubscription?.unsubscribe()

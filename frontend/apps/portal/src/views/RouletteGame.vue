@@ -39,6 +39,7 @@ interface RoundView {
 }
 
 interface RouletteStateView {
+  returnMultipliers: Record<string, number>
   gameCode: string
   name: string
   enabled: boolean
@@ -305,7 +306,7 @@ async function refreshPersonalData() {
 }
 
 async function betOn(betType: string, betNumber: number | null = null) {
-  if (!ensureGameAuth(router, '/games/roulette')) return
+  if (!ensureGameAuth(router)) return
   if (!canBet.value || busy.value) return
   error.value = ''
   notice.value = ''
@@ -326,7 +327,7 @@ async function betOn(betType: string, betNumber: number | null = null) {
 }
 
 async function rebetLastRound() {
-  if (!ensureGameAuth(router, '/games/roulette')) return
+  if (!ensureGameAuth(router)) return
   if (!canBet.value || busy.value || !lastRoundBets.value.length) return
   error.value = ''
   notice.value = ''
@@ -602,9 +603,9 @@ onUnmounted(() => {
       <div class="rules-copy">
         <p>欧式单零轮盘包含 0–36 共 37 个号码格，支持直接押注单个数字或外围组合区。</p>
         <ul>
-          <li><strong>直注单号（0–36）</strong>：命中赔率 36×（净赚 35 倍）。</li>
-          <li><strong>三打（1–12 / 13–24 / 25–36）</strong>：命中赔率 3×（0 不算在内）。</li>
-          <li><strong>大小 / 单双 / 红黑</strong>：命中赔率 2×（0 不算在内）。</li>
+          <li v-for="(label, key) in { STRAIGHT: '直注单号', DOZEN_1: '第一打', DOZEN_2: '第二打', DOZEN_3: '第三打', HIGH: '大', LOW: '小', ODD: '单', EVEN: '双', RED: '红', BLACK: '黑' }" :key="key">
+            {{ label }} 含本金返还 ×{{ state?.returnMultipliers?.[key] ?? '—' }}
+          </li>
           <li>每局开始前锁定 <code>seedCommit</code>，开奖结算后可在抽屉内公开验算 <code>serverSeed</code>。</li>
         </ul>
       </div>

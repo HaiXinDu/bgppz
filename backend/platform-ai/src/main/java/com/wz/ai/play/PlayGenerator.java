@@ -202,7 +202,26 @@ public final class PlayGenerator {
 
     private static int pickKicker(int[] avail, boolean[] excluded, int size) {
         boolean hasRocket = avail[Card.RANK_SMALL_JOKER] > 0 && avail[Card.RANK_BIG_JOKER] > 0;
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
+        // 1. 优先选 3~A 之间的精准孤单/孤对，避免拿 2 或王当翅膀
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+            if (excluded[rank]) {
+                continue;
+            }
+            if (avail[rank] == size) {
+                return rank;
+            }
+        }
+        // 2. 其次拆 3~A 的非炸弹牌组
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+            if (excluded[rank]) {
+                continue;
+            }
+            if (avail[rank] >= size && avail[rank] < 4) {
+                return rank;
+            }
+        }
+        // 3. 退而求其次考虑 2 与非火箭单王
+        for (int rank = Card.RANK_TWO; rank <= Card.RANK_BIG_JOKER; rank++) {
             if (excluded[rank] || (hasRocket && rank >= Card.RANK_SMALL_JOKER)) {
                 continue;
             }
@@ -210,7 +229,7 @@ public final class PlayGenerator {
                 return rank;
             }
         }
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
+        for (int rank = Card.RANK_TWO; rank <= Card.RANK_BIG_JOKER; rank++) {
             if (excluded[rank] || (hasRocket && rank >= Card.RANK_SMALL_JOKER)) {
                 continue;
             }
@@ -218,6 +237,7 @@ public final class PlayGenerator {
                 return rank;
             }
         }
+        // 4. 实在无可替代时才拆炸弹或火箭
         for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
             if (excluded[rank]) {
                 continue;

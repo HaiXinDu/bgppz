@@ -27,6 +27,14 @@ interface BaccaratConfig {
   maxPayout: number
   chipOptions: number[]
   ruleSummary: string
+  rules: {
+    playerReturn: number
+    bankerReturn: number
+    bankerSixReturn: number
+    tieReturn: number
+    pairReturn: number
+    pushOnTie: boolean
+  }
 }
 
 interface SettledBet {
@@ -189,10 +197,10 @@ function spotLabel(spot: string): string {
 }
 
 function winnerHeadline(r: RoundView): string {
-  if (r.winner === 'TIE') return `和局 ${r.playerPoints} : ${r.bankerPoints}（庄闲下注退回本金）`
+  if (r.winner === 'TIE') return `和局 ${r.playerPoints} : ${r.bankerPoints}`
   if (r.winner === 'BANKER') {
     return r.bankerSix
-      ? `庄家 6 点胜出！免佣按 0.5 倍赔付（庄 ${r.bankerPoints} vs 闲 ${r.playerPoints}）`
+      ? `庄家 6 点胜出（庄 ${r.bankerPoints} vs 闲 ${r.playerPoints}）`
       : `庄家胜出！（庄 ${r.bankerPoints} vs 闲 ${r.playerPoints}）`
   }
   return `闲家胜出！（闲 ${r.playerPoints} vs 庄 ${r.bankerPoints}）`
@@ -252,7 +260,7 @@ function repeatLast() {
 }
 
 async function dealRound() {
-  if (!ensureGameAuth(router, '/games/baccarat')) return
+  if (!ensureGameAuth(router)) return
   if (dealing.value || !config.value?.enabled) return
 
   const payloadBets = (Object.keys(stakes) as BetSpot[])
@@ -302,14 +310,14 @@ onMounted(loadInitial)
 <template>
   <GameShell
     title="经典百家乐"
-    :subtitle="config?.ruleSummary || '八副牌免佣百家乐 · 庄 6 点赢赔半 · 标准 6 行大路实时走势'"
+    :subtitle="config?.ruleSummary || '八副牌百家乐'"
     icon="baccarat"
     :enabled="config?.enabled ?? true"
     :coming-soon="config?.comingSoon ?? false"
     :error="error"
     max-width="980px"
     history-title="近期战绩"
-    rules-title="免佣规则与赔率"
+    rules-title="规则与返还倍数"
   >
     <div v-if="loading" class="loading-box">正在洗牌布置牌桌…</div>
 
@@ -319,7 +327,7 @@ onMounted(loadInitial)
           <div class="arena-top tabular">
             <span>单区限额 {{ config?.minBet ?? 10 }}–{{ config?.maxBet ?? 1000 }} 蛙币</span>
             <span>MACAU VIP · NO COMMISSION</span>
-            <span>和局退还庄闲本金</span>
+            <span v-if="config">{{ config.rules.pushOnTie ? '和局退还庄闲本金' : '和局不退庄闲本金' }}</span>
           </div>
 
           <div class="hands-grid">
@@ -388,29 +396,29 @@ onMounted(loadInitial)
             <div class="mat-top">
               <button type="button" class="bet-spot pair" :disabled="dealing || !config?.enabled" @click="addStake('PLAYER_PAIR')">
                 <span class="spot-name">闲对</span>
-                <span class="spot-odds">1 : 11</span>
+                <span class="spot-odds">×{{ config?.rules.pairReturn }}</span>
                 <strong v-if="stakes.PLAYER_PAIR" class="spot-chip tabular">{{ stakes.PLAYER_PAIR }}</strong>
               </button>
               <button type="button" class="bet-spot tie" :disabled="dealing || !config?.enabled" @click="addStake('TIE')">
                 <span class="spot-name">和局 TIE</span>
-                <span class="spot-odds">1 : 8</span>
+                <span class="spot-odds">×{{ config?.rules.tieReturn }}</span>
                 <strong v-if="stakes.TIE" class="spot-chip tabular">{{ stakes.TIE }}</strong>
               </button>
               <button type="button" class="bet-spot pair" :disabled="dealing || !config?.enabled" @click="addStake('BANKER_PAIR')">
                 <span class="spot-name">庄对</span>
-                <span class="spot-odds">1 : 11</span>
+                <span class="spot-odds">×{{ config?.rules.pairReturn }}</span>
                 <strong v-if="stakes.BANKER_PAIR" class="spot-chip tabular">{{ stakes.BANKER_PAIR }}</strong>
               </button>
             </div>
             <div class="mat-main">
               <button type="button" class="bet-spot main player" :disabled="dealing || !config?.enabled" @click="addStake('PLAYER')">
                 <span class="spot-name">闲 PLAYER</span>
-                <span class="spot-odds">1 : 1</span>
+                <span class="spot-odds">×{{ config?.rules.playerReturn }}</span>
                 <strong v-if="stakes.PLAYER" class="spot-chip tabular">{{ stakes.PLAYER }}</strong>
               </button>
               <button type="button" class="bet-spot main banker" :disabled="dealing || !config?.enabled" @click="addStake('BANKER')">
                 <span class="spot-name">庄 BANKER</span>
-                <span class="spot-odds">1 : 1（6点赢赔半）</span>
+                <span class="spot-odds">×{{ config?.rules.bankerReturn }}（6 点 ×{{ config?.rules.bankerSixReturn }}）</span>
                 <strong v-if="stakes.BANKER" class="spot-chip tabular">{{ stakes.BANKER }}</strong>
               </button>
             </div>
@@ -530,9 +538,8 @@ onMounted(loadInitial)
       <div class="rules-copy">
         <ul>
           <li><strong>点数计算</strong>：A 算 1 点，2–9 按面值计算，10/J/Q/K 算 0 点；总点数取个位数，9 点最大。</li>
-          <li><strong>免佣庄规则</strong>：押庄赢正常 1:1 赔付；当庄家以 6 点胜出时，按 1:0.5 赔付。</li>
-          <li><strong>和局退本</strong>：开出和局时，押庄和押闲的本金全额退回。</li>
-          <li><strong>对子旁注</strong>：前两张牌点数相同即为对子，赔率 1:11。</li>
+          <li v-if="config">含本金返还倍数为闲 ×{{ config.rules.playerReturn }}、庄 ×{{ config.rules.bankerReturn }}、庄六 ×{{ config.rules.bankerSixReturn }}、和 ×{{ config.rules.tieReturn }}、对子 ×{{ config.rules.pairReturn }}。</li>
+          <li v-if="config">{{ config.rules.pushOnTie ? '和局退还庄闲本金' : '和局不退庄闲本金' }}，单局总返还最多 {{ config.maxPayout }} 蛙币。</li>
         </ul>
       </div>
     </template>

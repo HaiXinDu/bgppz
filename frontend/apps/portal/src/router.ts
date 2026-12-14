@@ -8,26 +8,13 @@ import RulesPage from './views/RulesPage.vue'
 import Join from './views/Join.vue'
 import Recharge from './views/Recharge.vue'
 import History from './views/History.vue'
-import SlotGame from './views/SlotGame.vue'
-import LotteryGame from './views/LotteryGame.vue'
-import RouletteGame from './views/RouletteGame.vue'
-import MahjongGame from './views/MahjongGame.vue'
-import BlackjackGame from './views/BlackjackGame.vue'
-import BaccaratGame from './views/BaccaratGame.vue'
-import HoldemGame from './views/HoldemGame.vue'
+import { catalog, gamePage, loadCatalog } from './lib/gameCatalog'
 import ComingSoonGame from './views/ComingSoonGame.vue'
 
 export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'lobby', component: Lobby },
-    { path: '/games/slot', name: 'slot', component: SlotGame },
-    { path: '/games/lottery', name: 'lottery', component: LotteryGame },
-    { path: '/games/roulette', name: 'roulette', component: RouletteGame },
-    { path: '/games/mahjong', name: 'mahjong', component: MahjongGame },
-    { path: '/games/blackjack', name: 'blackjack', component: BlackjackGame },
-    { path: '/games/baccarat', name: 'baccarat', component: BaccaratGame },
-    { path: '/games/holdem', name: 'holdem', component: HoldemGame },
     { path: '/games/:code', name: 'game-coming-soon', component: ComingSoonGame },
     { path: '/login', name: 'login', component: Login, meta: { guestOnly: true } },
     { path: '/register', name: 'register', component: Register, meta: { guestOnly: true } },
@@ -43,7 +30,21 @@ export const router = createRouter({
 /**
  * 已登录用户不应再看到登录/注册页，直接送回大厅。
  */
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
+  if (to.path.startsWith('/games/')) {
+    await loadCatalog()
+    const entry = catalog.value.find(game => game.routePath === to.path)
+    const component = entry && gamePage(entry.gameCode)
+    if (entry && component && !entry.comingSoon && entry.enabled) {
+      if (to.name !== entry.gameCode) {
+        router.addRoute({ path: entry.routePath, name: entry.gameCode, component })
+        return to.fullPath
+      }
+    } else if (to.name !== 'game-coming-soon') {
+      // A stale registered route may have been disabled since the last visit.
+      return '/'
+    }
+  }
   if (to.meta.requiresAuth && !isLoggedIn()) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
