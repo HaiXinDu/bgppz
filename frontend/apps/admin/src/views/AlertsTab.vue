@@ -76,6 +76,6 @@ async function runMonitor() {
         </tbody>
       </table>
     </div>
-    <p v-else class="empty">暂无分布告警记录</p>
+    <p v-else class="empty">{{ alerts.length ? '当前筛选下没有告警记录' : '暂无分布告警记录' }}</p>
   </section>
 </template>

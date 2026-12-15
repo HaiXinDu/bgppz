@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { WzCoinBadge, WzIcon } from '@wz/ui'
+import { WzCoinBadge, WzIcon, WzLangSwitch } from '@wz/ui'
 import { ref } from 'vue'
 import { scene, scenes, voices, speak } from '../ambience'
 import wabiLogo from '../assets/wabi.png'
@@ -78,6 +78,7 @@ const emit = defineEmits<{
       >
         一键验牌
       </button>
+      <WzLangSwitch />
       <button class="hud-btn sound" type="button" :aria-label="soundMuted ? '静音' : '音效'" @click="emit('toggleSound')">
         <WzIcon :name="soundMuted ? 'volume-x' : 'volume'" :size="14" />
         <span>{{ soundMuted ? '静音' : '音效' }}</span>
@@ -108,6 +109,7 @@ const emit = defineEmits<{
 <style scoped>
 .hud {
   position: relative;
+  z-index: 60;
   display: flex;
   align-items: center;
   justify-content: space-between;

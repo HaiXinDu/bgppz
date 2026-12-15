@@ -40,6 +40,19 @@ class SlotServiceTest {
     }
 
     @Test
+    void longReqIdsUseHashInsteadOfPrefixTruncation() throws Exception {
+        var method = SlotService.class.getDeclaredMethod("normalizeReqId", String.class);
+        method.setAccessible(true);
+        String a = "A".repeat(64) + "-first";
+        String b = "A".repeat(64) + "-second";
+        String ha = (String) method.invoke(null, a);
+        String hb = (String) method.invoke(null, b);
+        assertEquals(64, ha.length());
+        assertNotEquals(ha, hb);
+        assertEquals(ha, (String) method.invoke(null, a));
+    }
+
+    @Test
     void rejectsDisabledGameInvalidBetAndInsufficientCoin() {
         InMemorySlotRepo repo = new InMemorySlotRepo();
         FakeCoinLedger ledger = new FakeCoinLedger(20);

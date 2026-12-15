@@ -325,7 +325,16 @@ public class LotteryService {
         if (trimmed.isEmpty()) {
             return null;
         }
-        return trimmed.length() <= 64 ? trimmed : trimmed.substring(0, 64);
+        if (trimmed.length() <= 64) {
+            return trimmed;
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
     }
 
     private static Long epochMs(LocalDateTime dt) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { WzToast } from '@wz/ui'
 import {
   api,
@@ -28,7 +28,10 @@ import {
   canTab,
   clearAdminSession,
   roleOptions,
+  syncTabHash,
   tab,
+  tabDescription,
+  tabFromHash,
   tabTitle,
   type Tab
 } from './composables/useAdminSession'
@@ -70,6 +73,7 @@ const audit = reactive({
 })
 
 const autoRefresh = ref(true)
+const killSwitchBusy = ref(false)
 let refreshTimer: number | undefined
 
 function stopAutoRefresh() {
@@ -92,6 +96,7 @@ function startAutoRefresh() {
 function logout(silent = false) {
   stopAutoRefresh()
   clearAdminSession()
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
   stats.value = null
   trend.value = []
   policies.value = []
@@ -100,6 +105,27 @@ function logout(silent = false) {
   userDetail.value = null
   if (!silent) notify('已退出登录')
 }
+
+function handleHashChange() {
+  if (!authed.value) return
+  const next = tabFromHash()
+  if (!next || next === tab.value) return
+  if (!canTab(next)) {
+    notify('没有该页面的访问权限', 'error')
+    syncTabHash()
+    return
+  }
+  tab.value = next
+}
+
+watch(
+  [tab, authed],
+  ([, isAuthed]) => {
+    document.title = isAuthed ? `${tabTitle.value} · 运营后台` : '运营后台'
+    if (isAuthed) syncTabHash()
+  },
+  { immediate: true }
+)
 
 setUnauthorizedHandler((text) => {
   if (!authed.value) return
@@ -218,13 +244,19 @@ function openReplay(handId: string) {
 }
 
 async function toggleKillSwitch() {
-  if (!stats.value) return
+  if (!stats.value || killSwitchBusy.value) return
+  if (!stats.value.killSwitchEnabled && !window.confirm('确认一键关闭所有发牌干预？关闭后所有策略将立即停止生效。')) {
+    return
+  }
+  killSwitchBusy.value = true
   try {
     await api(`/api/admin/kill-switch?enabled=${!stats.value.killSwitchEnabled}`, { method: 'POST' })
     notify(stats.value.killSwitchEnabled ? '已全局关闭发牌干预' : '已恢复发牌干预')
     await loadStats()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    killSwitchBusy.value = false
   }
 }
 
@@ -240,6 +272,7 @@ async function refreshUserDetail() {
 }
 
 onMounted(async () => {
+  window.addEventListener('hashchange', handleHashChange)
   if (!authed.value) return
   try {
     const me = await api<AdminSession>('/api/auth/me')
@@ -259,6 +292,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('hashchange', handleHashChange)
   setUnauthorizedHandler(null)
   stopAutoRefresh()
   clearToastTimer()
@@ -274,8 +308,11 @@ onUnmounted(() => {
     <main class="main">
       <AdminHeader
         v-model:auto-refresh="autoRefresh"
+        :active-tab="tab"
         :title="tabTitle"
+        :description="tabDescription"
         :stats="stats"
+        :busy="killSwitchBusy"
         @toggle-kill-switch="toggleKillSwitch"
       />
 

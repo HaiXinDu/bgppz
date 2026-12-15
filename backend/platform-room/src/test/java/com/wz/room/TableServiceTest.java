@@ -490,6 +490,34 @@ class TableServiceTest {
     }
 
     @Test
+    @DisplayName("人机局不按真实资金结算，杜绝机器人虚拟输分凭空增发")
+    void botFilledTableIsNotRealMoney() throws Exception {
+        Table humanTable = new Table(9L, "H1", 5, 3, false, BotLevel.NORMAL);
+        humanTable.seat(0).occupy(2401L, "P", "s1");
+        humanTable.seat(1).occupy(2402L, "Q", "s2");
+        humanTable.seat(2).occupy(2403L, "R", "s3");
+        assertThat(invokeRealMoney(humanTable)).isTrue();
+
+        Table botTable = new Table(10L, "H2", 5, 3, false, BotLevel.NORMAL);
+        botTable.seat(0).occupy(2401L, "P", "s1");
+        botTable.seat(1).occupy(-2L, "机器人", null);
+        botTable.seat(2).occupy(-3L, "机器人", null);
+        assertThat(invokeRealMoney(botTable)).isFalse();
+
+        Table practice = new Table(11L, "H3", 5, 3, false, BotLevel.NORMAL, true);
+        practice.seat(0).occupy(2401L, "P", "s1");
+        practice.seat(1).occupy(2402L, "Q", "s2");
+        practice.seat(2).occupy(2403L, "R", "s3");
+        assertThat(invokeRealMoney(practice)).isFalse();
+    }
+
+    private boolean invokeRealMoney(Table table) throws Exception {
+        var method = TableService.class.getDeclaredMethod("realMoneyTable", Table.class);
+        method.setAccessible(true);
+        return (boolean) method.invoke(service, table);
+    }
+
+    @Test
     @DisplayName("对局中仅公开 seedCommit，结算后才揭示 serverSeed 且可通过承诺校验")
     void exposesSeedCommitDuringPlayAndRevealsSeedOnlyAtSettle() {
         Table table = threeBots(2500);

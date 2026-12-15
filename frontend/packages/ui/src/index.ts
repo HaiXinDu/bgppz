@@ -9,8 +9,18 @@ export { default as WzEmpty } from './components/WzEmpty.vue'
 export { default as WzFairVerifier } from './components/WzFairVerifier.vue'
 export { default as WzGameArt } from './components/WzGameArt.vue'
 export { default as WzIcon, type IconName } from './components/WzIcon.vue'
+export { default as WzLangSwitch } from './components/WzLangSwitch.vue'
 export { default as WzModal } from './components/WzModal.vue'
 export { default as WzPlayingCard } from './components/WzPlayingCard.vue'
 export { default as WzToast } from './components/WzToast.vue'
 export { createClientReqId } from './composables/useRequestId'
 export { useServerClock } from './composables/useServerClock'
+export {
+  LOCALES,
+  locale,
+  initI18n,
+  setLocale,
+  translate,
+  refreshI18n,
+  type Locale
+} from './i18n'

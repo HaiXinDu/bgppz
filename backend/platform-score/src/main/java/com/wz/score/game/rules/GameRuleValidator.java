@@ -201,11 +201,24 @@ public final class GameRuleValidator {
     private static void slot(ObjectNode node) {
         fields(node, "algorithmVersion", "weights", "payout3", "cherryPayout2");
         text(node, "algorithmVersion", "slot-v1");
-        if (objectInts(node, "weights", SYMBOLS, MAX_WEIGHT) == 0) {
+        long totalWeight = objectInts(node, "weights", SYMBOLS, MAX_WEIGHT);
+        if (totalWeight == 0) {
             throw bad("weights总和必须大于0");
         }
-        objectInts(node, "payout3", SYMBOLS, MAX_PAYOUT);
+        long maxPayout3 = objectInts(node, "payout3", SYMBOLS, MAX_PAYOUT);
         integer(node, "cherryPayout2", 0, MAX_PAYOUT);
+        // 防误配：当某个符号出现概率接近 100% 时，赔率不得让单线返奖超过本金，
+        // 否则一次下注即可稳定套取 maxPayout 级别的派奖。
+        for (String symbol : SYMBOLS) {
+            long weight = node.get("weights").get(symbol).asLong();
+            long payout = node.get("payout3").get(symbol).asLong();
+            if (weight * 100 >= totalWeight * 90 && payout > 110) {
+                throw bad("符号 " + symbol + " 命中概率过高，payout3 不得大于 110");
+            }
+        }
+        if (maxPayout3 < 0) {
+            throw bad("payout3 不能为负");
+        }
     }
 
     private static void roulette(ObjectNode node) {

@@ -377,7 +377,7 @@ onMounted(() => {
           </tbody>
         </table>
       </div>
-      <p v-else class="empty">暂无发牌规则</p>
+      <p v-else class="empty">{{ policies.length ? '没有匹配的发牌规则' : '暂无发牌规则' }}</p>
     </section>
 
     <section v-if="can('policy:write')" ref="policyFormCardRef" class="card policy-editor">
@@ -577,7 +577,7 @@ onMounted(() => {
 .pill.on,
 .chip {
   border-color: var(--border-gold);
-  background: rgba(245, 196, 105, 0.14);
+  background: rgba(226, 181, 102, 0.14);
   color: var(--accent-gold-hi);
 }
 
@@ -627,7 +627,7 @@ onMounted(() => {
 
 .player-opt.on {
   border-color: var(--accent-gold);
-  background: rgba(245, 196, 105, 0.12);
+  background: rgba(226, 181, 102, 0.12);
 }
 
 .player-opt strong {
@@ -657,7 +657,7 @@ onMounted(() => {
 
 .tier-card.on {
   border-color: var(--accent-gold);
-  background: rgba(245, 196, 105, 0.12);
+  background: rgba(226, 181, 102, 0.12);
 }
 
 .tc-top {
@@ -707,7 +707,7 @@ onMounted(() => {
 
 @media (max-width: 720px) {
   .tier-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, type SystemInfo } from '../api'
 import { notify } from '../composables/useToast'
-import { formatUptime } from '../utils/format'
+import { formatNumber, formatUptime } from '../utils/format'
 
 const systemInfo = ref<SystemInfo | null>(null)
 
@@ -26,11 +26,11 @@ onMounted(loadSystem)
       </article>
       <article class="kpi">
         <span>JVM 堆内存</span>
-        <strong>{{ systemInfo.heapUsedMb }} / {{ systemInfo.heapMaxMb }} MB</strong>
+        <strong>{{ formatNumber(systemInfo.heapUsedMb) }} / {{ formatNumber(systemInfo.heapMaxMb) }} MB</strong>
       </article>
       <article class="kpi">
         <span>活跃线程</span>
-        <strong>{{ systemInfo.threads }}</strong>
+        <strong>{{ formatNumber(systemInfo.threads) }}</strong>
       </article>
       <article class="kpi gold">
         <span>在线牌桌</span>

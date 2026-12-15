@@ -132,8 +132,8 @@ public class RouletteService {
     }
 
     @Transactional
-    public PlaceBetResult placeBet(long userId, String betType, Integer betNumber,
-                                   int betAmount, String clientReqId) {
+    public synchronized PlaceBetResult placeBet(long userId, String betType, Integer betNumber,
+                                                int betAmount, String clientReqId) {
         String reqId = normalizeReqId(clientReqId);
         if (reqId != null) {
             Optional<RouletteBet> existing = repository.findBetByUserAndReqId(userId, reqId);
@@ -199,7 +199,7 @@ public class RouletteService {
     }
 
     @Transactional
-    public BatchBetResult placeBetBatch(long userId, List<BetCommand> items) {
+    public synchronized BatchBetResult placeBetBatch(long userId, List<BetCommand> items) {
         if (items == null || items.isEmpty() || items.size() > 20) {
             throw new BizException(ErrorCode.BAD_REQUEST, "批量续押数量必须在 1 到 20 笔之间");
         }

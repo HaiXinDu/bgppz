@@ -80,4 +80,19 @@ class WalletAndFinanceTest {
         assertEquals(80.0, rows.get("holdem").actualRtp());
         assertEquals(5, rows.get("ddzz").houseNet());
     }
+
+    @Test
+    void settleIsIdempotentAndCreditRejectsOverflow() {
+        var ledger = new CoinService(jdbc, new SnowflakeIdGenerator(1, 1), ScoreBoard.noop());
+        ledger.settle(1L, 777L, 50);
+        assertDoesNotThrow(() -> ledger.settle(1L, 777L, 50));
+        assertEquals(150, ledger.balanceOf(1L));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM coin_ledger WHERE hand_id = 777", Integer.class));
+
+        jdbc.update("UPDATE app_user SET coin_balance = ? WHERE id = 2", Integer.MAX_VALUE - 10);
+        assertThrows(com.wz.common.exception.BizException.class,
+                () -> ledger.credit(2L, 100, "slot", "overflow:1", "GAME_WIN", "overflow"));
+        assertEquals(Integer.MAX_VALUE - 10, ledger.balanceOf(2L));
+    }
 }

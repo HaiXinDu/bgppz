@@ -38,7 +38,7 @@ const emit = defineEmits<{
         <li :class="{ pass: report.commitValid }">
           <span>SHA-256 种子承诺校验</span>
           <em>
-            {{ report.commitValid ? '通过' : '失败' }}
+            {{ report.commitValid ? '验证通过' : '验证失败' }}
             <template v-if="report.preLockedMatch === true"> · 开局事前锁定一致</template>
             <template v-else-if="report.preLockedMatch === false"> · 与开局锁定不一致</template>
           </em>

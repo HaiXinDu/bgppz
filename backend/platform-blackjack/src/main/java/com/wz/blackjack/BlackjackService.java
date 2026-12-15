@@ -136,7 +136,7 @@ public class BlackjackService {
     }
 
     @Transactional
-    public HandView hit(long userId, long handId) {
+    public synchronized HandView hit(long userId, long handId) {
         BlackjackHandRecord hand = requirePlayingHand(userId, handId);
         int nextIdx = hand.playerCards().size() + hand.dealerCards().size();
         if (nextIdx >= hand.deck().size()) {
@@ -163,13 +163,13 @@ public class BlackjackService {
     }
 
     @Transactional
-    public HandView stand(long userId, long handId) {
+    public synchronized HandView stand(long userId, long handId) {
         BlackjackHandRecord hand = requirePlayingHand(userId, handId);
         return finishDealerAndSettle(hand, hand.betAmount(), hand.doubled(), hand.playerCards(), hand.balanceAfter());
     }
 
     @Transactional
-    public HandView doubleDown(long userId, long handId) {
+    public synchronized HandView doubleDown(long userId, long handId) {
         BlackjackHandRecord hand = requirePlayingHand(userId, handId);
         if (hand.doubled() || hand.playerCards().size() != 2) {
             throw new BizException(ErrorCode.ILLEGAL_STATE, "仅首轮两张牌且未加倍时可执行双倍下注");

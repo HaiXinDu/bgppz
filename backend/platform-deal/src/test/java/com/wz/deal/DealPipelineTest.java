@@ -214,6 +214,19 @@ class DealPipelineTest {
     }
 
     @Test
+    @DisplayName("命中率与ALL目标生效，随机源未抽中时不干预")
+    void hitRateAndAllTargetAreRespected() {
+        DealPolicy policy = new DealPolicy(8L, "半概率", "ddzz", "ALL", null,
+                0.55, 0.65, 0.5, 4, 20, 1, 1000, 10, true);
+        assertThat(policy.hitRate()).isEqualTo(0.5);
+
+        var never = new DealPolicyResolver(List.of(policy), KillSwitch.alwaysOn(), () -> 0.9);
+        assertThat(never.resolve(123L, PolicyContext.of(0))).isEmpty();
+        var always = new DealPolicyResolver(List.of(policy), KillSwitch.alwaysOn(), () -> 0.1);
+        assertThat(always.resolve(123L, PolicyContext.of(0))).contains(policy);
+    }
+
+    @Test
     @DisplayName("千局发牌耗时应远低于一秒一局")
     void dealThroughput() {
         DealPipeline pipeline = pipeline();

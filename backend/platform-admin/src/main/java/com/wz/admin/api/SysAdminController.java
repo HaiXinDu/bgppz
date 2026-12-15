@@ -2,6 +2,7 @@ package com.wz.admin.api;
 
 import com.wz.admin.repo.HandAdminRepository;
 import com.wz.admin.repo.PolicyRepository;
+import com.wz.auth.crypto.PasswordHasher;
 import com.wz.auth.rbac.RbacService;
 import com.wz.auth.repo.UserRepository;
 import com.wz.auth.reset.PasswordResetService;
@@ -36,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 超级管理员接口：用户全生命周期管理、在线牌桌处置、系统状态。
@@ -46,6 +48,10 @@ import java.util.Set;
 public class SysAdminController {
 
     private static final Set<String> STATUSES = Set.of("ACTIVE", "BANNED");
+    private static final Pattern USERNAME = Pattern.compile("^[A-Za-z0-9_]{3,32}$");
+    private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    private static final Pattern HAS_LETTER = Pattern.compile("[A-Za-z]");
+    private static final Pattern HAS_DIGIT = Pattern.compile("\\d");
 
     private final UserRepository userRepository;
     private final HandAdminRepository handAdminRepository;
@@ -113,6 +119,56 @@ public class SysAdminController {
     @RequirePermission(RbacPermissions.USER_READ)
     public ApiResult<List<RbacService.RoleOption>> roles() {
         return ApiResult.ok(rbacService.listRoleOptions());
+    }
+
+    @PostMapping("/users")
+    @RequirePermission(RbacPermissions.USER_WRITE)
+    @Transactional
+    public ApiResult<Map<String, Object>> createUser(@RequestBody CreateUserCommand command,
+                                                      HttpServletRequest request) {
+        String username = command.username() == null ? "" : command.username().trim();
+        String password = command.password();
+        String email = command.email() == null || command.email().isBlank()
+                ? null : command.email().trim().toLowerCase();
+        String nickname = command.nickname() == null || command.nickname().isBlank()
+                ? username : command.nickname().trim();
+        validateNewUser(username, password, email, nickname);
+
+        if (userRepository.findByUsername(username).isPresent()) {
+            throw new BizException(ErrorCode.CONFLICT, "用户名已被占用");
+        }
+        if (email != null && userRepository.findByEmail(email).isPresent()) {
+            throw new BizException(ErrorCode.CONFLICT, "邮箱已被注册");
+        }
+
+        long userId = userRepository.create(username, email, nickname,
+                PasswordHasher.hash(password), RbacRoles.PLAYER);
+        coinLedger.grantInitial(userId);
+        policyRepository.auditUser(userId, actorName(request), "USER_CREATE",
+                username + " / " + RbacRoles.PLAYER);
+
+        UserRepository.UserRow created = require(userId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("user", view(created, List.of(RbacRoles.PLAYER)));
+        return ApiResult.ok(body);
+    }
+
+    private void validateNewUser(String username, String password, String email, String nickname) {
+        if (!USERNAME.matcher(username).matches()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "用户名需为 3~32 位字母、数字或下划线");
+        }
+        if (password == null || password.length() < 8 || password.length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "密码长度需为 8~64 位");
+        }
+        if (!HAS_LETTER.matcher(password).find() || !HAS_DIGIT.matcher(password).find()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "密码需同时包含字母和数字");
+        }
+        if (email != null && !EMAIL.matcher(email).matches()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请输入有效的邮箱地址");
+        }
+        if (nickname.length() > 64) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "昵称不能超过 64 字符");
+        }
     }
 
     @PostMapping("/users/{id}/status")
@@ -311,6 +367,9 @@ public class SysAdminController {
     }
 
     public record UserRolesCommand(List<String> roles) {
+    }
+
+    public record CreateUserCommand(String username, String nickname, String email, String password) {
     }
 
     private String maskEmail(String email) {

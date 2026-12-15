@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { api, type HandRow, type ReplayResult } from '../api'
 import { can } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
-import { actionLabel, cardRed, cardText, formatTime, replaySeatLabel } from '../utils/format'
+import { actionLabel, cardRed, cardText, formatTime, playSourceLabel, replaySeatLabel, statusLabel } from '../utils/format'
 
 const props = defineProps<{
   hands: HandRow[]
@@ -19,6 +19,9 @@ const emit = defineEmits<{
 
 const manualId = ref(props.initialHandId)
 const replay = ref<ReplayResult | null>(null)
+const replaying = ref(false)
+const replayCardRef = ref<HTMLElement | null>(null)
+let replaySequence = 0
 
 async function openReplay(handId: string) {
   const cleanId = handId.trim()
@@ -28,11 +31,20 @@ async function openReplay(handId: string) {
     return
   }
   manualId.value = cleanId
+  const sequence = ++replaySequence
+  replaying.value = true
   try {
-    replay.value = await api<ReplayResult>(`/api/admin/hands/${encodeURIComponent(cleanId)}/replay`)
+    const result = await api<ReplayResult>(`/api/admin/hands/${encodeURIComponent(cleanId)}/replay`)
+    if (sequence !== replaySequence) return
+    replay.value = result
+    await nextTick()
+    replayCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) {
+    if (sequence !== replaySequence) return
     replay.value = null
     notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    if (sequence === replaySequence) replaying.value = false
   }
 }
 
@@ -52,7 +64,9 @@ watch(
         <h3>历史牌局列表</h3>
         <div class="filters">
           <input v-model="manualId" placeholder="输入局号 ID 直接复盘" @keyup.enter="openReplay(manualId)" />
-          <button type="button" class="btn primary" @click="openReplay(manualId)">调取复盘</button>
+          <button type="button" class="btn primary" :disabled="replaying" @click="openReplay(manualId)">
+            {{ replaying ? '加载中…' : '调取复盘' }}
+          </button>
         </div>
       </header>
 
@@ -84,6 +98,7 @@ watch(
                   v-if="can('hand:replay')"
                   type="button"
                   class="btn mini primary"
+                  :disabled="replaying"
                   @click="openReplay(row.id)"
                 >
                   复盘
@@ -95,7 +110,7 @@ watch(
       </div>
       <p v-else class="empty">暂无对局记录</p>
 
-      <div class="pager tabular">
+      <div v-if="handTotal > 0" class="pager tabular">
         <button type="button" class="btn mini" :disabled="handOffset <= 0" @click="emit('loadPage', Math.max(0, handOffset - pageSize))">
           上一页
         </button>
@@ -106,10 +121,10 @@ watch(
       </div>
     </section>
 
-    <section v-if="replay" class="card replay-card">
+    <section v-if="replay" ref="replayCardRef" class="card replay-card">
       <header class="card-head">
         <h3>局号 #{{ replay.handId }} 完整复盘（桌号 {{ replay.tableId }} · 第 {{ replay.roundNo }} 局）</h3>
-        <span class="tag">{{ replay.status }}</span>
+        <span class="tag" :title="replay.status">{{ statusLabel(replay.status) }}</span>
       </header>
 
       <div class="seed-box mono">
@@ -154,7 +169,7 @@ watch(
                 <td>{{ a.seq }}</td>
                 <td>{{ replaySeatLabel(a.seatNo, replay) }}</td>
                 <td>{{ actionLabel(a) }}</td>
-                <td><span class="tag muted">{{ a.source }}</span></td>
+                <td><span class="tag muted" :title="a.source">{{ playSourceLabel(a.source) }}</span></td>
                 <td>{{ formatTime(a.createdAt) }}</td>
               </tr>
             </tbody>

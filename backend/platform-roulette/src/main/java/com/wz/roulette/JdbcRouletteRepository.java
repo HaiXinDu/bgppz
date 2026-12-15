@@ -49,7 +49,8 @@ public class JdbcRouletteRepository implements RouletteRepository {
     @Override
     public Optional<String> findLatestRoundNoByPrefix(String prefix) {
         List<String> rows = jdbcTemplate.queryForList(
-                "SELECT round_no FROM roulette_round WHERE round_no LIKE ? ORDER BY round_no DESC LIMIT 1",
+                "SELECT round_no FROM roulette_round WHERE round_no LIKE ? "
+                        + "ORDER BY LENGTH(round_no) DESC, round_no DESC LIMIT 1",
                 String.class, prefix + "%");
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }

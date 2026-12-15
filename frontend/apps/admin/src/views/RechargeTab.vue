@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { api, type RechargeApplicationPage, type RechargeApplicationRow } from '../api'
 import { can } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
-import { formatTime } from '../utils/format'
+import { formatNumber, formatTime } from '../utils/format'
 
 const PAGE_SIZE = 15
 
@@ -18,6 +18,7 @@ const loading = ref(false)
 const busy = ref(false)
 const reviewing = ref<{ app: RechargeApplicationRow; action: 'approve' | 'reject' } | null>(null)
 const reviewNote = ref('')
+const reviewCardRef = ref<HTMLElement | null>(null)
 
 const summary = computed(() => page.value.summary)
 
@@ -64,6 +65,9 @@ async function load(nextOffset = 0): Promise<void> {
 function startReview(app: RechargeApplicationRow, action: 'approve' | 'reject'): void {
   reviewing.value = { app, action }
   reviewNote.value = ''
+  void nextTick(() => {
+    reviewCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 function cancelReview(): void {
@@ -108,13 +112,13 @@ onMounted(() => load(0))
 <template>
   <div class="tab-stack">
     <div class="kpis">
-      <article class="kpi"><span>待审核申请</span><strong>{{ summary.pending }}</strong></article>
-      <article class="kpi win"><span>今日通过</span><strong>{{ summary.approvedToday }}</strong></article>
-      <article class="kpi loss"><span>今日拒绝</span><strong>{{ summary.rejectedToday }}</strong></article>
-      <article class="kpi"><span>今日发放蛙币</span><strong>{{ summary.coinToday }}</strong></article>
+      <article class="kpi"><span>待审核申请</span><strong>{{ formatNumber(summary.pending) }}</strong></article>
+      <article class="kpi win"><span>今日通过</span><strong>{{ formatNumber(summary.approvedToday) }}</strong></article>
+      <article class="kpi loss"><span>今日拒绝</span><strong>{{ formatNumber(summary.rejectedToday) }}</strong></article>
+      <article class="kpi"><span>今日发放蛙币</span><strong>{{ formatNumber(summary.coinToday) }}</strong></article>
     </div>
 
-    <section v-if="reviewing" class="card review-card">
+    <section v-if="reviewing" ref="reviewCardRef" class="card review-card">
       <header class="card-head">
         <h3>
           {{ reviewing.action === 'approve' ? '通过申请' : '拒绝申请' }} ·
@@ -235,7 +239,7 @@ onMounted(() => load(0))
                 <small class="tip">{{ app.packageCode }}</small>
               </td>
               <td class="tabular">¥{{ money(app.amountFen) }}</td>
-              <td class="tabular">{{ app.coin }}</td>
+              <td class="tabular">{{ formatNumber(app.coin) }}</td>
               <td>{{ app.agreementVersion }}</td>
               <td>{{ formatTime(app.createdAt) }}</td>
               <td>
@@ -258,7 +262,7 @@ onMounted(() => load(0))
       </div>
       <p v-else class="empty">{{ loading ? '正在加载充值申请…' : '没有匹配的充值申请' }}</p>
 
-      <div class="pager tabular">
+      <div v-if="page.total > 0" class="pager tabular">
         <button
           type="button"
           class="btn mini"
@@ -351,12 +355,12 @@ onMounted(() => load(0))
 .btn.danger {
   border-color: var(--border-loss);
   background: var(--accent-loss-soft);
-  color: #ff9ba4;
+  color: #ff9fa4;
 }
 
 @media (max-width: 960px) {
   .review-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

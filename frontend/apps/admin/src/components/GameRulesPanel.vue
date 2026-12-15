@@ -163,10 +163,10 @@ watch(() => props.gameCode, load, { immediate: true })
       <button type="button" class="btn ghost mini" :disabled="busy" @click="close">关闭</button>
     </header>
     <p class="rule-notice">发布或回滚只影响新对局。轮盘和双色球从下一轮或下一期开始使用新规则，进行中的对局保留原版本。</p>
-    <p v-if="gameCode === 'mahjong'">机器人难度可填 CURRENT（标准）或 EASY（简单）。</p>
-    <p v-if="gameCode === 'ddzz'">本局允许发牌策略时，平台总开关和原策略条件仍须同时满足。</p>
-    <p v-if="gameCode === 'holdem'">抽水和庄家跟注偏移以基点计。100 基点等于 1 个百分点，正偏移会提高跟注意愿。</p>
-    <p v-if="loading" role="status">正在加载规则…</p>
+    <p v-if="gameCode === 'mahjong'" class="rule-hint">机器人难度可填 CURRENT（标准）或 EASY（简单）。</p>
+    <p v-if="gameCode === 'ddzz'" class="rule-hint">本局允许发牌策略时，平台总开关和原策略条件仍须同时满足。</p>
+    <p v-if="gameCode === 'holdem'" class="rule-hint">抽水和庄家跟注偏移以基点计。100 基点等于 1 个百分点，正偏移会提高跟注意愿。</p>
+    <p v-if="loading" class="rule-hint" role="status">正在加载规则…</p>
     <p v-if="error" class="rule-error" role="alert">{{ error }}</p>
     <template v-if="state">
       <div class="rule-meta">
@@ -223,14 +223,20 @@ watch(() => props.gameCode, load, { immediate: true })
 
 <style scoped>
 .rule-panel { border-color: var(--border-gold); }
-.rule-notice { padding: 12px; border: 1px solid var(--border-gold); border-radius: 8px; line-height: 1.6; }
+.rule-notice { padding: 11px 13px; border: 1px solid var(--border-gold); border-radius: var(--radius-sm); background: rgba(226, 181, 102, 0.05); color: var(--text-secondary); line-height: 1.65; font-size: 12.5px; }
+.rule-hint { margin: 9px 0 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.6; }
 .rule-meta, .rule-actions, .rule-history-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0; }
+.rule-meta { color: var(--text-secondary); font-size: 12px; }
 .rule-history-head { justify-content: space-between; }
-.rule-editor-label { display: block; margin: 12px 0 8px; }
-.rule-editor { box-sizing: border-box; width: 100%; min-height: 310px; resize: vertical; padding: 12px; font-family: monospace; font-size: 13px; line-height: 1.6; }
+.rule-history-head h4 { margin: 0; color: var(--text-primary); font-size: 13px; font-weight: 700; }
+.rule-editor-label { display: block; margin: 12px 0 8px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.rule-editor { box-sizing: border-box; width: 100%; min-height: 310px; resize: vertical; padding: 13px 14px; border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--bg-inset); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; outline: none; transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
+.rule-editor:focus { border-color: var(--accent-gold); box-shadow: 0 0 0 3px rgba(226, 181, 102, 0.11); }
 .rule-publish { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 16px; }
-.rule-publish input { box-sizing: border-box; width: 100%; max-width: 640px; }
-.rule-error { color: var(--danger, #dc4848); }
-.rule-hash { overflow-wrap: anywhere; font-size: 12px; }
+.rule-publish label { color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.rule-publish input { box-sizing: border-box; width: 100%; max-width: 640px; height: 36px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-default); background: var(--bg-inset); color: var(--text-primary); font-size: 12.5px; outline: none; }
+.rule-publish input:focus { border-color: var(--accent-gold); box-shadow: 0 0 0 3px rgba(226, 181, 102, 0.11); }
+.rule-error { color: var(--accent-loss); }
+.rule-hash { overflow-wrap: anywhere; font-size: 12px; color: var(--text-secondary); }
 .rule-reason { max-width: 280px; overflow-wrap: anywhere; }
 </style>

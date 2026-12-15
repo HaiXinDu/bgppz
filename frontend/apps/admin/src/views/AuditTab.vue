@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AuditRecord } from '../api'
-import { formatTime } from '../utils/format'
+import { auditActionLabel, formatTime } from '../utils/format'
 
 defineProps<{
   items: AuditRecord[]
@@ -28,7 +28,7 @@ function onSelect(event: Event) {
       <div class="filters">
         <select :value="action" @change="onSelect">
           <option value="">全部动作</option>
-          <option v-for="act in actions" :key="act" :value="act">{{ act }}</option>
+          <option v-for="act in actions" :key="act" :value="act">{{ auditActionLabel(act) }}</option>
         </select>
       </div>
     </header>
@@ -40,7 +40,7 @@ function onSelect(event: Event) {
         </thead>
         <tbody>
           <tr v-for="item in items" :key="item.id">
-            <td><span class="tag muted">{{ item.action }}</span></td>
+            <td><span class="tag muted" :title="item.action">{{ auditActionLabel(item.action) }}</span></td>
             <td>{{ item.actor }}</td>
             <td class="mono">
               <span v-if="item.policy_id">策略 #{{ item.policy_id }}</span>
@@ -56,7 +56,7 @@ function onSelect(event: Event) {
     </div>
     <p v-else class="empty">暂无审计流水</p>
 
-    <div class="pager tabular">
+    <div v-if="total > 0" class="pager tabular">
       <button type="button" class="btn mini" :disabled="offset <= 0" @click="emit('loadPage', Math.max(0, offset - limit))">
         上一页
       </button>

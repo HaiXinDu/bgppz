@@ -10,7 +10,7 @@ import {
 } from '../api'
 import { can } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
-import { formatTime } from '../utils/format'
+import { formatNumber, formatTime, mahjongWinTypeLabel, statusLabel } from '../utils/format'
 import GameRulesPanel from '../components/GameRulesPanel.vue'
 
 const rulesGame = ref<AdminGameItem | null>(null)
@@ -127,11 +127,11 @@ onMounted(loadGames)
   <div class="tab-stack">
     <div class="kpis">
       <article class="kpi"><span>开放玩法</span><strong>{{ activeGameCount }} / {{ games.length }}</strong></article>
-      <article class="kpi"><span>累计总下注</span><strong>{{ platformTotalBet }}</strong></article>
-      <article class="kpi"><span>累计总派奖</span><strong>{{ platformTotalPayout }}</strong></article>
+      <article class="kpi"><span>累计总下注</span><strong>{{ formatNumber(platformTotalBet) }}</strong></article>
+      <article class="kpi"><span>累计总派奖</span><strong>{{ formatNumber(platformTotalPayout) }}</strong></article>
       <article class="kpi" :class="platformHouseNet >= 0 ? 'win' : 'loss'">
         <span>平台净损益</span>
-        <strong>{{ platformHouseNet > 0 ? `+${platformHouseNet}` : platformHouseNet }}</strong>
+        <strong>{{ platformHouseNet > 0 ? `+${formatNumber(platformHouseNet)}` : formatNumber(platformHouseNet) }}</strong>
       </article>
     </div>
 
@@ -197,9 +197,9 @@ onMounted(loadGames)
                   {{ g.comingSoon ? '即将上线' : g.enabled ? '开放中' : '维护中' }}
                 </span>
               </td>
-              <td>{{ g.minBet }}–{{ g.maxBet }}（封顶 {{ g.maxPayout }}）</td>
-              <td>{{ g.rounds }} / {{ g.uniquePlayers }}</td>
-              <td>{{ g.totalBet }} / {{ g.totalPayout }}</td>
+              <td>{{ formatNumber(g.minBet) }}–{{ formatNumber(g.maxBet) }}（封顶 {{ formatNumber(g.maxPayout) }}）</td>
+              <td>{{ formatNumber(g.rounds) }} / {{ formatNumber(g.uniquePlayers) }}</td>
+              <td>{{ formatNumber(g.totalBet) }} / {{ formatNumber(g.totalPayout) }}</td>
               <td>{{ g.actualRtp.toFixed(1) }}%</td>
               <td>
                 <button
@@ -238,8 +238,8 @@ onMounted(loadGames)
             <tbody>
               <tr v-for="i in lotteryIssues" :key="i.issueId">
                 <td>{{ i.issueNo }}</td>
-                <td><span class="tag" :class="i.status === 'OPEN' ? 'warn' : 'muted'">{{ i.status }}</span></td>
-                <td>{{ i.ticketCount }} / {{ i.totalPayout }}</td>
+                <td><span class="tag" :class="i.status === 'OPEN' ? 'warn' : 'muted'" :title="i.status">{{ statusLabel(i.status) }}</span></td>
+                <td>{{ formatNumber(i.ticketCount) }} / {{ formatNumber(i.totalPayout) }}</td>
                 <td>
                   <button
                     v-if="can('system:config') && i.status === 'OPEN'"
@@ -279,9 +279,9 @@ onMounted(loadGames)
             <tbody>
               <tr v-for="r in rouletteRounds" :key="r.roundId">
                 <td>{{ r.roundNo }}</td>
-                <td><span class="tag" :class="r.status === 'BETTING' ? 'warn' : 'muted'">{{ r.status }}</span></td>
+                <td><span class="tag" :class="r.status === 'BETTING' ? 'warn' : 'muted'" :title="r.status">{{ statusLabel(r.status) }}</span></td>
                 <td>{{ r.winningNumber ?? '—' }}</td>
-                <td>{{ r.totalBet }} / {{ r.totalPayout }}</td>
+                <td>{{ formatNumber(r.totalBet) }} / {{ formatNumber(r.totalPayout) }}</td>
               </tr>
             </tbody>
           </table>
@@ -299,7 +299,7 @@ onMounted(loadGames)
             <tbody>
               <tr v-for="t in mahjongTables" :key="t.tableId">
                 <td>{{ t.roomCode }}</td>
-                <td><span class="tag muted">{{ t.status }}</span></td>
+                <td><span class="tag muted" :title="t.status">{{ statusLabel(t.status) }}</span></td>
                 <td>{{ t.humans }} / {{ t.occupied }}</td>
                 <td>
                   <button
@@ -326,7 +326,7 @@ onMounted(loadGames)
             <tbody>
               <tr v-for="m in mahjongMatches" :key="m.id">
                 <td>{{ m.roomCode }}</td>
-                <td>{{ m.winType }} (×{{ m.multiplier }})</td>
+                <td>{{ mahjongWinTypeLabel(m.winType) }} (×{{ m.multiplier }})</td>
                 <td>{{ m.fanSummary || '平胡' }}</td>
                 <td>{{ formatTime(m.endedAt) }}</td>
               </tr>
@@ -372,7 +372,7 @@ onMounted(loadGames)
 
 @media (max-width: 960px) {
   .two-col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

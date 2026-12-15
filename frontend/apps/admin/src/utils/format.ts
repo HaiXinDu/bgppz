@@ -11,6 +11,74 @@ export function shortDate(date: string): string {
   return date.slice(5)
 }
 
+export function formatNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return value.toLocaleString('zh-CN')
+}
+
+export function statusLabel(status?: string | null): string {
+  switch (status) {
+    case 'ACTIVE': return '正常'
+    case 'BANNED': return '已封禁'
+    case 'WAITING': return '等待中'
+    case 'PLAYING': return '对局中'
+    case 'SETTLING':
+    case 'SETTLE': return '结算中'
+    case 'SETTLED': return '已结算'
+    case 'OPEN': return '待开奖'
+    case 'DRAWING': return '开奖中'
+    case 'BETTING': return '投注中'
+    case 'PAUSED': return '已停用'
+    case 'DRAW': return '流局'
+    default: return status || '—'
+  }
+}
+
+export function auditActionLabel(action: string): string {
+  switch (action) {
+    case 'CREATE': return '创建策略'
+    case 'UPDATE': return '更新策略'
+    case 'ACTIVE': return '启用策略'
+    case 'PAUSED': return '停用策略'
+    case 'KILL_SWITCH': return '干预总开关'
+    case 'GAME_CONFIG': return '调整游戏配置'
+    case 'GAME_RULE': return '规则变更'
+    case 'LOTTERY_DRAW_NOW': return '双色球立即开奖'
+    case 'MAHJONG_DISSOLVE': return '解散麻将房'
+    case 'ROULETTE_SETTLE_NOW': return '轮盘立即结算'
+    case 'RECHARGE_APPROVE': return '通过充值申请'
+    case 'RECHARGE_REJECT': return '拒绝充值申请'
+    case 'USER_ACTIVE': return '解除封禁'
+    case 'USER_BANNED': return '封禁用户'
+    case 'USER_COIN': return '调整蛙币'
+    case 'USER_ROLES': return '调整角色'
+    case 'USER_RESET_PASSWORD': return '发送重置邮件'
+    case 'TABLE_DISSOLVE': return '解散牌桌'
+    case 'ROLE_CREATE': return '创建角色'
+    case 'ROLE_UPDATE': return '更新角色'
+    case 'ROLE_DELETE': return '删除角色'
+    default: return action
+  }
+}
+
+export function playSourceLabel(source: string): string {
+  switch (source) {
+    case 'HUMAN': return '玩家'
+    case 'BOT': return '机器人'
+    case 'TIMEOUT': return '超时'
+    default: return source
+  }
+}
+
+export function mahjongWinTypeLabel(value: string): string {
+  switch (value) {
+    case 'ZIMO': return '自摸'
+    case 'DISCARD': return '点炮'
+    case 'DRAW': return '流局'
+    default: return value
+  }
+}
+
 export function percent(value: number): string {
   return (value * 100).toFixed(1) + '%'
 }
@@ -22,7 +90,7 @@ export function toPct(value: number): number {
 export function formatUptime(seconds: number): string {
   if (seconds < 60) return `${seconds} 秒`
   if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分钟`
   return `${Math.floor(seconds / 86400)} 天 ${Math.floor((seconds % 86400) / 3600)} 小时`
 }
 

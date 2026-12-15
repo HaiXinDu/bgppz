@@ -40,6 +40,7 @@ const groupLabels: Record<string, string> = {
   audit: '审计',
   stats: '统计',
   user: '用户',
+  recharge: '充值',
   table: '牌桌',
   system: '系统',
   rbac: '权限管理'
@@ -301,7 +302,7 @@ onMounted(load)
 
 .role-item.on {
   border-color: var(--border-gold);
-  background: rgba(245, 196, 105, 0.1);
+  background: rgba(226, 181, 102, 0.1);
 }
 
 .role-item b {
@@ -375,7 +376,7 @@ onMounted(load)
 @media (max-width: 900px) {
   .rbac,
   .permission-groups {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

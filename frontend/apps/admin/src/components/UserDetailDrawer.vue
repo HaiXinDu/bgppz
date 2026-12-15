@@ -4,7 +4,7 @@ import { WzDrawer, WzIcon } from '@wz/ui'
 import { api, type RoleOption, type SysUser, type UserDetail } from '../api'
 import { can, roleLabel } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
-import { coinSourceLabel, formatTime } from '../utils/format'
+import { coinSourceLabel, formatNumber, formatTime, statusLabel } from '../utils/format'
 
 const props = defineProps<{
   detail: UserDetail | null
@@ -135,7 +135,7 @@ function jumpReplay(handId: string) {
       <div class="meta-grid tabular">
         <div><span>对局数</span><strong>{{ detail.sessions }}</strong></div>
         <div><span>分布告警</span><strong>{{ detail.alerts }}</strong></div>
-        <div><span>状态</span><strong :class="user.status === 'BANNED' ? 'danger-txt' : 'ok-txt'">{{ user.status }}</strong></div>
+        <div><span>状态</span><strong :class="user.status === 'BANNED' ? 'danger-txt' : 'ok-txt'" :title="user.status">{{ statusLabel(user.status) }}</strong></div>
         <div><span>邮箱</span><strong>{{ user.email || '未绑定' }}</strong></div>
         <div><span>注册时间</span><strong>{{ formatTime(user.createdAt) }}</strong></div>
         <div><span>最近登录</span><strong>{{ formatTime(user.lastLoginAt) }}</strong></div>
@@ -182,7 +182,7 @@ function jumpReplay(handId: string) {
       <section class="block">
         <div class="block-head">
           <h4>蛙币余额调整</h4>
-          <span class="coin-now tabular"><WzIcon name="coin" :size="14" /> 当前 {{ user.coin }}</span>
+          <span class="coin-now tabular"><WzIcon name="coin" :size="14" /> 当前 {{ formatNumber(user.coin) }}</span>
         </div>
 
         <div class="coin-form">
@@ -193,7 +193,7 @@ function jumpReplay(handId: string) {
           </button>
         </div>
         <p v-if="coinDelta !== 0" class="tip tabular">
-          调整后预计余额：{{ user.coin + Math.trunc(Number(coinDelta) || 0) }} 蛙币
+          调整后预计余额：{{ formatNumber(user.coin + Math.trunc(Number(coinDelta) || 0)) }} 蛙币
         </p>
       </section>
 
@@ -216,7 +216,7 @@ function jumpReplay(handId: string) {
               <small>{{ item.remark || formatTime(item.createdAt) }}</small>
             </div>
             <span :class="item.delta >= 0 ? 'ok-txt' : 'danger-txt'">
-              {{ item.delta > 0 ? '+' : '' }}{{ item.delta }} (余 {{ item.balanceAfter }})
+              {{ item.delta > 0 ? '+' : '' }}{{ formatNumber(item.delta) }} (余 {{ formatNumber(item.balanceAfter) }})
             </span>
           </div>
         </div>
@@ -237,7 +237,7 @@ function jumpReplay(handId: string) {
               <strong>#{{ h.id }} · 第 {{ h.round_no }} 局</strong>
               <small>{{ formatTime(h.started_at) }}</small>
             </div>
-            <span>×{{ h.multiplier }} · {{ h.status }}</span>
+            <span :title="h.status">×{{ h.multiplier }} · {{ statusLabel(h.status) }}</span>
           </button>
         </div>
         <p v-else class="tip">暂无近期对局</p>

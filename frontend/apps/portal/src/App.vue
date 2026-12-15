@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { games, loadCatalog } from './lib/gameCatalog'
 import { http } from './lib/http'
 import { useRoute, useRouter } from 'vue-router'
-import { WzComplianceNotice, WzIcon } from '@wz/ui'
+import { WzComplianceNotice, WzIcon, WzLangSwitch } from '@wz/ui'
 import { authState, clearSession, isLoggedIn } from './lib/auth'
 import { lobbySearch, pendingLobbySection } from './lib/lobbyState'
 
@@ -213,6 +213,8 @@ onUnmounted(() => {
             />
           </label>
 
+          <WzLangSwitch class="topbar-lang" />
+
           <template v-if="loggedIn">
             <div class="wallet" id="wallet">
               <span class="coin" aria-hidden="true"></span>
@@ -335,6 +337,7 @@ onUnmounted(() => {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 .shell--lobby, .shell:has(.auth-page) {
@@ -889,13 +892,39 @@ onUnmounted(() => {
 .page-enter-from { opacity: 0; transform: translateY(8px); }
 .page-leave-to { opacity: 0; transform: translateY(-4px); }
 
+/* English labels are wider: tighten desktop chrome before the nav collapses. */
+@media (min-width: 1201px) {
+  :root:lang(en) .nav__item {
+    padding: 8px 10px;
+    font-size: 14px;
+  }
+  :root:lang(en) .search {
+    width: 160px;
+  }
+  :root:lang(en) .topbar__right {
+    gap: 8px;
+  }
+  :root:lang(en) .brand {
+    gap: 8px;
+  }
+  :root:lang(en) .brand__text strong {
+    font-size: 18px;
+  }
+}
+
 @media (max-width: 1280px) {
   .search {
     width: 160px;
   }
+  :root:lang(en) .brand__text strong {
+    font-size: 17px;
+  }
+  :root:lang(en) .brand__text small {
+    display: none;
+  }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1200px) {
   .nav {
     display: none;
   }
@@ -979,6 +1008,11 @@ onUnmounted(() => {
     display: none;
   }
   .topbar__right { gap: 8px; }
+  .topbar-lang :deep(.wz-lang-btn) {
+    height: 32px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
   .auth-nav-btn { padding: 0 10px; }
   .avatar-chip {
     padding: 0;
@@ -989,6 +1023,26 @@ onUnmounted(() => {
     padding-left: 16px;
     padding-right: 16px;
     padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (max-width: 640px) {
+  .brand__text {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .topbar__inner {
+    padding: 0 10px;
+    gap: 8px;
+  }
+}
+@media (max-width: 480px) {
+  .wallet {
+    gap: 6px;
+    padding-right: 8px;
+  }
+  .wallet > .wz-btn {
+    display: none;
   }
 }
 @media (max-width: 374px) {

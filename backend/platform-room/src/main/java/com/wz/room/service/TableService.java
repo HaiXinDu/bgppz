@@ -698,7 +698,7 @@ public class TableService {
         try {
             var config = checkCatalog(table.baseScore());
             var rules = roundRules.current(GameCodes.DDZZ, config.maxPayout());
-            if (!table.practice() && !humans.isEmpty()) {
+            if (realMoneyTable(table) && !humans.isEmpty()) {
                 coinLedger.chargeEntries(table.id(), nextRound, table.baseScore(), humans);
                 charged = true;
             }
@@ -781,8 +781,16 @@ public class TableService {
                 .toList();
     }
 
+    /**
+     * 只有全真人、非练习桌才走真实蛙币收支。机器人没有钱包，若让真人在人机局按包含
+     * 机器人虚拟输分的金额入账，等于平台凭空增发；因此人机局仅记虚拟积分和战绩。
+     */
+    private boolean realMoneyTable(Table table) {
+        return !table.practice() && table.occupiedCount() == table.humanCount();
+    }
+
     private void refundEntry(Table table) {
-        if (table.practice()) {
+        if (!realMoneyTable(table)) {
             return;
         }
         List<Long> humans = humanUserIds(table);
@@ -800,7 +808,7 @@ public class TableService {
             seat.addScore(delta);
             if (seat.userId() != null && seat.userId() > 0) {
                 seat.setRobot(false);
-                if (!table.practice()) {
+                if (realMoneyTable(table)) {
                     coinLedger.settle(seat.userId(), hand.handId(), delta);
                 }
             } else {
@@ -923,7 +931,10 @@ public class TableService {
                     snapshot.serverSeed(), snapshot.swaps());
             HandState state = HandState.standard(deal.hands(), deal.bottom(),
                     Math.floorMod(snapshot.roundNo() - 1, 3), table.baseScore());
-            state.limitPayout(roundRules.forRound(GameCodes.DDZZ, snapshot.handId(), Integer.MAX_VALUE).maxPayout());
+            int restoredMaxPayout = catalog == null
+                    ? 100_000
+                    : catalog.findByCode(GameCodes.DDZZ).map(GameConfig::maxPayout).orElse(100_000);
+            state.limitPayout(roundRules.forRound(GameCodes.DDZZ, snapshot.handId(), restoredMaxPayout).maxPayout());
             HandRuntime runtime = new HandRuntime(snapshot.handId(), state, deal,
                     snapshot.deadline() > 0 ? snapshot.deadline() : now() + TURN_TIMEOUT_MS);
             for (TableSnapshot.ActionRecord action : snapshot.actions()) {

@@ -147,7 +147,17 @@ public class SlotService {
         if (trimmed.isEmpty()) {
             return null;
         }
-        return trimmed.length() <= 64 ? trimmed : trimmed.substring(0, 64);
+        // 超长 reqId 用 SHA-256 生成 64 位十六进制键，避免简单截断导致不同请求碰撞
+        if (trimmed.length() <= 64) {
+            return trimmed;
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(trimmed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
     }
 
     public record PaytableItem(String code, String label, String icon, int weight, int payout3, int payout2) {

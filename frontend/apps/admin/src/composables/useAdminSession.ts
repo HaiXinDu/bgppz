@@ -45,6 +45,21 @@ export const TAB_TITLES: Record<Tab, string> = {
   rbac: '角色权限'
 }
 
+export const TAB_DESCRIPTIONS: Record<Tab, string> = {
+  overview: '实时监控运营指标、对局趋势与近期动态',
+  games: '管理游戏开放状态、限额、概率规则与各玩法期次',
+  policy: '配置发牌干预策略，控制目标人群、牌力与触发频率',
+  preview: '模拟指定玩家在当前局数下命中的发牌策略',
+  replay: '检索历史牌局，查看发牌、置换与出牌流水',
+  alerts: '查看玩家牌局分布的 KS 告警记录并手动触发检测',
+  audit: '追溯后台操作记录，核对操作人、关联对象与明细',
+  users: '检索玩家账号，查看详情并调整角色、蛙币与封禁状态',
+  recharge: '审核站内充值申请，通过后立即发放蛙币',
+  tables: '查看在线牌桌与座位状态，必要时解散异常牌桌',
+  system: '查看后端运行时长、内存、线程与在线牌桌概况',
+  rbac: '管理角色与权限分配，敏感权限仅超级管理员可授予'
+}
+
 function readStringArray(key: string): string[] {
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? '[]')
@@ -60,9 +75,31 @@ export const roles = ref<string[]>(readStringArray('wz_admin_roles'))
 export const permissions = ref<string[]>(readStringArray('wz_admin_permissions'))
 export const adminAllowed = ref(localStorage.getItem('wz_admin') === '1')
 export const roleOptions = ref<RoleOption[]>([])
-export const tab = ref<Tab>('overview')
+
+export function tabFromHash(hash = window.location.hash): Tab | null {
+  const key = hash.replace(/^#\/?/, '')
+  return key in TAB_PERMISSIONS ? (key as Tab) : null
+}
+
+function initialTab(): Tab {
+  const fromHash = tabFromHash()
+  if (fromHash && TAB_PERMISSIONS[fromHash].some((permission) => permissions.value.includes(permission))) {
+    return fromHash
+  }
+  return 'overview'
+}
+
+export const tab = ref<Tab>(initialTab())
 
 export const tabTitle = computed(() => TAB_TITLES[tab.value])
+export const tabDescription = computed(() => TAB_DESCRIPTIONS[tab.value])
+
+export function syncTabHash(next: Tab = tab.value) {
+  const target = `#${next}`
+  if (window.location.hash !== target) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${target}`)
+  }
+}
 
 export function can(permission: string): boolean {
   return permissions.value.includes(permission)
@@ -77,6 +114,11 @@ export function canTab(next: Tab): boolean {
 }
 
 export function ensureDefaultTab() {
+  const fromHash = tabFromHash()
+  if (fromHash && canTab(fromHash)) {
+    tab.value = fromHash
+    return
+  }
   if (canTab(tab.value)) return
   const first = (Object.keys(TAB_PERMISSIONS) as Tab[]).find(canTab)
   tab.value = first ?? 'overview'

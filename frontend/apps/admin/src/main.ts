@@ -5,6 +5,8 @@ import './styles/admin.css'
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { initI18n } from '@wz/ui'
 import App from './App.vue'
 
 createApp(App).use(createPinia()).mount('#app')
+initI18n()

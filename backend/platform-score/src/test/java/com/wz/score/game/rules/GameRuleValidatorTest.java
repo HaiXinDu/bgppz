@@ -64,6 +64,9 @@ class GameRuleValidatorTest {
         nested(rules, "weights").replaceAll((key, value) -> 0);
         assertBad("slot", rules);
         nested(rules, "weights").put("WILD", 1);
+        // 全押 WILD 且 payout3 默认 500 会让单次 spin 稳定大赔，必须拒绝
+        assertBad("slot", rules);
+        nested(rules, "payout3").put("WILD", 100);
         assertDoesNotThrow(() -> GameRuleValidator.validate("slot", rules));
     }
 

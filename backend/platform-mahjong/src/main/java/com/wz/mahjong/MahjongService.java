@@ -497,7 +497,10 @@ public class MahjongService {
         int[] actualDeltas = new int[MahjongGameState.SEAT_COUNT];
         Integer winnerSeat = game.winnerSeat();
 
-        if (!table.practice() && winnerSeat != null) {
+        // 机器人没有钱包，人机局按虚拟结算：不扣真人、也不给真人派真币，
+        // 否则机器人虚拟输分会被当成真币凭空增发。
+        boolean realMoneyMatch = !table.practice() && table.occupiedCount() == table.humanCount();
+        if (realMoneyMatch && winnerSeat != null) {
             int winnerCollected = 0;
             for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
                 if (s == winnerSeat || rawDeltas[s] >= 0) {

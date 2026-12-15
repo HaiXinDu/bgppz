@@ -8,8 +8,10 @@ import { toPct } from '../utils/format'
 const preview = ref<PreviewResult | null>(null)
 const previewForm = reactive({ userId: '', totalGames: 0 })
 const previewError = ref('')
+const previewBusy = ref(false)
 
 async function runPreview() {
+  if (previewBusy.value) return
   previewError.value = ''
   const uid = previewForm.userId.trim()
   if (!/^[1-9]\d*$/.test(uid)) {
@@ -21,12 +23,15 @@ async function runPreview() {
     previewError.value = '已打局数必须是大于等于 0 的整数'
     return
   }
+  previewBusy.value = true
   try {
     preview.value = await api<PreviewResult>(
       `/api/admin/policies/preview?userId=${encodeURIComponent(uid)}&totalGames=${totalGames}`
     )
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    previewBusy.value = false
   }
 }
 
@@ -71,7 +76,9 @@ onMounted(async () => {
       <p v-if="previewError" class="alert">{{ previewError }}</p>
 
       <div class="act-row">
-        <button type="button" class="btn primary" @click="runPreview">执行命中检测</button>
+        <button type="button" class="btn primary" :disabled="previewBusy" @click="runPreview">
+          {{ previewBusy ? '检测中…' : '执行命中检测' }}
+        </button>
       </div>
     </section>
 

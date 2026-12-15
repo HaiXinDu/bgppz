@@ -115,11 +115,22 @@ public class CoinService implements CoinLedger {
         if (delta == 0) {
             return;
         }
-        jdbcTemplate.update(
-                "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                delta, now(), userId);
+        // 带业务幂等键：同一 handId+user 重复结算会被 uk_coin_biz_id 拦截并回滚
+        String bizId = truncate("ddzz:settle:" + handId + ":" + userId, 64);
+        Integer settled = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM coin_ledger WHERE biz_id = ?", Integer.class, bizId);
+        if (settled != null && settled > 0) {
+            return;
+        }
+        if (delta > 0) {
+            creditBalance(userId, delta);
+        } else {
+            jdbcTemplate.update(
+                    "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
+                    delta, now(), userId);
+        }
         int balance = balanceOf(userId);
-        insertLedger(userId, delta, balance, "SETTLE", DDZZ_GAME, null,
+        insertLedger(userId, delta, balance, "SETTLE", DDZZ_GAME, bizId,
                 null, handId, null, null, "对局结算");
         syncScore(DDZZ_GAME, userId, delta, balance, false);
     }
@@ -154,12 +165,7 @@ public class CoinService implements CoinLedger {
         if (amount <= 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "入账金额必须大于 0");
         }
-        int updated = jdbcTemplate.update(
-                "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                amount, now(), userId);
-        if (updated == 0) {
-            throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
-        }
+        creditBalance(userId, amount);
         int balance = balanceOf(userId);
         String code = normalizeGameCode(gameCode);
         String ledgerSource = (source == null || source.isBlank()) ? "GAME_WIN" : source;
@@ -186,18 +192,19 @@ public class CoinService implements CoinLedger {
                     "蛙币不足，至少需要 " + betAmount + "，当前 " + balance);
         }
         String code = normalizeGameCode(gameCode);
-        String betBizId = bizId == null || bizId.isBlank() ? null : truncate(bizId + ":bet", 64);
+        if (bizId == null || bizId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "结算缺少业务幂等键");
+        }
+        String betBizId = truncate(bizId + ":bet", 64);
         int afterBet = balanceOf(userId);
         insertLedger(userId, -betAmount, afterBet, "GAME_BET", code, betBizId,
                 null, refId, null, null, truncate(remark, 255));
 
         int finalBalance = afterBet;
         if (payoutAmount > 0) {
-            jdbcTemplate.update(
-                    "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                    payoutAmount, now(), userId);
+            creditBalance(userId, payoutAmount);
             finalBalance = balanceOf(userId);
-            String winBizId = bizId == null || bizId.isBlank() ? null : truncate(bizId + ":win", 64);
+            String winBizId = truncate(bizId + ":win", 64);
             insertLedger(userId, payoutAmount, finalBalance, "GAME_WIN", code, winBizId,
                     null, refId, null, null, truncate(remark, 255));
         }
@@ -212,14 +219,13 @@ public class CoinService implements CoinLedger {
         if (coin <= 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "充值蛙币必须大于 0");
         }
-        jdbcTemplate.update(
-                "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                coin, now(), userId);
+        creditBalance(userId, coin);
         int balance = balanceOf(userId);
         insertLedger(userId, coin, balance, "RECHARGE", PLATFORM_GAME, "recharge:" + orderId,
                 null, null, null, null,
                 truncate(remark == null ? "充值订单 " + orderId : remark, 255));
-        syncScore(DDZZ_GAME, userId, coin, balance, false);
+        // 充值只更新全局余额榜，不写游戏战绩榜，否则充钱即可刷榜
+        syncScore(PLATFORM_GAME, userId, coin, balance, false);
         return balance;
     }
 
@@ -241,9 +247,8 @@ public class CoinService implements CoinLedger {
                         "蛙币不足，当前 " + balance + "，最多可扣 " + Math.max(0, balance));
             }
         } else {
-            updated = jdbcTemplate.update(
-                    "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                    delta, now(), userId);
+            creditBalance(userId, delta);
+            updated = 1;
         }
         if (updated == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
@@ -251,7 +256,7 @@ public class CoinService implements CoinLedger {
         int balance = balanceOf(userId);
         insertLedger(userId, delta, balance, "ADMIN_ADJUST", PLATFORM_GAME, null,
                 null, null, null, truncate(operator, 64), truncate(remark, 255));
-        syncScore(DDZZ_GAME, userId, balance, balance, true);
+        syncScore(PLATFORM_GAME, userId, balance, balance, true);
         return balance;
     }
 
@@ -261,13 +266,11 @@ public class CoinService implements CoinLedger {
         if (registerGift <= 0) {
             return balanceOf(userId);
         }
-        jdbcTemplate.update(
-                "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? WHERE id = ?",
-                registerGift, now(), userId);
+        creditBalance(userId, registerGift);
         int balance = balanceOf(userId);
         insertLedger(userId, registerGift, balance, "REGISTER_BONUS", PLATFORM_GAME, "reg:" + userId,
                 null, null, null, null, "新用户注册赠送");
-        syncScore(DDZZ_GAME, userId, balance, balance, true);
+        syncScore(PLATFORM_GAME, userId, balance, balance, true);
         return balance;
     }
 
@@ -307,6 +310,22 @@ public class CoinService implements CoinLedger {
     /**
      * 排行榜同步失败不影响蛙币落库，余额始终以数据库为准。
      */
+    /** 正数入账统一走这里，用条件更新防止 coin_balance(int) 溢出成负数。 */
+    private void creditBalance(long userId, int amount) {
+        int updated = jdbcTemplate.update(
+                "UPDATE app_user SET coin_balance = coin_balance + ?, updated_at = ? "
+                        + "WHERE id = ? AND coin_balance <= ?",
+                amount, now(), userId, Integer.MAX_VALUE - amount);
+        if (updated == 0) {
+            Integer current = jdbcTemplate.queryForObject(
+                    "SELECT coin_balance FROM app_user WHERE id = ?", Integer.class, userId);
+            if (current == null) {
+                throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
+            }
+            throw new BizException(ErrorCode.INTERNAL, "蛙币余额已达上限，无法入账");
+        }
+    }
+
     private void syncScore(String gameCode, long userId, int value, int balanceAfter, boolean absolute) {
         try {
             if (absolute) {

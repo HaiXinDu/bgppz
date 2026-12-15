@@ -3,10 +3,12 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api, type OnlineTable } from '../api'
 import { can } from '../composables/useAdminSession'
 import { notify } from '../composables/useToast'
+import { statusLabel } from '../utils/format'
 
 const onlineTables = ref<OnlineTable[]>([])
 const query = reactive({ keyword: '' })
 const offset = ref(0)
+const loading = ref(false)
 const PAGE_SIZE = 20
 
 watch(
@@ -27,11 +29,14 @@ const filtered = computed(() => {
 const paged = computed(() => filtered.value.slice(offset.value, offset.value + PAGE_SIZE))
 
 async function loadTables() {
+  loading.value = true
   try {
     onlineTables.value = await api<OnlineTable[]>('/api/sys/tables')
     offset.value = 0
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    loading.value = false
   }
 }
 
@@ -67,12 +72,12 @@ onMounted(loadTables)
         <tbody>
           <tr v-for="t in paged" :key="t.id">
             <td class="mono"><strong>{{ t.roomCode }}</strong></td>
-            <td><span class="tag muted">{{ t.status }}</span></td>
+            <td><span class="tag muted" :title="t.status">{{ statusLabel(t.status) }}</span></td>
             <td>第 {{ t.roundNo }} 局 · 底分 {{ t.baseScore }}</td>
             <td>
               <div class="seats-wrap">
                 <span v-for="s in t.seats" :key="s.seat" class="tag" :class="s.occupied ? (s.online ? '' : 'warn') : 'muted'">
-                  {{ s.occupied ? `${s.nickname} (${s.score})` : '空位' }}
+                  {{ s.occupied ? `${s.nickname} (${s.score})${s.online ? '' : ' · 离线'}` : '空位' }}
                 </span>
               </div>
             </td>
@@ -85,9 +90,9 @@ onMounted(loadTables)
         </tbody>
       </table>
     </div>
-    <p v-else class="empty">当前没有在线牌桌</p>
+    <p v-else class="empty">{{ loading ? '正在加载在线牌桌…' : '当前没有在线牌桌' }}</p>
 
-    <div class="pager tabular">
+    <div v-if="filtered.length > 0" class="pager tabular">
       <button type="button" class="btn mini" :disabled="offset <= 0" @click="offset = Math.max(0, offset - PAGE_SIZE)">
         上一页
       </button>
