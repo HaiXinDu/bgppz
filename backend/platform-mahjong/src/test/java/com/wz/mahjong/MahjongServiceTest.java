@@ -115,6 +115,42 @@ class MahjongServiceTest {
         assertEquals(1, repo.matches.size());
     }
 
+    @Test
+    void disguisedBotsAppearAsHumansOnMatchableTable() {
+        InMemoryMahjongRepo repo = new InMemoryMahjongRepo();
+        FakeCoinLedger ledger = new FakeCoinLedger(1000);
+        MahjongService service = new MahjongService(
+                repo, fakeCatalog(true, false, 1, 100, 50_000), ledger,
+                new SnowflakeIdGenerator(1, 1), new MahjongBroadcaster());
+        service.setBotPersonaProvider(new com.wz.common.bot.BotPersonaProvider() {
+            private final List<String> names = List.of("晚风拂柳", "清茶半盏", "阿杰爱打牌", "橘子汽水");
+
+            @Override
+            public boolean isTableDisguiseEnabled(String gameCode) {
+                return "mahjong".equals(gameCode);
+            }
+
+            @Override
+            public Optional<Persona> pickForTable(String gameCode, java.util.Collection<String> excluded) {
+                return names.stream()
+                        .filter(n -> !excluded.contains(n))
+                        .findFirst()
+                        .map(n -> new Persona(8801L, n, "NORMAL"));
+            }
+        });
+
+        MahjongService.MahjongTableView joined = service.quickJoin(100L, "真人麻友", 10);
+        MahjongService.MahjongTableView started = service.fillBotsAndStart(Long.parseLong(joined.tableId()), 100L);
+
+        assertEquals("PLAYING", started.status());
+        assertEquals(4, started.seats().size());
+        for (MahjongService.SeatView seat : started.seats()) {
+            assertTrue(seat.occupied());
+            assertFalse(seat.robot(), "伪装 AI 在公开视图中不应显示为机器人: " + seat.nickname());
+        }
+        assertEquals(4, started.seats().stream().map(MahjongService.SeatView::nickname).distinct().count());
+    }
+
     private static GameCatalogRepository fakeCatalog(boolean enabled, boolean comingSoon,
                                                      int minBet, int maxBet, int maxPayout) {
         return new GameCatalogRepository(null) {

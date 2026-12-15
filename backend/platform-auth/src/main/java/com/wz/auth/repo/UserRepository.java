@@ -18,7 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class UserRepository {
 
     private static final String COLUMNS =
-            "id, username, nickname, password_hash, coin_balance, role, email, status, created_at, last_login_at, password_updated_at";
+            "id, username, nickname, password_hash, coin_balance, role, email, status, is_bot, created_at, last_login_at, password_updated_at";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -51,16 +51,32 @@ public class UserRepository {
 
     @Transactional
     public long create(String username, String email, String nickname, String passwordHash, String role) {
+        return createInternal(username, email, nickname, passwordHash, role, false);
+    }
+
+    @Transactional
+    public long createBot(String username, String nickname) {
+        return createInternal(username, null, nickname, null, "PLAYER", true);
+    }
+
+    private long createInternal(String username, String email, String nickname, String passwordHash,
+                                String role, boolean bot) {
         long id = nextId();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS));
         jdbcTemplate.update(
-                "INSERT INTO app_user (id, username, email, nickname, password_hash, coin_balance, role, status, "
-                        + "created_at, updated_at, password_updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, 'ACTIVE', ?, ?, ?)",
-                id, username, email, nickname, passwordHash, role, now, now, now);
+                "INSERT INTO app_user (id, username, email, nickname, password_hash, coin_balance, role, status, is_bot, "
+                        + "created_at, updated_at, password_updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, 'ACTIVE', ?, ?, ?, ?)",
+                id, username, email, nickname, passwordHash, role, bot ? 1 : 0, now, now, now);
         jdbcTemplate.update(
                 "INSERT IGNORE INTO rbac_user_role (user_id, role_code, created_at) VALUES (?, ?, ?)",
                 id, role, now);
         return id;
+    }
+
+    public List<UserRow> findBots() {
+        return jdbcTemplate.query(
+                "SELECT " + COLUMNS + " FROM app_user WHERE is_bot = 1 ORDER BY id ASC",
+                UserRepository::map);
     }
 
     public void updatePassword(long id, String passwordHash) {
@@ -174,6 +190,7 @@ public class UserRepository {
                 rs.getString("role"),
                 rs.getString("email"),
                 rs.getString("status"),
+                rs.getBoolean("is_bot"),
                 toTime(rs, "created_at"),
                 toTime(rs, "last_login_at"),
                 toTime(rs, "password_updated_at"));
@@ -185,14 +202,22 @@ public class UserRepository {
     }
 
     public record UserRow(long id, String username, String nickname, String passwordHash,
-                          int coin, String role, String email, String status,
+                          int coin, String role, String email, String status, boolean bot,
                           LocalDateTime createdAt, LocalDateTime lastLoginAt,
                           LocalDateTime passwordUpdatedAt) {
 
         public UserRow(long id, String username, String nickname, String passwordHash,
                        int coin, String role, String email, String status,
+                       LocalDateTime createdAt, LocalDateTime lastLoginAt,
+                       LocalDateTime passwordUpdatedAt) {
+            this(id, username, nickname, passwordHash, coin, role, email, status, false,
+                    createdAt, lastLoginAt, passwordUpdatedAt);
+        }
+
+        public UserRow(long id, String username, String nickname, String passwordHash,
+                       int coin, String role, String email, String status,
                        LocalDateTime createdAt, LocalDateTime lastLoginAt) {
-            this(id, username, nickname, passwordHash, coin, role, email, status,
+            this(id, username, nickname, passwordHash, coin, role, email, status, false,
                     createdAt, lastLoginAt, null);
         }
     }

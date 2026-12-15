@@ -6,6 +6,7 @@ public final class MahjongSeat {
     private Long userId;
     private String nickname;
     private boolean robot;
+    private boolean disguised;
     private boolean ready;
     private int score;
 
@@ -18,15 +19,25 @@ public final class MahjongSeat {
     public Long userId() { return userId; }
     public String nickname() { return nickname; }
     public boolean robot() { return robot; }
+    public boolean disguised() { return disguised; }
     public boolean ready() { return ready; }
     public int score() { return score; }
     public boolean occupied() { return userId != null; }
 
     public void sit(long userId, String nickname, boolean robot, boolean ready) {
+        sit(userId, nickname, robot, ready, false);
+    }
+
+    public void sit(long userId, String nickname, boolean robot, boolean ready, boolean disguised) {
         this.userId = userId;
         this.nickname = nickname;
         this.robot = robot;
+        this.disguised = disguised;
         this.ready = ready;
+    }
+
+    public void setDisguised(boolean disguised) {
+        this.disguised = disguised;
     }
 
     public void setReady(boolean ready) {
@@ -41,6 +52,7 @@ public final class MahjongSeat {
         this.userId = null;
         this.nickname = null;
         this.robot = false;
+        this.disguised = false;
         this.ready = false;
         this.score = 0;
     }

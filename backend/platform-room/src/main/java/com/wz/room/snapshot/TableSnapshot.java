@@ -40,7 +40,17 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                                boolean ready, boolean online, boolean robot, int score,
                                int timeoutCount, int totalGames,
                                List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
-                               String policyHitDate, boolean left) {
+                               String policyHitDate, boolean left, boolean disguised) {
+
+        public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
+                            boolean ready, boolean online, boolean robot, int score,
+                            int timeoutCount, int totalGames,
+                            List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
+                            String policyHitDate, boolean left) {
+            this(no, userId, nickname, sessionId, ready, online, robot, score,
+                    timeoutCount, totalGames, recentPolicyIds, todayPolicyHits,
+                    policyHitDate, left, false);
+        }
 
         static SeatSnapshot of(Seat seat) {
             return new SeatSnapshot(seat.no(), seat.userId(), seat.nickname(), seat.sessionId(),
@@ -48,7 +58,7 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                     seat.timeoutCount(), seat.totalGames(),
                     new ArrayList<>(seat.recentPolicyIds()),
                     new LinkedHashMap<>(seat.todayPolicyHits()), seat.policyHitDate(),
-                    seat.left());
+                    seat.left(), seat.disguised());
         }
     }
 

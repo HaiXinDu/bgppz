@@ -12,6 +12,7 @@ export type Tab =
   | 'users'
   | 'recharge'
   | 'tables'
+  | 'bots'
   | 'system'
   | 'rbac'
 
@@ -26,6 +27,7 @@ export const TAB_PERMISSIONS: Record<Tab, string[]> = {
   users: ['user:read'],
   recharge: ['recharge:read'],
   tables: ['table:read'],
+  bots: ['system:info'],
   system: ['system:info'],
   rbac: ['role:manage']
 }
@@ -41,6 +43,7 @@ export const TAB_TITLES: Record<Tab, string> = {
   users: '用户管理',
   recharge: '充值管理',
   tables: '牌桌管理',
+  bots: 'AI 玩家',
   system: '系统状态',
   rbac: '角色权限'
 }
@@ -56,6 +59,7 @@ export const TAB_DESCRIPTIONS: Record<Tab, string> = {
   users: '检索玩家账号，查看详情并调整角色、蛙币与封禁状态',
   recharge: '审核站内充值申请，通过后立即发放蛙币',
   tables: '查看在线牌桌与座位状态，必要时解散异常牌桌',
+  bots: '配置伪装真人的 AI 模拟玩家，控制在线规模、活跃节奏与各游戏参与状态',
   system: '查看后端运行时长、内存、线程与在线牌桌概况',
   rbac: '管理角色与权限分配，敏感权限仅超级管理员可授予'
 }

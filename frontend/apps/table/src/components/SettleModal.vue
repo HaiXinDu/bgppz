@@ -143,7 +143,7 @@ onUnmounted(() => {
               :style="{ animationDelay: `${idx * 70}ms` }"
             >
               <span class="who">
-                <span class="seat-icon" :data-seat="row.seat" :class="{ landlord: row.role === '地主' }" aria-hidden="true"></span>
+                <span class="seat-icon portrait" :data-actor="row.role === '地主' ? 3 : row.seat" aria-hidden="true"></span>
                 <span class="settle-name">{{ row.nickname }}</span>
                 <em>{{ row.role }}{{ row.self ? ' · 我' : '' }}</em>
               </span>
@@ -393,11 +393,9 @@ onUnmounted(() => {
   height: 28px;
   border: 1px solid #ffdfa98c;
   border-radius: 50%;
-  background: url('../assets/frog-seats.webp') 0 0 / 200% 200%;
+  animation: none;
 }
-.seat-icon[data-seat="1"] { background-position: 100% 0; }
-.seat-icon[data-seat="2"] { background-position: 0 100%; }
-.seat-icon.landlord { background-position: 100% 100%; border-color: #efbd69; }
+.seat-icon[data-actor="3"] { border-color: #efbd69; }
 .settle-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .who em {

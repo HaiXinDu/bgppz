@@ -39,6 +39,7 @@ import { loadPolicyPlayers } from './composables/usePolicyPlayers'
 import { clearToastTimer, notify, toast } from './composables/useToast'
 import AlertsTab from './views/AlertsTab.vue'
 import AuditTab from './views/AuditTab.vue'
+import BotsTab from './views/BotsTab.vue'
 import GamesTab from './views/GamesTab.vue'
 import OverviewTab from './views/OverviewTab.vue'
 import PolicyTab from './views/PolicyTab.vue'
@@ -371,6 +372,8 @@ onUnmounted(() => {
       <RechargeTab v-else-if="tab === 'recharge'" />
 
       <TablesTab v-else-if="tab === 'tables'" />
+
+      <BotsTab v-else-if="tab === 'bots'" />
 
       <SystemTab v-else-if="tab === 'system'" />
 

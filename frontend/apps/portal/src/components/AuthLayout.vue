@@ -53,7 +53,7 @@ defineProps<{
 }
 
 .auth-scene {
-  background: url('../assets/lobby/hero/moonlit-ddzz.webp') 84% center / cover;
+  background: url('../assets/lobby/hero/mascot-ddzz.webp') 86% center / cover;
   mask-image: linear-gradient(90deg, transparent, #000 25%);
 }
 

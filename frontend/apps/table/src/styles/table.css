@@ -20,7 +20,7 @@ body {
   height:100%;
   --actor: 0%;
   display:block;
-  background: url('../assets/cast.webp') var(--actor) 0 / 400% 400%;
+  background: url('../assets/mascot-cast.webp') var(--actor) 0 / 400% 400% no-repeat;
   animation: breathe 3.7s ease-in-out infinite, blink-eyes 5.2s steps(1) infinite;
 }
 .portrait[data-actor="1"] { --actor:33.333%; animation-delay:-1.1s; }

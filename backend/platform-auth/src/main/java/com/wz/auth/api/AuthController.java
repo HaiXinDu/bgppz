@@ -101,7 +101,7 @@ public class AuthController {
         String throttleKey = row != null ? row.username() : request.account();
         loginThrottle.check(throttleKey);
 
-        boolean verified = row != null
+        boolean verified = row != null && !row.bot() && row.passwordHash() != null
                 ? PasswordHasher.verify(request.password(), row.passwordHash())
                 : PasswordHasher.verify(request.password(), DUMMY_HASH) && false;
         if (!verified) {
@@ -133,7 +133,7 @@ public class AuthController {
             return ApiResult.ok();
         }
         userRepository.findByAccount(request.account()).ifPresent(row -> {
-            if (row.email() != null && !row.email().isBlank()) {
+            if (!row.bot() && row.email() != null && !row.email().isBlank()) {
                 try {
                     passwordResetService.issue(row.username(), row.email());
                 } catch (RuntimeException e) {
@@ -151,7 +151,7 @@ public class AuthController {
     public ApiResult<Void> resetPassword(@RequestBody ResetRequest request) {
         validatePassword(request.newPassword());
         UserRepository.UserRow row = userRepository.findByAccount(request.account()).orElse(null);
-        if (row == null) {
+        if (row == null || row.bot()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "验证码已过期，请重新获取");
         }
         passwordResetService.verify(row.username(), request.code());

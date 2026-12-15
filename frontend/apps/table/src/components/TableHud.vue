@@ -83,7 +83,7 @@ const emit = defineEmits<{
         <WzIcon :name="soundMuted ? 'volume-x' : 'volume'" :size="14" />
         <span>{{ soundMuted ? '静音' : '音效' }}</span>
       </button>
-      <button class="hud-btn danger" type="button" @click="emit('leave')">
+      <button class="hud-btn danger" type="button" aria-label="离开" @click="emit('leave')">
         <WzIcon name="logout" :size="14" />
         <span>离开</span>
       </button>
@@ -281,6 +281,12 @@ const emit = defineEmits<{
 }
 @media (max-width: 365px) {
   .brand-text small { display: none; }
+}
+@media (max-width: 365px), (min-width: 620px) and (max-width: 740px) and (max-height: 560px) {
+  .hud-right { gap: 3px; }
+  .hud-right :deep(.wz-lang-btn) { width: 30px; height: 28px; justify-content: center; padding: 0; }
+  .hud-right :deep(.wz-lang-btn span), .hud-right :deep(.wz-lang-caret), .danger span { display: none; }
+  .hud-right .conn, .hud-right .field-chip, .hud-right .wz-coin-badge { padding-inline: 4px; }
 }
 dialog { color: #ffdfa0; width: min(500px,94vw); border-radius: 20px; border: 1px solid #efd49488; background: linear-gradient(145deg,#123f3d,#071d1e); }
 dialog::backdrop { background:#021213c9; }

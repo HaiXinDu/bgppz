@@ -970,7 +970,7 @@
 
 /* 2 × 4 图集，边缘内缩以避免缩放时露出相邻画面 */
 .scene {
-  background: url('../assets/lobby/moonlit-games.webp') var(--scene, 0 0) / 200% 400% no-repeat;
+  background: url('../assets/lobby/mascot-games.webp') var(--scene, 0 0) / 200% 400% no-repeat;
   transform: scale(1.035);
 }
 .cv-ddzz { --scene: 0% 0%; }
@@ -1186,6 +1186,11 @@
   text-align: center;
   padding: 40px 0;
   color: var(--text-3);
+}
+
+.empty img {
+  display: block;
+  margin: 0 auto 10px;
 }
 
 /* ---------- 实时开奖 ---------- */
@@ -1501,7 +1506,7 @@
   height: 52px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: url('../assets/lobby/hero/moonlit-ddzz.webp') 86% 23% / 455% auto no-repeat;
+  background: #124344 url('../assets/lobby/mascot-classic.webp') center / cover no-repeat;
   box-shadow: 0 0 0 3px rgba(232, 194, 122, 0.3);
 }
 

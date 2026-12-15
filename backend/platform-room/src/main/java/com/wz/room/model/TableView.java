@@ -29,9 +29,11 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
             List<String> cards = reveal
                     ? hand.state().handOf(seat.no()).stream().map(Card::code).toList()
                     : List.of();
-            boolean aiBot = seat.userId() != null && seat.userId() < 0;
+            boolean disguised = seat.disguised();
+            boolean aiBot = !disguised && seat.userId() != null && seat.userId() < 0;
+            boolean visibleRobot = !disguised && seat.robot();
             seatViews.add(new SeatView(seat.no(), seat.nickname(), seat.occupied(),
-                    seat.ready(), seat.online(), seat.robot(), seat.score(),
+                    seat.ready(), seat.online(), visibleRobot, seat.score(),
                     hand == null ? 0 : hand.state().handSizeOf(seat.no()), cards, aiBot));
         }
 

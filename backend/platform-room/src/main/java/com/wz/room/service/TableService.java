@@ -9,6 +9,7 @@ import com.wz.ai.play.PlayGenerator;
 import com.wz.ai.split.HandSplitter;
 import com.wz.ai.split.SplitResult;
 import com.wz.common.api.ErrorCode;
+import com.wz.common.bot.BotPersonaProvider;
 import com.wz.common.exception.BizException;
 import com.wz.deal.CommitReveal;
 import com.wz.deal.DealPipeline;
@@ -135,6 +136,13 @@ public class TableService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private GameCatalogRepository catalog;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BotPersonaProvider botPersonaProvider;
+
+    public void setBotPersonaProvider(BotPersonaProvider botPersonaProvider) {
+        this.botPersonaProvider = botPersonaProvider;
+    }
 
     private GameConfig checkCatalog(int baseScore) {
         GameConfig cfg = catalog == null
@@ -279,6 +287,10 @@ public class TableService {
     }
 
     private boolean addBotInternal(Table table, String nickname) {
+        return addBotInternal(table, nickname, false);
+    }
+
+    private boolean addBotInternal(Table table, String nickname, boolean disguised) {
         if (table.status() != TableStatus.WAITING) {
             return false;
         }
@@ -288,6 +300,7 @@ public class TableService {
         }
         free.occupy(-(free.no() + 1L), nickname == null ? "机器人" + (free.no() + 1) : nickname, null);
         free.setRobot(true);
+        free.setDisguised(disguised);
         free.setReady(true);
         free.setOnline(true);
         if (table.allReady()) {
@@ -579,14 +592,47 @@ public class TableService {
     }
 
     private void fillWithBots(Table table) {
+        boolean disguise = !table.practice()
+                && botPersonaProvider != null
+                && botPersonaProvider.isTableDisguiseEnabled(GameCodes.DDZZ);
         int added = 0;
-        while (table.occupiedCount() < SEAT_COUNT
-                && addBotInternal(table, "机器人" + (table.occupiedCount() + 1))) {
+        List<String> joinedNames = new ArrayList<>();
+        while (table.occupiedCount() < SEAT_COUNT) {
+            String nickname;
+            boolean seatDisguised = false;
+            if (disguise) {
+                List<String> used = table.seats().stream()
+                        .filter(Seat::occupied)
+                        .map(Seat::nickname)
+                        .filter(n -> n != null && !n.isBlank())
+                        .toList();
+                var persona = botPersonaProvider.pickForTable(GameCodes.DDZZ, used);
+                if (persona.isPresent()) {
+                    nickname = persona.get().nickname();
+                    seatDisguised = true;
+                } else {
+                    nickname = "机器人" + (table.occupiedCount() + 1);
+                }
+            } else {
+                nickname = "机器人" + (table.occupiedCount() + 1);
+            }
+            if (!addBotInternal(table, nickname, seatDisguised)) {
+                break;
+            }
             added++;
+            if (seatDisguised) {
+                joinedNames.add(nickname);
+            }
         }
         if (added > 0) {
             broadcast(table);
-            broadcaster.broadcast(table.id(), TableEvent.system("已补充 " + added + " 个机器人"));
+            if (!joinedNames.isEmpty() && joinedNames.size() == added) {
+                for (String name : joinedNames) {
+                    broadcaster.broadcast(table.id(), TableEvent.system(name + " 加入了牌桌"));
+                }
+            } else {
+                broadcaster.broadcast(table.id(), TableEvent.system("已补充 " + added + " 个机器人"));
+            }
         }
     }
 
@@ -641,8 +687,23 @@ public class TableService {
                     choice.cards().stream().map(Card::code).toList()));
             persistPlay(hand, seatNo, choice, sourceFor(seat));
             sendHandIfPresent(table, seatNo);
+            maybeSendDisguisedBotChat(table, seat, choice);
         }
         afterAction(table, hand);
+    }
+
+    private void maybeSendDisguisedBotChat(Table table, Seat seat, Play choice) {
+        if (!seat.disguised()) {
+            return;
+        }
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        if (choice.bomb() && rng.nextInt(100) < 22) {
+            String msg = rng.nextBoolean() ? "💣" : "👏";
+            broadcaster.broadcast(table.id(), TableEvent.chat(seat.no(), msg));
+        } else if (rng.nextInt(100) < 4) {
+            String[] casual = {"👍", "👏", "你的牌打得也太好了", "和你合作真是太愉快了"};
+            broadcaster.broadcast(table.id(), TableEvent.chat(seat.no(), casual[rng.nextInt(casual.length)]));
+        }
     }
 
     /**
@@ -688,7 +749,13 @@ public class TableService {
 
     private long deadlineFor(Table table, HandState state) {
         Seat current = table.seat(state.currentSeat());
-        return now() + (current.robot() ? ROBOT_TURN_DELAY_MS : TURN_TIMEOUT_MS);
+        if (!current.robot()) {
+            return now() + TURN_TIMEOUT_MS;
+        }
+        if (current.disguised()) {
+            return now() + ThreadLocalRandom.current().nextLong(950L, 2500L);
+        }
+        return now() + ROBOT_TURN_DELAY_MS;
     }
 
     private void startHand(Table table) {
@@ -919,6 +986,7 @@ public class TableService {
             seat.occupy(seatSnapshot.userId(), seatSnapshot.nickname(), seatSnapshot.sessionId());
             seat.setReady(seatSnapshot.ready());
             seat.setLeft(seatSnapshot.left());
+            seat.setDisguised(seatSnapshot.disguised());
             // 重启后没有存活的 WebSocket 会话，人类座位一律先标记离线；机器人保持在线。
             seat.restore(seatSnapshot.score(), seatSnapshot.timeoutCount(),
                     seatSnapshot.totalGames(), seatSnapshot.robot(), seatSnapshot.robot());

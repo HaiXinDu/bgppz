@@ -362,11 +362,14 @@ const parsed = computed(() => {
   line-height: 0;
   overflow: hidden;
   border-color: #c59440;
-  background: url('../assets/frog-seats.webp') 0 100% / 200% 200%;
+  background: #142741 url('../assets/mascot-joker-black.webp') center / cover no-repeat;
   color: transparent;
   text-shadow: none;
 }
-.card.joker-big:not(.small) .pip { background-position: 100% 100%; }
+.card.joker-big:not(.small) .pip {
+  background-color: #771921;
+  background-image: url('../assets/mascot-joker-red.webp');
+}
 .card.joker:not(.small)::before { top: 76%; }
 .card:not(.small):not(:last-child):not(.joker) .pip { opacity: .17; }
 .card.joker:not(.small):not(:last-child) .pip {
@@ -419,7 +422,7 @@ const parsed = computed(() => {
 .card.selected { border-color:#efac28; }
 .court-art {
   position:absolute; width:41%; left:4%; top:51%; aspect-ratio:1;
-  background:url('../assets/cast.webp') var(--face,0%) 0 / 400% 400%;
+  background:url('../assets/mascot-cast.webp') var(--face,0%) 0 / 400% 400% no-repeat;
   border:1px solid #c49340; border-radius:42% 42% 9% 9%;
 }
 .court-art[data-rank="Q"] { --face:33.3333%; }

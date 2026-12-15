@@ -34,6 +34,12 @@ platform:
   mahjong:
     max-restore: ${MAHJONG_MAX_RESTORE:100}
     scheduler-enabled: ${MAHJONG_SCHEDULER_ENABLED:true}
+  ai-players:
+    scheduler-enabled: ${AI_PLAYERS_SCHEDULER_ENABLED:true}
+    tick-ms: ${AI_PLAYERS_TICK_MS:3000}
+    initial-delay-ms: ${AI_PLAYERS_INITIAL_DELAY_MS:10000}
+    min-bot-balance: ${AI_PLAYERS_MIN_BALANCE:600}
+    topup-target-balance: ${AI_PLAYERS_TOPUP_TARGET:4000}
   holdem:
     rake-percent: ${HOLDEM_RAKE_PERCENT:5}
     min-hand-interval-ms: ${HOLDEM_MIN_HAND_INTERVAL_MS:3000}

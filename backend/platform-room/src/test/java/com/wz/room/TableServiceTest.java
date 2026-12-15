@@ -542,6 +542,58 @@ class TableServiceTest {
         assertThat(com.wz.deal.CommitReveal.verify(settled.serverSeed(), settled.seedCommit())).isTrue();
     }
 
+    @Test
+    @DisplayName("开启 AI 伪装时，匹配桌补位隐藏机器人标识且使用自然昵称，练习桌保持机器人标识")
+    void disguisesBotsOnMatchableTableButKeepsPracticeBotLabels() throws Exception {
+        RoomSettings settings = new RoomSettings();
+        settings.setBotFillEnabled(true);
+        settings.setBotFillSeconds(5);
+        TestableTableService disguisedService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()), settings);
+        disguisedService.setBotPersonaProvider(new com.wz.common.bot.BotPersonaProvider() {
+            private final List<String> names = List.of("晚风拂柳", "清茶半盏", "阿杰爱打牌");
+
+            @Override
+            public boolean isTableDisguiseEnabled(String gameCode) {
+                return "ddzz".equals(gameCode);
+            }
+
+            @Override
+            public java.util.Optional<Persona> pickForTable(String gameCode, java.util.Collection<String> excluded) {
+                return names.stream()
+                        .filter(n -> !excluded.contains(n))
+                        .findFirst()
+                        .map(n -> new Persona(9001L, n, "NORMAL"));
+            }
+        });
+
+        TableService.JoinResult matchJoined = disguisedService.quickJoin(7701L, "真人测试", 1, "sess-1");
+        disguisedService.advance(6_000L);
+        disguisedService.tick(disguisedService.clock());
+
+        TableView matchView = disguisedService.view(matchJoined.view().tableId());
+        assertThat(matchView.seats()).hasSize(3);
+        assertThat(matchView.seats()).allSatisfy(seat -> {
+            assertThat(seat.occupied()).isTrue();
+            assertThat(seat.aiBot()).isFalse();
+            assertThat(seat.robot()).isFalse();
+            assertThat(seat.nickname()).doesNotStartWith("机器人");
+        });
+        Table matchTable = disguisedService.tables().stream()
+                .filter(t -> t.id() == matchJoined.view().tableId())
+                .findFirst().orElseThrow();
+        assertThat(matchTable.seat(1).disguised()).isTrue();
+        assertThat(matchTable.seat(1).robot()).isTrue();
+
+        // 练习桌必须保留机器人标识与名称，兼容既有行为与 E2E
+        TableService.JoinResult practiceJoined = disguisedService.startPractice(7702L, "练习玩家", 1, BotLevel.NORMAL);
+        TableView practiceView = practiceJoined.view();
+        long botCount = practiceView.seats().stream()
+                .filter(s -> s.aiBot() && s.nickname().startsWith("机器人"))
+                .count();
+        assertThat(botCount).isEqualTo(2);
+    }
+
     private Table find(long tableId) {
         return service.tables().stream()
                 .filter(table -> table.id() == tableId)

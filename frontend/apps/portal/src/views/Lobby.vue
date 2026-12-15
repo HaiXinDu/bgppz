@@ -7,7 +7,7 @@ import { lobbySearch, pendingLobbySection } from '../lib/lobbyState'
 import { openTableWithHandoff } from '../lib/navigation'
 
 import { WzIcon } from '@wz/ui'
-import heroDdzz from '../assets/lobby/hero/moonlit-ddzz.webp'
+import heroDdzz from '../assets/lobby/hero/mascot-ddzz.webp'
 
 import { catalogError, games, loadCatalog, type LobbyGame } from '../lib/gameCatalog'
 import { useLobbyActivity, rouletteColorOf } from '../lib/useLobbyActivity'
@@ -672,7 +672,10 @@ onUnmounted(() => {
             </article>
           </div>
           <p v-if="catalogError" class="empty">游戏目录暂时不可用，<button @click="loadCatalog()">重试</button></p>
-          <p v-else-if="!filteredGames.length" class="empty">没有找到匹配的游戏 🐸</p>
+          <p v-else-if="!filteredGames.length" class="empty">
+            <img src="../assets/lobby/mascot-search.webp" width="88" height="88" alt="" />
+            没有找到匹配的游戏
+          </p>
         </section>
 
         <!-- 实时开奖 -->

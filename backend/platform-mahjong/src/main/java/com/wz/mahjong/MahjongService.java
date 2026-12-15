@@ -3,6 +3,7 @@ package com.wz.mahjong;
 import com.wz.score.game.rules.RoundRules;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wz.common.api.ErrorCode;
+import com.wz.common.bot.BotPersonaProvider;
 import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
@@ -49,6 +50,13 @@ public class MahjongService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private MahjongSnapshots snapshots;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BotPersonaProvider botPersonaProvider;
+
+    public void setBotPersonaProvider(BotPersonaProvider botPersonaProvider) {
+        this.botPersonaProvider = botPersonaProvider;
+    }
 
     @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
     public void recover() {
@@ -372,6 +380,9 @@ public class MahjongService {
                 }
                 MahjongGameState game = table.game();
                 if (game == null || !"PLAYING".equals(table.status())) {
+                    if (tryAutoFillWaitingTable(table, nowMs)) {
+                        pushAllHumans(table);
+                    }
                     continue;
                 }
                 boolean changed = driveSingleStep(table, game, nowMs);
@@ -428,7 +439,7 @@ public class MahjongService {
             boolean acted = false;
             for (Integer seatNo : List.copyOf(game.pendingSeats())) {
                 MahjongSeat seat = table.seat(seatNo);
-                if (seat.robot() && nowMs - game.lastActionAtMs() >= BOT_DELAY_MS) {
+                if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
                     String action = MahjongBot.decideClaim(game, seatNo, game.pendingActionsOf(seatNo));
                     game.submitClaim(seatNo, action, nowMs);
                     acted = true;
@@ -445,7 +456,7 @@ public class MahjongService {
         if ("PLAYING".equals(game.phase())) {
             int seatNo = game.currentSeat();
             MahjongSeat seat = table.seat(seatNo);
-            if (seat.robot() && nowMs - game.lastActionAtMs() >= BOT_DELAY_MS) {
+            if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
                 MahjongBot.TurnDecision decision = MahjongBot.decideTurn(game, seatNo);
                 switch (decision.action()) {
                     case "ZIMO" -> game.zimo(seatNo, nowMs);
@@ -647,12 +658,75 @@ public class MahjongService {
         table.touch(System.currentTimeMillis());
     }
 
+    private long botDelayFor(MahjongSeat seat, long lastActionAtMs, int seatNo) {
+        if (!seat.disguised()) {
+            return BOT_DELAY_MS;
+        }
+        return 950L + Math.floorMod(lastActionAtMs * 31L + seatNo * 97L, 1250L);
+    }
+
+    private boolean tryAutoFillWaitingTable(MahjongTable table, long nowMs) {
+        if (!"WAITING".equals(table.status())
+                || !table.matchable()
+                || table.practice()
+                || table.humanCount() == 0
+                || table.occupiedCount() >= MahjongGameState.SEAT_COUNT) {
+            return false;
+        }
+        if (botPersonaProvider == null || !botPersonaProvider.isTableDisguiseEnabled(GAME_CODE)) {
+            return false;
+        }
+        if (nowMs - table.lastActiveAtMs() < 4000L) {
+            return false;
+        }
+        MahjongSeat free = table.firstFreeSeat().orElse(null);
+        if (free == null) {
+            return false;
+        }
+        List<String> used = table.seats().stream()
+                .filter(MahjongSeat::occupied)
+                .map(MahjongSeat::nickname)
+                .filter(n -> n != null && !n.isBlank())
+                .toList();
+        var persona = botPersonaProvider.pickForTable(GAME_CODE, used);
+        if (persona.isEmpty()) {
+            return false;
+        }
+        long botId = -((long) free.no() + 1L + (table.id() % 10000) * 10);
+        free.sit(botId, persona.get().nickname(), true, true, true);
+        table.touch(nowMs);
+        if (table.allReady()) {
+            GameConfig cfg = currentConfig();
+            if (cfg.enabled() && !cfg.comingSoon()) {
+                startNewRound(table, cfg.maxPayout());
+            }
+        }
+        return true;
+    }
+
     private void fillRemainingWithBots(MahjongTable table) {
+        boolean disguise = !table.practice()
+                && botPersonaProvider != null
+                && botPersonaProvider.isTableDisguiseEnabled(GAME_CODE);
         int botIdx = 0;
         for (MahjongSeat seat : table.seats()) {
             if (!seat.occupied()) {
+                String nickname = BOT_NAMES[botIdx % BOT_NAMES.length];
+                boolean seatDisguised = false;
+                if (disguise) {
+                    List<String> used = table.seats().stream()
+                            .filter(MahjongSeat::occupied)
+                            .map(MahjongSeat::nickname)
+                            .filter(n -> n != null && !n.isBlank())
+                            .toList();
+                    var persona = botPersonaProvider.pickForTable(GAME_CODE, used);
+                    if (persona.isPresent()) {
+                        nickname = persona.get().nickname();
+                        seatDisguised = true;
+                    }
+                }
                 seat.sit(-((long) seat.no() + 1L + (table.id() % 10000) * 10),
-                        BOT_NAMES[botIdx % BOT_NAMES.length], true, true);
+                        nickname, true, true, seatDisguised);
                 botIdx++;
             } else if (!seat.robot()) {
                 seat.setReady(true);
@@ -701,7 +775,7 @@ public class MahjongService {
                     s,
                     seat.occupied(),
                     seat.nickname(),
-                    seat.robot(),
+                    !seat.disguised() && seat.robot(),
                     seat.ready(),
                     seat.score(),
                     handSize,

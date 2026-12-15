@@ -360,6 +360,7 @@ public class SysAdminController {
         item.put("role", row.role());
         item.put("roles", roles);
         item.put("status", row.status());
+        item.put("bot", row.bot());
         item.put("coin", row.coin());
         item.put("createdAt", row.createdAt());
         item.put("lastLoginAt", row.lastLoginAt());

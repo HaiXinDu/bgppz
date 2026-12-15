@@ -21,6 +21,7 @@ public final class Seat {
     private boolean ready;
     private boolean online;
     private boolean robot;
+    private boolean disguised;
     private boolean left;
     private int score;
     private int timeoutCount;
@@ -40,6 +41,7 @@ public final class Seat {
         this.online = true;
         this.ready = false;
         this.robot = false;
+        this.disguised = false;
         this.left = false;
         this.timeoutCount = 0;
     }
@@ -51,6 +53,7 @@ public final class Seat {
         this.online = false;
         this.ready = false;
         this.robot = false;
+        this.disguised = false;
         this.left = false;
         this.timeoutCount = 0;
         clearPolicyState();
@@ -102,6 +105,14 @@ public final class Seat {
 
     public void setRobot(boolean robot) {
         this.robot = robot;
+    }
+
+    public boolean disguised() {
+        return disguised;
+    }
+
+    public void setDisguised(boolean disguised) {
+        this.disguised = disguised;
     }
 
     public boolean left() {

@@ -413,3 +413,39 @@ export interface SystemInfo {
   superAdmins: number
   javaVersion: string
 }
+
+export interface AiBotConfig {
+  enabled: boolean
+  disguiseTables: boolean
+  targetOnline: number
+  activityLevel: 'LOW' | 'NORMAL' | 'HIGH'
+  enabledGames: string[]
+  updatedBy?: string
+  updatedAt?: string
+}
+
+export interface AiBotRow {
+  userId: string
+  username: string
+  nickname: string
+  style: 'CONSERVATIVE' | 'NORMAL' | 'BOLD'
+  preferredGames: string[]
+  active: boolean
+  online: boolean
+  currentGame: string | null
+  coin: number
+  roundsPlayed: number
+  lastGame: string | null
+  lastActionAt: string | null
+}
+
+export interface AiBotsStatus {
+  config: AiBotConfig
+  totalBots: number
+  activeBots: number
+  onlineBots: number
+  totalSimulatedRounds: number
+  onlineByGame: Record<string, number>
+  roundsByGame: Record<string, number>
+  bots: AiBotRow[]
+}
