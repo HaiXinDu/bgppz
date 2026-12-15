@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { WzIcon } from '@wz/ui'
 import { api, type RbacPermission, type RbacRole } from '../api'
+import StatusBadge from './ui/StatusBadge.vue'
+import { useAuthStore } from '../stores/auth'
+import { useUiStore } from '../stores/ui'
 
-const emit = defineEmits<{ changed: [] }>()
+const auth = useAuthStore()
+const ui = useUiStore()
 
 const roles = ref<RbacRole[]>([])
 const permissions = ref<RbacPermission[]>([])
 const selectedCode = ref('')
+const permKeyword = ref('')
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
@@ -18,9 +24,31 @@ const form = reactive({
   permissions: [] as string[]
 })
 
+const groupLabels: Record<string, string> = {
+  policy: '发牌策略',
+  hand: '对局与复盘',
+  alert: '分布告警',
+  audit: '审计流水',
+  stats: '统计与游戏',
+  user: '用户管理',
+  recharge: '充值审核',
+  table: '在线牌桌',
+  system: '系统配置',
+  rbac: '角色权限'
+}
+
 const groups = computed(() => {
+  const kw = permKeyword.value.trim().toLowerCase()
   const map = new Map<string, RbacPermission[]>()
   for (const permission of permissions.value) {
+    if (
+      kw &&
+      !permission.name.toLowerCase().includes(kw) &&
+      !permission.code.toLowerCase().includes(kw) &&
+      !(groupLabels[permission.groupCode] ?? permission.groupCode).toLowerCase().includes(kw)
+    ) {
+      continue
+    }
     const list = map.get(permission.groupCode) ?? []
     list.push(permission)
     map.set(permission.groupCode, list)
@@ -32,19 +60,6 @@ const isNew = computed(() => !selectedCode.value)
 const selected = computed(() => roles.value.find((role) => role.code === selectedCode.value) ?? null)
 const isSuper = computed(() => selectedCode.value === 'SUPER_ADMIN')
 const readOnly = computed(() => isSuper.value || selectedCode.value === 'PLAYER')
-
-const groupLabels: Record<string, string> = {
-  policy: '策略',
-  hand: '对局',
-  alert: '告警',
-  audit: '审计',
-  stats: '统计',
-  user: '用户',
-  recharge: '充值',
-  table: '牌桌',
-  system: '系统',
-  rbac: '权限管理'
-}
 
 async function load() {
   error.value = ''
@@ -90,20 +105,27 @@ function hasPermission(code: string): boolean {
   return form.permissions.includes(code)
 }
 
+function permissionDisabled(permission: RbacPermission): boolean {
+  if (readOnly.value) return true
+  return permission.sensitive && !isSuper.value
+}
+
 function togglePermission(code: string, sensitive: boolean) {
   if (readOnly.value) return
   if (sensitive && !isSuper.value) return
   const index = form.permissions.indexOf(code)
-  if (index >= 0) {
-    form.permissions.splice(index, 1)
-  } else {
-    form.permissions.push(code)
-  }
+  if (index >= 0) form.permissions.splice(index, 1)
+  else form.permissions.push(code)
 }
 
-function permissionDisabled(permission: RbacPermission): boolean {
-  if (readOnly.value) return true
-  return permission.sensitive && !isSuper.value
+function toggleGroup(items: RbacPermission[], selectAll: boolean) {
+  if (readOnly.value) return
+  for (const perm of items) {
+    if (permissionDisabled(perm)) continue
+    const idx = form.permissions.indexOf(perm.code)
+    if (selectAll && idx < 0) form.permissions.push(perm.code)
+    if (!selectAll && idx >= 0) form.permissions.splice(idx, 1)
+  }
 }
 
 async function save() {
@@ -125,15 +147,16 @@ async function save() {
     if (isNew.value) {
       await api('/api/sys/rbac/roles', { method: 'POST', body: JSON.stringify(body) })
     } else {
-      await api(`/api/sys/rbac/roles/${selectedCode.value}`, {
+      await api(`/api/sys/rbac/roles/${encodeURIComponent(selectedCode.value)}`, {
         method: 'PUT',
         body: JSON.stringify(body)
       })
     }
     selectedCode.value = body.code
     await load()
+    await auth.loadRoleOptions()
     message.value = success
-    emit('changed')
+    ui.notify(success)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -142,20 +165,24 @@ async function save() {
 }
 
 async function remove() {
-  if (!selected.value || selected.value.builtIn) {
-    return
-  }
-  if (!window.confirm(`确认删除角色「${selected.value.name}」？`)) {
-    return
-  }
+  if (!selected.value || selected.value.builtIn) return
+  const ok = await ui.confirm({
+    title: `删除角色「${selected.value.name}」？`,
+    message: '删除后该角色编码将被移除，请确保不再依赖该自定义角色。',
+    detail: `角色编码：${selected.value.code}`,
+    confirmText: '确认删除',
+    tone: 'danger'
+  })
+  if (!ok) return
   busy.value = true
   error.value = ''
   try {
-    await api(`/api/sys/rbac/roles/${selected.value.code}`, { method: 'DELETE' })
+    await api(`/api/sys/rbac/roles/${encodeURIComponent(selected.value.code)}`, { method: 'DELETE' })
     selectedCode.value = ''
     await load()
+    await auth.loadRoleOptions()
     message.value = '角色已删除'
-    emit('changed')
+    ui.notify('角色已删除')
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -164,37 +191,53 @@ async function remove() {
 }
 
 onMounted(load)
+
+defineExpose({ reload: load })
 </script>
 
 <template>
   <section class="rbac">
     <aside class="card role-panel">
-      <header class="panel-head">
-        <h2>角色</h2>
-        <button class="btn mini primary" type="button" @click="newRole">新建角色</button>
+      <header class="card-head">
+        <div>
+          <h2>角色列表</h2>
+          <p class="card-sub">共 {{ roles.length }} 个角色</p>
+        </div>
+        <button class="btn mini primary" type="button" @click="newRole">
+          <WzIcon name="plus" :size="13" />
+          <span>新建角色</span>
+        </button>
       </header>
-      <button
-        v-for="role in roles"
-        :key="role.code"
-        class="role-item"
-        :class="{ on: role.code === selectedCode }"
-        type="button"
-        @click="selectRole(role)"
-      >
-        <span>
-          <b>{{ role.name }}</b>
-          <em>{{ role.code }}</em>
-        </span>
-        <span class="role-meta">
-          <i v-if="role.builtIn" class="tag muted">内置</i>
-          <i class="tag off">{{ role.permissions.length }}</i>
-        </span>
-      </button>
+
+      <div class="role-list">
+        <button
+          v-for="role in roles"
+          :key="role.code"
+          class="role-item"
+          :class="{ on: role.code === selectedCode }"
+          type="button"
+          @click="selectRole(role)"
+        >
+          <span class="role-main">
+            <b>{{ role.name }}</b>
+            <em class="mono">{{ role.code }}</em>
+          </span>
+          <span class="role-meta tabular">
+            <StatusBadge v-if="role.builtIn" tone="muted">内置</StatusBadge>
+            <StatusBadge :tone="role.code === selectedCode ? 'gold' : 'muted'">
+              {{ role.permissions.length }}
+            </StatusBadge>
+          </span>
+        </button>
+      </div>
     </aside>
 
     <section class="card editor">
-      <header class="panel-head">
-        <h2>{{ isNew ? '新建角色' : `编辑 ${selected?.name ?? ''}` }}</h2>
+      <header class="card-head">
+        <div>
+          <h2>{{ isNew ? '新建角色' : `编辑角色 · ${selected?.name ?? ''}` }}</h2>
+          <p class="card-sub">已选 {{ form.permissions.length }} / {{ permissions.length }} 项权限</p>
+        </div>
         <button
           v-if="selected && !selected.builtIn"
           class="btn mini danger"
@@ -206,8 +249,8 @@ onMounted(load)
         </button>
       </header>
 
-      <p v-if="error" class="alert">{{ error }}</p>
-      <p v-if="message" class="ok">{{ message }}</p>
+      <p v-if="error" class="alert" role="alert">{{ error }}</p>
+      <p v-if="message" class="ok" role="status">{{ message }}</p>
 
       <div class="form-grid">
         <label>
@@ -220,26 +263,43 @@ onMounted(load)
         </label>
         <label class="wide">
           描述
-          <input v-model="form.description" placeholder="可选" />
+          <input v-model="form.description" placeholder="说明该角色适用的运营岗位（可选）" />
         </label>
       </div>
 
-      <p v-if="readOnly" class="tip">
-        {{ isSuper ? '超级管理员始终拥有全部权限。' : '玩家角色不能拥有后台权限。' }}
+      <p v-if="readOnly" class="notice-gold" style="margin-top: 12px">
+        {{ isSuper ? '超级管理员默认拥有系统全部权限，不可裁剪。' : '普通玩家角色不可被授予后台管理权限。' }}
       </p>
+
+      <div class="perm-toolbar">
+        <h4>权限分配矩阵</h4>
+        <input v-model="permKeyword" class="input" placeholder="筛选权限名称 / 编码" />
+      </div>
 
       <div class="permission-groups">
         <div v-for="[group, items] in groups" :key="group" class="permission-group">
-          <h3>{{ groupLabels[group] ?? group }}</h3>
-          <label v-for="permission in items" :key="permission.code" class="permission">
+          <div class="pg-head">
+            <h3>{{ groupLabels[group] ?? group }}</h3>
+            <div v-if="!readOnly" class="pg-ops">
+              <button type="button" class="pg-link" @click="toggleGroup(items, true)">全选</button>
+              <button type="button" class="pg-link" @click="toggleGroup(items, false)">清空</button>
+            </div>
+          </div>
+
+          <label
+            v-for="permission in items"
+            :key="permission.code"
+            class="permission"
+            :class="{ disabled: permissionDisabled(permission) }"
+          >
             <input
               type="checkbox"
               :checked="hasPermission(permission.code)"
               :disabled="permissionDisabled(permission)"
               @change="togglePermission(permission.code, permission.sensitive)"
             />
-            <span>{{ permission.name }}</span>
-            <i v-if="permission.sensitive" class="tag warn">敏感</i>
+            <span class="perm-name">{{ permission.name }}</span>
+            <StatusBadge v-if="permission.sensitive" tone="warn">敏感</StatusBadge>
           </label>
         </div>
       </div>
@@ -248,7 +308,7 @@ onMounted(load)
         <button class="btn primary" type="button" :disabled="busy || readOnly" @click="save">
           {{ isNew ? '创建角色' : '保存权限' }}
         </button>
-        <span v-if="selected?.builtIn" class="tip">内置角色编码不可修改，删除会破坏默认分权。</span>
+        <span v-if="selected?.builtIn" class="tip">内置角色编码不可修改，删除会破坏默认分权机制。</span>
       </div>
     </section>
   </section>
@@ -257,25 +317,12 @@ onMounted(load)
 <style scoped>
 .rbac {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-columns: 290px minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
 
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.panel-head h2 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.role-panel {
+.role-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -289,11 +336,12 @@ onMounted(load)
   width: 100%;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
+  border: 1px solid var(--border-subtle);
   background: var(--bg-inset);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .role-item:hover {
@@ -302,15 +350,15 @@ onMounted(load)
 
 .role-item.on {
   border-color: var(--border-gold);
-  background: rgba(226, 181, 102, 0.1);
+  background: var(--accent-gold-soft);
 }
 
-.role-item b {
+.role-main b {
   display: block;
   font-size: 13px;
 }
 
-.role-item em {
+.role-main em {
   display: block;
   margin-top: 2px;
   font-size: 11px;
@@ -320,23 +368,29 @@ onMounted(load)
 
 .role-meta {
   display: inline-flex;
-  gap: 4px;
+  gap: 5px;
   flex: none;
 }
 
-.form-grid {
-  margin-bottom: 16px;
+.perm-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 12px;
+  flex-wrap: wrap;
 }
 
-.form-grid label.wide {
-  grid-column: 1 / -1;
+.perm-toolbar h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
 }
 
 .permission-groups {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin-top: 10px;
 }
 
 .permission-group {
@@ -346,10 +400,38 @@ onMounted(load)
   background: var(--bg-inset);
 }
 
-.permission-group h3 {
-  margin: 0 0 8px;
+.pg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pg-head h3 {
+  margin: 0;
   font-size: 12px;
   font-weight: 700;
+  color: var(--accent-gold-hi);
+}
+
+.pg-ops {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.pg-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pg-link:hover {
   color: var(--accent-gold-hi);
 }
 
@@ -357,13 +439,23 @@ onMounted(load)
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
+  padding: 5px 0;
   font-size: 12.5px;
   color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.permission.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .permission input {
   accent-color: var(--accent-gold);
+}
+
+.perm-name {
+  flex: 1;
 }
 
 .foot {
@@ -371,9 +463,11 @@ onMounted(load)
   align-items: center;
   gap: 12px;
   margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .rbac,
   .permission-groups {
     grid-template-columns: minmax(0, 1fr);

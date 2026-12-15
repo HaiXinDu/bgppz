@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, type AiBotsStatus } from '../api'
-import { can } from '../composables/useAdminSession'
-import { notify } from '../composables/useToast'
+import { useAuthStore } from '../stores/auth'
+import { useUiStore } from '../stores/ui'
 import { formatNumber } from '../utils/format'
+
+const auth = useAuthStore()
+const ui = useUiStore()
+const can = (perm: string) => auth.can(perm)
+const notify = (text: string, kind: 'ok' | 'error' = 'ok') => ui.notify(text, kind)
 
 const GAME_LABELS: Record<string, string> = {
   ddzz: '斗地主',
