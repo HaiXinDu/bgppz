@@ -1,0 +1,8 @@
+**/target/
+.git/
+.idea/
+*.iml
+*.log
+secrets.properties
+.env
+.env.*
