@@ -12,6 +12,7 @@ COPY platform-auth/pom.xml platform-auth/pom.xml
 COPY platform-ddzz/pom.xml platform-ddzz/pom.xml
 COPY platform-deal/pom.xml platform-deal/pom.xml
 COPY platform-ai/pom.xml platform-ai/pom.xml
+COPY platform-bot/pom.xml platform-bot/pom.xml
 COPY platform-room/pom.xml platform-room/pom.xml
 COPY platform-score/pom.xml platform-score/pom.xml
 COPY platform-mahjong/pom.xml platform-mahjong/pom.xml
