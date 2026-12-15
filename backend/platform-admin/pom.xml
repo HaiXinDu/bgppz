@@ -43,6 +43,18 @@
         </dependency>
         <dependency>
             <groupId>com.wz</groupId>
+            <artifactId>platform-slot</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-baccarat</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-blackjack</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
             <artifactId>platform-roulette</artifactId>
         </dependency>
         <dependency>

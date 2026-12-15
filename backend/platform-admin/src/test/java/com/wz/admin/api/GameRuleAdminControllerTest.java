@@ -7,6 +7,7 @@ import com.wz.common.exception.GlobalExceptionHandler;
 import com.wz.common.rbac.RbacPermissions;
 import com.wz.score.game.rules.GameRuleModels;
 import com.wz.score.game.rules.GameRuleService;
+import com.wz.admin.rules.GameRuleInsights;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -25,12 +26,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class GameRuleAdminControllerTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private GameRuleService service;
+    private GameRuleInsights insights;
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
         service = mock(GameRuleService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new GameRuleAdminController(service))
+        insights = mock(GameRuleInsights.class);
+        mvc = MockMvcBuilders.standaloneSetup(new GameRuleAdminController(service, insights))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .addInterceptors(new PermissionInterceptor())
                 .build();
@@ -72,6 +75,23 @@ class GameRuleAdminControllerTest {
         verify(service).saveDraft(eq("slot"), eq(0L), anyMap(), eq("operator#17"));
         verify(service).validate(eq("slot"), anyMap());
         verify(service).versions("slot", 50, 0);
+    }
+
+    @Test
+    void separatesSimulationAndStatisticsPermissions() throws Exception {
+        String root = "/api/admin/games/slot/rules";
+        String body = "{\"samples\":50,\"seed\":\"a\"}";
+        mvc.perform(post(root + "/simulate").contentType(MediaType.APPLICATION_JSON).content(body)
+                .requestAttr("permissions", List.of(RbacPermissions.STATS_READ))).andExpect(status().isForbidden());
+        mvc.perform(get(root + "/version-stats").requestAttr("permissions", List.of(RbacPermissions.SYSTEM_CONFIG)))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(insights);
+        mvc.perform(post(root + "/simulate").contentType(MediaType.APPLICATION_JSON).content(body)
+                .requestAttr("permissions", List.of(RbacPermissions.SYSTEM_CONFIG))).andExpect(status().isOk());
+        mvc.perform(get(root + "/version-stats").requestAttr("permissions", List.of(RbacPermissions.STATS_READ)))
+                .andExpect(status().isOk());
+        verify(insights).simulate(eq("slot"), argThat(c -> "a".equals(c.seed()) && c.samples().intValue() == 50));
+        verify(insights).versionStats("slot");
     }
 
     @Test

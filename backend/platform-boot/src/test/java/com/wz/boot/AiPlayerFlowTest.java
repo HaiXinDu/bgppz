@@ -1,10 +1,10 @@
 package com.wz.boot;
 
 import com.wz.auth.repo.UserRepository;
-import com.wz.boot.bot.AiPlayerConfig;
-import com.wz.boot.bot.AiPlayerConfigRepository;
-import com.wz.boot.bot.AiPlayerPoolService;
-import com.wz.boot.bot.AiPlayerSimulator;
+import com.wz.bot.AiPlayerConfig;
+import com.wz.bot.AiPlayerConfigRepository;
+import com.wz.bot.AiPlayerPoolService;
+import com.wz.bot.AiPlayerSimulator;
 import com.wz.common.bot.BotPersonaProvider;
 import com.wz.score.CoinService;
 import org.junit.jupiter.api.DisplayName;

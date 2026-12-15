@@ -1,4 +1,4 @@
-package com.wz.boot.bot;
+package com.wz.bot;
 
 import com.wz.score.game.GameCodes;
 

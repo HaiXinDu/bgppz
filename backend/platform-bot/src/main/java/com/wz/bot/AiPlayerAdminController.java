@@ -1,4 +1,4 @@
-package com.wz.boot.bot;
+package com.wz.bot;
 
 import com.wz.common.api.ApiResult;
 import com.wz.common.rbac.RbacPermissions;

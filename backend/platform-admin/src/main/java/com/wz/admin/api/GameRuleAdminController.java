@@ -7,6 +7,7 @@ import com.wz.common.rbac.RbacPermissions;
 import com.wz.common.rbac.RequirePermission;
 import com.wz.score.game.rules.GameRuleModels;
 import com.wz.score.game.rules.GameRuleService;
+import com.wz.admin.rules.GameRuleInsights;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -23,9 +24,25 @@ import java.util.List;
 @RequestMapping("/api/admin/games/{gameCode}/rules")
 public class GameRuleAdminController {
     private final GameRuleService service;
+    private final GameRuleInsights insights;
 
-    public GameRuleAdminController(GameRuleService service) {
+    public GameRuleAdminController(GameRuleService service, GameRuleInsights insights) {
         this.service = service;
+        this.insights = insights;
+    }
+
+    @PostMapping("/simulate")
+    @RequirePermission(RbacPermissions.SYSTEM_CONFIG)
+    public ApiResult<GameRuleInsights.Preview> simulate(@PathVariable("gameCode") String gameCode,
+                                                       @RequestBody GameRuleInsights.Command command) {
+        requireCommand(command);
+        return ApiResult.ok(insights.simulate(gameCode, command));
+    }
+
+    @GetMapping("/version-stats")
+    @RequirePermission(RbacPermissions.STATS_READ)
+    public ApiResult<GameRuleInsights.Report> versionStats(@PathVariable("gameCode") String gameCode) {
+        return ApiResult.ok(insights.versionStats(gameCode));
     }
 
     @GetMapping

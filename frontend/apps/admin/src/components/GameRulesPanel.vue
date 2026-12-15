@@ -8,6 +8,8 @@ import StatusBadge from './ui/StatusBadge.vue'
 import { useAuthStore } from '../stores/auth'
 import { useUiStore } from '../stores/ui'
 import { formatTime } from '../utils/format'
+import GameRulePreview from './GameRulePreview.vue'
+import GameVersionStats from './GameVersionStats.vue'
 
 const props = defineProps<{
   open: boolean
@@ -22,6 +24,7 @@ const ui = useUiStore()
 
 const state = ref<GameRuleState | null>(null)
 const versions = ref<GameRuleVersion[]>([])
+const showStats = ref(false)
 const text = ref('')
 const savedText = ref('')
 const reason = ref('')
@@ -252,7 +255,10 @@ watch(
   ([isOpen, code]) => {
     if (isOpen && code) {
       mode.value = 'form'
+      showStats.value = false
       void load()
+    } else {
+      loadSequence++
     }
   },
   { immediate: true }
@@ -402,6 +408,14 @@ watch(
           <CopyChip :value="validation.rulesHash" label="规则哈希" truncate />
         </div>
 
+        <GameRulePreview
+          v-if="writable"
+          :root="root"
+          :code="gameCode"
+          :rules="parsedObject"
+          :disabled="busy"
+        />
+
         <!-- Publish Panel -->
         <section v-if="writable" class="publish-box">
           <h4>发布或回滚变更说明</h4>
@@ -428,6 +442,21 @@ watch(
 
         <!-- Version History -->
         <section class="history-box">
+          <div class="seg-tabs">
+            <button type="button" class="seg-tab" :class="{ on: !showStats }" :aria-pressed="!showStats" @click="showStats = false">
+              历史版本
+            </button>
+            <button type="button" class="seg-tab" :class="{ on: showStats }" :aria-pressed="showStats" @click="showStats = true">
+              分版本运行统计
+            </button>
+          </div>
+          <GameVersionStats
+            v-if="showStats"
+            :key="state.activeRevision"
+            :root="root"
+            :current="state.active?.version ?? 0"
+          />
+          <template v-else>
           <div class="history-head">
             <h4>历史版本（最近 50 个）</h4>
             <span class="tip">共 {{ versions.length }} 个已发布版本</span>
@@ -481,6 +510,7 @@ watch(
             </table>
           </div>
           <p v-else class="empty">尚无已发布版本，可基于默认参数保存第一份草稿后发布。</p>
+          </template>
         </section>
       </template>
 

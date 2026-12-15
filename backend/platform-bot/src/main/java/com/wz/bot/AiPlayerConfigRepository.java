@@ -1,4 +1,4 @@
-package com.wz.boot.bot;
+package com.wz.bot;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;

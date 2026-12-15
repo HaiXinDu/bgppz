@@ -1,4 +1,4 @@
-package com.wz.boot.bot;
+package com.wz.bot;
 
 import com.wz.auth.repo.UserRepository;
 import com.wz.common.api.ErrorCode;
@@ -8,12 +8,14 @@ import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCodes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,7 +35,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * AI 模拟玩家池：维护伪装成真人的虚拟账号档案、动态在线队列与虚拟筹码维护。
+ * AI 模拟玩家池：维护伪装成真人的虚拟账号档案、动态在线队列与专用钱包额度调度。
  * 实现 BotPersonaProvider，为斗地主、麻将等多人牌桌提供自然昵称与风格。
  */
 @Service
@@ -91,21 +94,35 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     private final CoinLedger coinLedger;
     private final AiPlayerConfigRepository configRepository;
     private final AiPlayerProperties properties;
+    private final AiPlayerWalletManager walletManager;
 
     private final AtomicBoolean initialized = new AtomicBoolean(false);
     private final Map<Long, BotAccount> roster = new ConcurrentHashMap<>();
     private final Map<Long, OnlineAssignment> onlineAssignments = new ConcurrentHashMap<>();
+    private final Map<Long, LocalDate> exhaustedOnDate = new ConcurrentHashMap<>();
+
+    @Autowired
+    public AiPlayerPoolService(UserRepository userRepository,
+                               JdbcTemplate jdbcTemplate,
+                               CoinLedger coinLedger,
+                               AiPlayerConfigRepository configRepository,
+                               AiPlayerProperties properties,
+                               AiPlayerWalletManager walletManager) {
+        this.userRepository = userRepository;
+        this.jdbcTemplate = jdbcTemplate;
+        this.coinLedger = coinLedger;
+        this.configRepository = configRepository;
+        this.properties = properties;
+        this.walletManager = walletManager;
+    }
 
     public AiPlayerPoolService(UserRepository userRepository,
                                JdbcTemplate jdbcTemplate,
                                CoinLedger coinLedger,
                                AiPlayerConfigRepository configRepository,
                                AiPlayerProperties properties) {
-        this.userRepository = userRepository;
-        this.jdbcTemplate = jdbcTemplate;
-        this.coinLedger = coinLedger;
-        this.configRepository = configRepository;
-        this.properties = properties;
+        this(userRepository, jdbcTemplate, coinLedger, configRepository, properties,
+                new AiPlayerWalletManager(coinLedger, properties));
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -192,7 +209,8 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     }
 
     /**
-     * 同步当前在线队列：围绕 targetOnline 自然波动，并定时让在线 AI 换游戏或短暂下线休息。
+     * 同步当前在线队列：围绕 targetOnline 自然波动，并定时让在线 AI 换游戏或短暂下线休息；
+     * 自动过滤掉当日专用钱包额度已耗尽且余额不足的 AI 账号。
      */
     public synchronized void syncOnlineRoster(AiPlayerConfig config) {
         ensureInitialized();
@@ -202,18 +220,18 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         }
         long nowMs = System.currentTimeMillis();
         Set<String> enabledGames = config.enabledGames();
+        LocalDate today = LocalDate.now();
 
-        // 1. 移除已停用或所在游戏已被关闭的 AI，并处理到期轮换
         List<Long> toRemove = new ArrayList<>();
         for (Map.Entry<Long, OnlineAssignment> entry : onlineAssignments.entrySet()) {
             BotAccount bot = roster.get(entry.getKey());
             OnlineAssignment current = entry.getValue();
-            if (bot == null || !bot.active() || !enabledGames.contains(current.gameCode())) {
+            if (bot == null || !bot.active() || isExhaustedToday(bot.userId(), today)
+                    || !enabledGames.contains(current.gameCode())) {
                 toRemove.add(entry.getKey());
                 continue;
             }
             if (nowMs >= current.nextRotateAtMs()) {
-                // 35% 概率短暂下线休息，65% 概率切换到另一个偏好的游戏
                 if (ThreadLocalRandom.current().nextInt(100) < 35) {
                     toRemove.add(entry.getKey());
                 } else {
@@ -225,8 +243,10 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         }
         toRemove.forEach(onlineAssignments::remove);
 
-        // 2. 计算本轮目标在线人数（围绕 targetOnline 轻微浮动 ±2，更像真实流量）
-        List<BotAccount> activeBots = roster.values().stream().filter(BotAccount::active).toList();
+        List<BotAccount> activeBots = roster.values().stream()
+                .filter(BotAccount::active)
+                .filter(bot -> !isExhaustedToday(bot.userId(), today))
+                .toList();
         int maxPossible = activeBots.size();
         int desired = Math.min(config.targetOnline(), maxPossible);
         if (desired >= 4 && !onlineAssignments.isEmpty()) {
@@ -234,13 +254,11 @@ public class AiPlayerPoolService implements BotPersonaProvider {
             desired = Math.max(1, Math.min(maxPossible, desired + jitter));
         }
 
-        // 3. 若超出目标，随机下线多余的
         while (onlineAssignments.size() > desired) {
             List<Long> ids = new ArrayList<>(onlineAssignments.keySet());
             onlineAssignments.remove(ids.get(ThreadLocalRandom.current().nextInt(ids.size())));
         }
 
-        // 4. 若不足目标，从离线且启用的 AI 中补充上线
         if (onlineAssignments.size() < desired) {
             List<BotAccount> offline = new ArrayList<>();
             for (BotAccount bot : activeBots) {
@@ -273,11 +291,12 @@ public class AiPlayerPoolService implements BotPersonaProvider {
 
     public List<BotAccount> onlineBotsForGame(String gameCode) {
         ensureInitialized();
+        LocalDate today = LocalDate.now();
         List<BotAccount> list = new ArrayList<>();
         for (OnlineAssignment assignment : onlineAssignments.values()) {
             if (gameCode.equals(assignment.gameCode())) {
                 BotAccount bot = roster.get(assignment.userId());
-                if (bot != null && bot.active()) {
+                if (bot != null && bot.active() && !isExhaustedToday(bot.userId(), today)) {
                     list.add(bot);
                 }
             }
@@ -286,12 +305,13 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     }
 
     public Optional<BotAccount> pickOnlineBot(String gameCode) {
+        LocalDate today = LocalDate.now();
         List<BotAccount> candidates = onlineBotsForGame(gameCode);
         if (candidates.isEmpty()) {
-            // 若该游戏恰好没有常驻在线的 AI，但仍开启模拟，从全部在线 AI 中挑选一个偏好该游戏的
             for (OnlineAssignment assignment : onlineAssignments.values()) {
                 BotAccount bot = roster.get(assignment.userId());
-                if (bot != null && bot.active() && bot.preferredGames().contains(gameCode)) {
+                if (bot != null && bot.active() && !isExhaustedToday(bot.userId(), today)
+                        && bot.preferredGames().contains(gameCode)) {
                     candidates.add(bot);
                 }
             }
@@ -303,20 +323,65 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     }
 
     /**
-     * 确保 AI 模拟玩家有足够虚拟筹码；余额过低时以独立流水 source=BOT_TOPUP 补齐，
-     * game_code=platform，不污染派奖播报、日/周排行榜与真实充值报表。
+     * 确保 AI 模拟玩家有足够虚拟筹码；若当日/总额度耗尽返回 empty，调用方可自动切换账号。
      */
+    public OptionalInt tryEnsureBotFunds(long userId, int minNeeded) {
+        return walletManager.tryEnsureFunds(userId, minNeeded);
+    }
+
     public int ensureBotFunds(long userId, int minNeeded) {
-        int balance = coinLedger.balanceOf(userId);
-        int floor = Math.max(properties.getMinBotBalance(), minNeeded);
-        if (balance >= floor) {
-            return balance;
+        return walletManager.tryEnsureFunds(userId, minNeeded)
+                .orElseThrow(() -> new BizException(ErrorCode.INSUFFICIENT_COIN, "AI 模拟玩家专用钱包额度已耗尽"));
+    }
+
+    /**
+     * 当某个 AI 玩家余额不足且专用钱包额度耗尽时，立即将该账号下线休眠，
+     * 并自动切换至另一个有可用余额或额度的 AI 账号顶替上线。
+     */
+    public synchronized Optional<BotAccount> switchExhaustedAccount(long exhaustedUserId,
+                                                                    String gameCode,
+                                                                    int minNeeded) {
+        ensureInitialized();
+        LocalDate today = LocalDate.now();
+        exhaustedOnDate.put(exhaustedUserId, today);
+        onlineAssignments.remove(exhaustedUserId);
+
+        List<BotAccount> preferred = new ArrayList<>();
+        List<BotAccount> fallback = new ArrayList<>();
+        for (BotAccount bot : roster.values()) {
+            if (!bot.active() || bot.userId() == exhaustedUserId || isExhaustedToday(bot.userId(), today)) {
+                continue;
+            }
+            if (!walletManager.canPlay(bot.userId(), minNeeded)) {
+                exhaustedOnDate.put(bot.userId(), today);
+                onlineAssignments.remove(bot.userId());
+                continue;
+            }
+            if (bot.preferredGames().contains(gameCode)) {
+                preferred.add(bot);
+            } else {
+                fallback.add(bot);
+            }
         }
-        int target = Math.max(properties.getTopupTargetBalance(), minNeeded + 1000);
-        int jitter = ThreadLocalRandom.current().nextInt(0, 1200);
-        int topup = Math.max(500, target - balance + jitter);
-        String bizId = "bot:topup:" + userId + ":" + UUID.randomUUID().toString().substring(0, 8);
-        return coinLedger.credit(userId, topup, GameCodes.PLATFORM, bizId, "BOT_TOPUP", "AI模拟玩家虚拟补币");
+
+        List<BotAccount> pool = !preferred.isEmpty() ? preferred : fallback;
+        if (pool.isEmpty()) {
+            return Optional.empty();
+        }
+        Collections.shuffle(pool);
+        for (BotAccount candidate : pool) {
+            if (walletManager.tryEnsureFunds(candidate.userId(), minNeeded).isPresent()) {
+                long nowMs = System.currentTimeMillis();
+                onlineAssignments.put(candidate.userId(), new OnlineAssignment(
+                        candidate.userId(), gameCode, nowMs, nextRotateAt(nowMs)));
+                log.debug("AI 账号 {} 余额与额度耗尽，已自动切换至 {} 参与 {}",
+                        exhaustedUserId, candidate.nickname(), gameCode);
+                return Optional.of(candidate);
+            }
+            exhaustedOnDate.put(candidate.userId(), today);
+            onlineAssignments.remove(candidate.userId());
+        }
+        return Optional.empty();
     }
 
     @Override
@@ -410,11 +475,24 @@ public class AiPlayerPoolService implements BotPersonaProvider {
                 continue;
             }
             if (coinLedger.balanceOf(bot.userId()) < properties.getMinBotBalance()) {
-                ensureBotFunds(bot.userId(), properties.getMinBotBalance());
-                toppedUp++;
+                if (walletManager.tryEnsureFunds(bot.userId(), properties.getMinBotBalance()).isPresent()) {
+                    toppedUp++;
+                }
             }
         }
         return toppedUp;
+    }
+
+    private boolean isExhaustedToday(long userId, LocalDate today) {
+        LocalDate exhaustedDate = exhaustedOnDate.get(userId);
+        if (exhaustedDate == null) {
+            return false;
+        }
+        if (!today.equals(exhaustedDate)) {
+            exhaustedOnDate.remove(userId);
+            return false;
+        }
+        return true;
     }
 
     private String pickGameForBot(BotAccount bot, Set<String> enabledGames) {
@@ -426,7 +504,6 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     }
 
     private long nextRotateAt(long nowMs) {
-        // 每个 AI 玩家在单个游戏里停留 2~7 分钟后自然切换游戏或短暂下线
         return nowMs + ThreadLocalRandom.current().nextLong(120_000L, 420_000L);
     }
 

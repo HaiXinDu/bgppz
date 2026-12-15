@@ -41,6 +41,17 @@ public class GameRuleService {
         return new GameRuleModels.Validated(GameRuleValidator.hash(node), node);
     }
 
+    /** Resolve a candidate without saving, publishing or holding a connection during simulation. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public GameRuleModels.Validated previewRules(String code, Map<String, Object> candidate) {
+        if (candidate != null) return validate(code, candidate);
+        var current = get(code);
+        var values = current.draft() != null ? current.draft().rules()
+                : current.active() != null ? current.active().rules() : current.defaults();
+        var checked = validateStored(code, values);
+        return new GameRuleModels.Validated(GameRuleValidator.hash(checked), checked);
+    }
+
     @Transactional(readOnly = true)
     public List<GameRuleModels.Version> versions(String code, int limit, int offset) {
         ensureGame(code);

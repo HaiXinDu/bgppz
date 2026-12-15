@@ -34,6 +34,7 @@
         <module>platform-room</module>
         <module>platform-admin</module>
         <module>platform-stats</module>
+        <module>platform-bot</module>
         <module>platform-boot</module>
     </modules>
 
@@ -124,6 +125,11 @@
             <dependency>
                 <groupId>com.wz</groupId>
                 <artifactId>platform-stats</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.wz</groupId>
+                <artifactId>platform-bot</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

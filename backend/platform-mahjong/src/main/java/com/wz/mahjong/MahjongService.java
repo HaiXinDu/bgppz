@@ -1,71 +1,59 @@
 package com.wz.mahjong;
 
-import com.wz.score.game.rules.RoundRules;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.bot.BotPersonaProvider;
-import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
 import com.wz.common.id.SnowflakeIdGenerator;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
 import com.wz.score.game.GameCodes;
 import com.wz.score.game.GameConfig;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.wz.score.game.rules.RoundRules;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
+/**
+ * 欢乐麻将门面服务：负责房间与座位编排、配置查询及后台管控，
+ * 快照持久化/恢复委托给 {@link MahjongSnapshotCoordinator}，
+ * 局内出牌/响应/机器人步进/结算落库委托给 {@link MahjongActionProcessor}。
+ */
 @Service
 public class MahjongService {
-    @org.springframework.beans.factory.annotation.Autowired
-    private RoundRules roundRules = RoundRules.builtIn(5);
-
 
     public static final String GAME_CODE = GameCodes.MAHJONG;
-    private static final Logger log = LoggerFactory.getLogger(MahjongService.class);
     private static final List<Integer> DEFAULT_BASES = List.of(1, 2, 5, 10, 20, 50, 100);
-    private static final long BOT_DELAY_MS = 700L;
     private static final long IDLE_TABLE_MS = 30 * 60_000L;
-
     private static final String[] BOT_NAMES = {"南风客", "筒子王", "万字仙", "条子侠"};
+
+    @Autowired
+    private RoundRules roundRules = RoundRules.builtIn(5);
+
+    @Autowired
+    private MahjongSnapshots snapshots;
+
+    @Autowired(required = false)
+    private BotPersonaProvider botPersonaProvider;
 
     private final MahjongRepository repository;
     private final GameCatalogRepository gameCatalogRepository;
     private final CoinLedger coinLedger;
     private final SnowflakeIdGenerator idGenerator;
     private final MahjongBroadcaster broadcaster;
-    private final ObjectMapper objectMapper = new ObjectMapper();
 
     private final Map<Long, MahjongTable> tables = new ConcurrentHashMap<>();
     private final Map<String, Long> roomCodeIndex = new ConcurrentHashMap<>();
 
-    @org.springframework.beans.factory.annotation.Autowired
-    private MahjongSnapshots snapshots;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private BotPersonaProvider botPersonaProvider;
-
-    public void setBotPersonaProvider(BotPersonaProvider botPersonaProvider) {
-        this.botPersonaProvider = botPersonaProvider;
-    }
-
-    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
-    public void recover() {
-        for (MahjongTable table : snapshots.restore(System.currentTimeMillis() - IDLE_TABLE_MS)) {
-            if (roomCodeIndex.putIfAbsent(table.roomCode(), table.id()) == null) {
-                tables.put(table.id(), table);
-            }
-        }
-    }
+    private final MahjongSnapshotCoordinator snapshotCoordinator;
+    private final MahjongActionProcessor actionProcessor;
 
     public MahjongService(MahjongRepository repository,
                           GameCatalogRepository gameCatalogRepository,
@@ -77,6 +65,18 @@ public class MahjongService {
         this.coinLedger = coinLedger;
         this.idGenerator = idGenerator;
         this.broadcaster = broadcaster;
+        this.snapshotCoordinator = new MahjongSnapshotCoordinator(() -> this.snapshots);
+        this.actionProcessor = new MahjongActionProcessor(
+                repository, coinLedger, idGenerator, this.snapshotCoordinator, () -> this.roundRules);
+    }
+
+    public void setBotPersonaProvider(BotPersonaProvider botPersonaProvider) {
+        this.botPersonaProvider = botPersonaProvider;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void recover() {
+        snapshotCoordinator.recover(tables, roomCodeIndex, System.currentTimeMillis() - IDLE_TABLE_MS);
     }
 
     public MahjongConfigView config() {
@@ -129,7 +129,7 @@ public class MahjongService {
 
         OptionalSeatExisting existing = findHumanSeatedTable(userId);
         if (existing != null) {
-            return viewFor(existing.table(), userId);
+            return actionProcessor.viewFor(existing.table(), userId);
         }
 
         for (MahjongTable candidate : tables.values()) {
@@ -140,10 +140,10 @@ public class MahjongService {
                 if ("WAITING".equals(candidate.status()) && candidate.firstFreeSeat().isPresent()) {
                     sitHuman(candidate, userId, nickname, true);
                     if (candidate.allReady()) {
-                        startNewRound(candidate, cfg.maxPayout());
+                        actionProcessor.startNewRound(candidate, cfg.maxPayout());
                     }
                     pushAllHumans(candidate);
-                    return viewFor(candidate, userId);
+                    return actionProcessor.viewFor(candidate, userId);
                 }
             }
         }
@@ -152,7 +152,7 @@ public class MahjongService {
         synchronized (created) {
             sitHuman(created, userId, nickname, true);
             pushAllHumans(created);
-            return viewFor(created, userId);
+            return actionProcessor.viewFor(created, userId);
         }
     }
 
@@ -162,14 +162,14 @@ public class MahjongService {
 
         OptionalSeatExisting existing = findHumanSeatedTable(userId);
         if (existing != null) {
-            return viewFor(existing.table(), userId);
+            return actionProcessor.viewFor(existing.table(), userId);
         }
 
         MahjongTable table = createTable(baseScore, false, false);
         synchronized (table) {
             sitHuman(table, userId, nickname, true);
             pushAllHumans(table);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -187,7 +187,7 @@ public class MahjongService {
         synchronized (table) {
             OptionalSeatExisting already = findSeatOnTable(table, userId);
             if (already != null) {
-                return viewFor(table, userId);
+                return actionProcessor.viewFor(table, userId);
             }
             if (!"WAITING".equals(table.status())) {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "该牌桌已开局");
@@ -198,10 +198,10 @@ public class MahjongService {
             cfg = requireEnabledAndValidateBase(table.baseScore());
             sitHuman(table, userId, nickname, true);
             if (table.allReady()) {
-                startNewRound(table, cfg.maxPayout());
+                actionProcessor.startNewRound(table, cfg.maxPayout());
             }
             pushAllHumans(table);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -210,16 +210,16 @@ public class MahjongService {
 
         OptionalSeatExisting existing = findHumanSeatedTable(userId);
         if (existing != null) {
-            return viewFor(existing.table(), userId);
+            return actionProcessor.viewFor(existing.table(), userId);
         }
 
         MahjongTable table = createTable(baseScore, false, true);
         synchronized (table) {
             sitHuman(table, userId, nickname, true);
             fillRemainingWithBots(table);
-            startNewRound(table, cfg.maxPayout());
+            actionProcessor.startNewRound(table, cfg.maxPayout());
             pushAllHumans(table);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -232,9 +232,9 @@ public class MahjongService {
                 throw new BizException(ErrorCode.ILLEGAL_STATE, "牌桌已开局");
             }
             fillRemainingWithBots(table);
-            startNewRound(table, cfg.maxPayout());
+            actionProcessor.startNewRound(table, cfg.maxPayout());
             pushAllHumans(table);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -261,10 +261,10 @@ public class MahjongService {
                         ensureHumanBalance(s.userId(), table.baseScore());
                     }
                 }
-                startNewRound(table, cfg.maxPayout());
+                actionProcessor.startNewRound(table, cfg.maxPayout());
             }
             pushAllHumans(table);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -279,7 +279,6 @@ public class MahjongService {
                 return;
             }
             if ("PLAYING".equals(table.status())) {
-                // 对局中离开由机器人接管该座位完成本局
                 seat.sit(-Math.abs(idGenerator.nextId()), "托管·" + seat.nickname(), true, true);
                 pushAllHumans(table);
                 return;
@@ -298,7 +297,7 @@ public class MahjongService {
         MahjongTable table = requireTable(tableId);
         synchronized (table) {
             requireSeat(table, userId);
-            return viewFor(table, userId);
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -308,7 +307,7 @@ public class MahjongService {
             return null;
         }
         synchronized (existing.table()) {
-            return viewFor(existing.table(), userId);
+            return actionProcessor.viewFor(existing.table(), userId);
         }
     }
 
@@ -321,8 +320,8 @@ public class MahjongService {
             long nowMs = System.currentTimeMillis();
             game.discard(seat.no(), tile, nowMs);
             table.touch(nowMs);
-            afterAction(table);
-            return viewFor(table, userId);
+            actionProcessor.afterAction(table, tables, () -> broadcast(table));
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -334,8 +333,8 @@ public class MahjongService {
             long nowMs = System.currentTimeMillis();
             game.zimo(seat.no(), nowMs);
             table.touch(nowMs);
-            afterAction(table);
-            return viewFor(table, userId);
+            actionProcessor.afterAction(table, tables, () -> broadcast(table));
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -348,8 +347,8 @@ public class MahjongService {
             long nowMs = System.currentTimeMillis();
             game.turnKong(seat.no(), tile, nowMs);
             table.touch(nowMs);
-            afterAction(table);
-            return viewFor(table, userId);
+            actionProcessor.afterAction(table, tables, () -> broadcast(table));
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -361,8 +360,8 @@ public class MahjongService {
             long nowMs = System.currentTimeMillis();
             game.submitClaim(seat.no(), action, nowMs);
             table.touch(nowMs);
-            afterAction(table);
-            return viewFor(table, userId);
+            actionProcessor.afterAction(table, tables, () -> broadcast(table));
+            return actionProcessor.viewFor(table, userId);
         }
     }
 
@@ -385,10 +384,10 @@ public class MahjongService {
                     }
                     continue;
                 }
-                boolean changed = driveSingleStep(table, game, nowMs);
+                boolean changed = actionProcessor.driveSingleStep(table, game, nowMs);
                 if (changed) {
                     table.touch(nowMs);
-                    afterAction(table);
+                    actionProcessor.afterAction(table, tables, () -> broadcast(table));
                 }
             }
         }
@@ -431,200 +430,6 @@ public class MahjongService {
         }
     }
 
-    private boolean driveSingleStep(MahjongTable table, MahjongGameState game, long nowMs) {
-        if ("SETTLED".equals(game.phase())) {
-            return true;
-        }
-        if ("CLAIMING".equals(game.phase())) {
-            boolean acted = false;
-            for (Integer seatNo : List.copyOf(game.pendingSeats())) {
-                MahjongSeat seat = table.seat(seatNo);
-                if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
-                    String action = MahjongBot.decideClaim(game, seatNo, game.pendingActionsOf(seatNo));
-                    game.submitClaim(seatNo, action, nowMs);
-                    acted = true;
-                    break;
-                }
-            }
-            if (!acted && nowMs >= game.turnDeadlineMs()) {
-                game.resolveTimedOutClaims(nowMs);
-                return true;
-            }
-            return acted;
-        }
-
-        if ("PLAYING".equals(game.phase())) {
-            int seatNo = game.currentSeat();
-            MahjongSeat seat = table.seat(seatNo);
-            if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
-                MahjongBot.TurnDecision decision = MahjongBot.decideTurn(game, seatNo);
-                switch (decision.action()) {
-                    case "ZIMO" -> game.zimo(seatNo, nowMs);
-                    case "KONG" -> game.turnKong(seatNo, decision.tile(), nowMs);
-                    default -> game.discard(seatNo, decision.tile(), nowMs);
-                }
-                return true;
-            }
-            if (!seat.robot() && nowMs >= game.turnDeadlineMs()) {
-                int autoTile = game.firstAutoDiscardTile(seatNo);
-                if (autoTile >= 0) {
-                    game.discard(seatNo, autoTile, nowMs);
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private void afterAction(MahjongTable table) {
-        MahjongGameState game = table.game();
-        if (game != null && "SETTLED".equals(game.phase()) && !table.settledPersisted()) {
-            if (snapshots != null) {
-                String before = MahjongSnapshots.encode(table);
-                try {
-                    snapshots.settle(table, () -> settleTableMatch(table, game));
-                } catch (RuntimeException failure) {
-                    // Keep a pending final action for the next tick, without applying scores twice.
-                    try {
-                        tables.replace(table.id(), table, MahjongSnapshots.decode(before));
-                    } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
-                        failure.addSuppressed(ex);
-                    }
-                    throw failure;
-                }
-                broadcast(table);
-                return;
-            }
-            settleTableMatch(table, game);
-        }
-        pushAllHumans(table);
-    }
-
-    private void settleTableMatch(MahjongTable table, MahjongGameState game) {
-        table.setSettledPersisted(true);
-        table.setStatus("SETTLED");
-
-        int[] rawDeltas = game.deltas();
-        int[] actualDeltas = new int[MahjongGameState.SEAT_COUNT];
-        Integer winnerSeat = game.winnerSeat();
-
-        // 机器人没有钱包，人机局按虚拟结算：不扣真人、也不给真人派真币，
-        // 否则机器人虚拟输分会被当成真币凭空增发。
-        boolean realMoneyMatch = !table.practice() && table.occupiedCount() == table.humanCount();
-        if (realMoneyMatch && winnerSeat != null) {
-            int winnerCollected = 0;
-            for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
-                if (s == winnerSeat || rawDeltas[s] >= 0) {
-                    continue;
-                }
-                int loss = -rawDeltas[s];
-                MahjongSeat loser = table.seat(s);
-                if (loser.occupied() && !loser.robot()) {
-                    int bal = coinLedger.balanceOf(loser.userId());
-                    int charge = Math.min(loss, Math.max(0, bal));
-                    if (charge > 0) {
-                        coinLedger.debit(loser.userId(), charge, GAME_CODE,
-                                "mj:" + game.matchId() + ":lose:" + s, "GAME_BET",
-                                "欢乐麻将 " + table.roomCode() + " 负分结算");
-                    }
-                    actualDeltas[s] = -charge;
-                    winnerCollected += charge;
-                } else {
-                    actualDeltas[s] = -loss;
-                    winnerCollected += loss;
-                }
-            }
-            int cappedWin = game.maxPayout() > 0 ? Math.min(winnerCollected, game.maxPayout()) : winnerCollected;
-            actualDeltas[winnerSeat] = cappedWin;
-            MahjongSeat winner = table.seat(winnerSeat);
-            if (winner.occupied() && !winner.robot() && cappedWin > 0) {
-                coinLedger.credit(winner.userId(), cappedWin, GAME_CODE,
-                        "mj:" + game.matchId() + ":win:" + winnerSeat, "GAME_WIN",
-                        "欢乐麻将 " + table.roomCode() + " 胡牌派奖");
-            }
-        } else {
-            System.arraycopy(rawDeltas, 0, actualDeltas, 0, MahjongGameState.SEAT_COUNT);
-        }
-
-        for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
-            table.seat(s).addScore(actualDeltas[s]);
-            table.seat(s).setReady(table.seat(s).robot());
-        }
-
-        if (winnerSeat != null) {
-            table.setDealerSeat(winnerSeat);
-        }
-
-        String fanSummary = String.join(" · ", game.fanNames());
-        LocalDateTime endedAt = game.endedAt() == null ? LocalDateTime.now() : game.endedAt();
-        List<Map<String, Object>> playerSummaries = new ArrayList<>();
-        List<MahjongRepository.MahjongPlayerRecord> playerRecords = new ArrayList<>();
-        for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
-            MahjongSeat seat = table.seat(s);
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("seat", s);
-            item.put("userId", seat.userId());
-            item.put("nickname", seat.nickname());
-            item.put("robot", seat.robot());
-            item.put("delta", actualDeltas[s]);
-            playerSummaries.add(item);
-
-            if (seat.occupied() && !seat.robot()) {
-                playerRecords.add(new MahjongRepository.MahjongPlayerRecord(
-                        idGenerator.nextId(),
-                        game.matchId(),
-                        seat.userId(),
-                        table.roomCode(),
-                        s,
-                        table.practice(),
-                        table.baseScore(),
-                        game.winType(),
-                        fanSummary,
-                        winnerSeat != null && winnerSeat == s,
-                        actualDeltas[s],
-                        endedAt));
-            }
-        }
-
-        try {
-            repository.saveMatch(new MahjongRepository.MahjongMatchRecord(
-                    game.matchId(),
-                    table.id(),
-                    table.roomCode(),
-                    game.roundNo(),
-                    table.practice(),
-                    table.baseScore(),
-                    game.dealerSeat(),
-                    winnerSeat,
-                    game.loserSeat(),
-                    game.winType(),
-                    fanSummary,
-                    game.multiplier(),
-                    game.serverSeed(),
-                    game.seedCommit(),
-                    objectMapper.writeValueAsString(playerSummaries),
-                    game.startedAt(),
-                    endedAt), playerRecords);
-        } catch (Exception e) {
-            throw new IllegalStateException("落库麻将对局失败 " + game.matchId(), e);
-        }
-    }
-
-    private void startNewRound(MahjongTable table, int maxPayout) {
-        long matchId = idGenerator.nextId();
-        var rules = roundRules.start(GAME_CODE, matchId, maxPayout);
-        int roundNo = table.nextRound();
-        String seed = ProvableRandom.newServerSeed();
-        MahjongGameState game = MahjongGameState.deal(
-                matchId, roundNo, table.baseScore(), maxPayout,
-                table.dealerSeat(), seed, System.currentTimeMillis());
-        game.setEasyBots("EASY".equals(rules.values().required("botDifficulty").asText()));
-        table.setGame(game);
-        table.setSettledPersisted(false);
-        table.setStatus("PLAYING");
-        table.touch(System.currentTimeMillis());
-    }
-
     private MahjongTable createTable(int baseScore, boolean matchable, boolean practice) {
         long id = idGenerator.nextId();
         String code = generateRoomCode();
@@ -635,7 +440,7 @@ public class MahjongService {
     }
 
     private void removeTable(MahjongTable table) {
-        if (snapshots != null) snapshots.delete(table.id());
+        snapshotCoordinator.delete(table.id());
         tables.remove(table.id());
         roomCodeIndex.remove(table.roomCode());
     }
@@ -656,13 +461,6 @@ public class MahjongService {
         String safeName = (nickname == null || nickname.isBlank()) ? "玩家" + userId : nickname.trim();
         free.sit(userId, safeName, false, ready);
         table.touch(System.currentTimeMillis());
-    }
-
-    private long botDelayFor(MahjongSeat seat, long lastActionAtMs, int seatNo) {
-        if (!seat.disguised()) {
-            return BOT_DELAY_MS;
-        }
-        return 950L + Math.floorMod(lastActionAtMs * 31L + seatNo * 97L, 1250L);
     }
 
     private boolean tryAutoFillWaitingTable(MahjongTable table, long nowMs) {
@@ -698,7 +496,7 @@ public class MahjongService {
         if (table.allReady()) {
             GameConfig cfg = currentConfig();
             if (cfg.enabled() && !cfg.comingSoon()) {
-                startNewRound(table, cfg.maxPayout());
+                actionProcessor.startNewRound(table, cfg.maxPayout());
             }
         }
         return true;
@@ -735,111 +533,15 @@ public class MahjongService {
     }
 
     private void pushAllHumans(MahjongTable table) {
-        if (snapshots != null) snapshots.save(table);
-        broadcast(table);
+        snapshotCoordinator.saveBeforeBroadcast(table, () -> broadcast(table));
     }
 
     private void broadcast(MahjongTable table) {
         for (MahjongSeat seat : table.seats()) {
             if (seat.occupied() && !seat.robot()) {
-                broadcaster.sendToUser(seat.userId(), viewFor(table, seat.userId()));
+                broadcaster.sendToUser(seat.userId(), actionProcessor.viewFor(table, seat.userId()));
             }
         }
-    }
-
-    private MahjongTableView viewFor(MahjongTable table, long viewerUserId) {
-        MahjongSeat mySeatObj = table.findSeatByUserId(viewerUserId).orElse(null);
-        int mySeat = mySeatObj == null ? -1 : mySeatObj.no();
-        MahjongGameState game = table.game();
-        boolean settled = game != null && "SETTLED".equals(game.phase());
-
-        List<SeatView> seatViews = new ArrayList<>(MahjongGameState.SEAT_COUNT);
-        int[] deltas = game == null ? new int[MahjongGameState.SEAT_COUNT] : game.deltas();
-        for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
-            MahjongSeat seat = table.seat(s);
-            List<String> handCodes = List.of();
-            int handSize = 0;
-            List<MeldView> melds = List.of();
-            List<String> discards = List.of();
-            if (game != null) {
-                handSize = game.handSize(s);
-                if (s == mySeat || settled) {
-                    handCodes = game.handList(s).stream().map(MahjongTile::toCode).toList();
-                }
-                melds = game.meldsOf(s).stream()
-                        .map(m -> new MeldView(m.type(), MahjongTile.toCode(m.tile()), m.fromSeat()))
-                        .toList();
-                discards = game.discardsOf(s).stream().map(MahjongTile::toCode).toList();
-            }
-            seatViews.add(new SeatView(
-                    s,
-                    seat.occupied(),
-                    seat.nickname(),
-                    !seat.disguised() && seat.robot(),
-                    seat.ready(),
-                    seat.score(),
-                    handSize,
-                    handCodes,
-                    melds,
-                    discards,
-                    deltas[s]));
-        }
-
-        List<String> pendingActions = List.of();
-        List<String> legalKongs = List.of();
-        List<String> tingList = List.of();
-        boolean canZimo = false;
-        String lastDrawnCode = null;
-        if (game != null && mySeat >= 0) {
-            if ("CLAIMING".equals(game.phase())) {
-                pendingActions = List.copyOf(game.pendingActionsOf(mySeat));
-            }
-            if ("PLAYING".equals(game.phase()) && game.currentSeat() == mySeat) {
-                canZimo = game.canZimo(mySeat);
-                legalKongs = game.legalTurnKongs(mySeat).stream().map(MahjongTile::toCode).toList();
-                if (game.lastDrawnTile() != null) {
-                    lastDrawnCode = MahjongTile.toCode(game.lastDrawnTile());
-                }
-            }
-            int expected13 = 13 - game.meldsOf(mySeat).size() * 3;
-            if (game.handSize(mySeat) == expected13) {
-                tingList = MahjongRules.tingTiles(game.handCounts(mySeat), game.meldsOf(mySeat))
-                        .stream().map(MahjongTile::toCode).toList();
-            }
-        }
-
-        Integer myCoin = coinLedger.balanceOf(viewerUserId);
-        return new MahjongTableView(
-                String.valueOf(table.id()),
-                table.roomCode(),
-                table.status(),
-                table.baseScore(),
-                table.practice(),
-                table.roundNo(),
-                mySeat,
-                table.dealerSeat(),
-                game == null ? null : String.valueOf(game.matchId()),
-                game == null ? "WAITING" : game.phase(),
-                game == null ? -1 : game.currentSeat(),
-                game == null ? 0 : game.wallRemaining(),
-                lastDrawnCode,
-                game == null ? null : game.lastDiscardSeat(),
-                game == null || game.lastDiscardTile() == null ? null : MahjongTile.toCode(game.lastDiscardTile()),
-                canZimo,
-                legalKongs,
-                pendingActions,
-                tingList,
-                game == null ? null : game.winnerSeat(),
-                game == null ? null : game.loserSeat(),
-                game == null ? null : game.winType(),
-                game == null ? List.of() : game.fanNames(),
-                game == null ? 1 : game.multiplier(),
-                game == null ? 0L : game.turnDeadlineMs(),
-                System.currentTimeMillis(),
-                game == null ? null : game.seedCommit(),
-                settled ? game.serverSeed() : null,
-                myCoin,
-                seatViews);
     }
 
     private GameConfig requireEnabledAndValidateBase(int baseScore) {

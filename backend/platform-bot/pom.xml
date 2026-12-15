@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.wz</groupId>
+        <artifactId>platform-parent</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>platform-bot</artifactId>
+    <name>platform-bot</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-auth</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-score</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-slot</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-lottery</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-roulette</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-blackjack</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-baccarat</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.wz</groupId>
+            <artifactId>platform-holdem</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

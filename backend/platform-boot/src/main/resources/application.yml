@@ -40,6 +40,8 @@ platform:
     initial-delay-ms: ${AI_PLAYERS_INITIAL_DELAY_MS:10000}
     min-bot-balance: ${AI_PLAYERS_MIN_BALANCE:600}
     topup-target-balance: ${AI_PLAYERS_TOPUP_TARGET:4000}
+    daily-wallet-quota: ${AI_PLAYERS_DAILY_WALLET_QUOTA:10000}
+    total-wallet-quota: ${AI_PLAYERS_TOTAL_WALLET_QUOTA:100000}
   holdem:
     rake-percent: ${HOLDEM_RAKE_PERCENT:5}
     min-hand-interval-ms: ${HOLDEM_MIN_HAND_INTERVAL_MS:3000}

@@ -1,4 +1,4 @@
-package com.wz.boot.bot;
+package com.wz.bot;
 
 import com.wz.auth.repo.UserRepository;
 import com.wz.baccarat.BaccaratService;
@@ -16,10 +16,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,16 +49,93 @@ class AiPlayerSimulatorTest {
     }
 
     @Test
-    @DisplayName("AiPlayerPoolService 能挑选不重复的伪装真人身份并响应牌桌伪装开关")
-    void poolServiceDisguiseAndPersonaSelection() {
+    @DisplayName("AiPlayerWalletManager 强制执行每日与总额度限制，跨日刷新每日额度")
+    void walletQuotaEnforcesDailyAndTotalLimits() {
+        Map<Long, Integer> balances = new HashMap<>();
+        balances.put(3001L, 0);
+        CoinLedger ledger = new CoinLedger() {
+            @Override public int balanceOf(long userId) { return balances.getOrDefault(userId, 0); }
+            @Override public void ensureBalance(long userId, int amount) {}
+            @Override public void chargeEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void refundEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void settle(long userId, long handId, int delta) {}
+            @Override public int recharge(long userId, long orderId, int coin, String remark) { return 0; }
+            @Override public int adjust(long userId, int delta, String operator, String remark) { return 0; }
+            @Override public int grantInitial(long userId) { return 0; }
+            @Override public List<Entry> recent(long userId, int limit) { return List.of(); }
+            @Override public int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) + amount;
+                balances.put(userId, next);
+                return next;
+            }
+        };
+
+        AiPlayerProperties props = new AiPlayerProperties();
+        props.setMinBotBalance(200);
+        props.setTopupTargetBalance(1000);
+        props.setDailyWalletQuota(1000);
+        props.setTotalWalletQuota(1500);
+
+        AtomicReference<LocalDate> clock = new AtomicReference<>(LocalDate.of(2026, 12, 16));
+        AiPlayerWalletManager wallet = new AiPlayerWalletManager(ledger, props) {
+            @Override protected LocalDate today() { return clock.get(); }
+        };
+
+        // 当日首次补币消耗满 1000 日额度
+        OptionalInt first = wallet.tryEnsureFunds(3001L, 100);
+        assertThat(first).isPresent();
+        assertThat(first.getAsInt()).isEqualTo(1000);
+        assertThat(wallet.remainingDailyQuota(3001L)).isZero();
+
+        // 余额花光后当日无法再补币，触发切换账号信号
+        balances.put(3001L, 0);
+        assertThat(wallet.tryEnsureFunds(3001L, 100)).isEmpty();
+        assertThat(wallet.canPlay(3001L, 100)).isFalse();
+
+        // 次日日额度刷新，但总额度仅剩 500
+        clock.set(LocalDate.of(2026, 12, 17));
+        assertThat(wallet.remainingDailyQuota(3001L)).isEqualTo(1000);
+        assertThat(wallet.remainingTotalQuota(3001L)).isEqualTo(500);
+        OptionalInt nextDay = wallet.tryEnsureFunds(3001L, 100);
+        assertThat(nextDay).isPresent();
+        assertThat(nextDay.getAsInt()).isEqualTo(500);
+
+        // 总额度也耗尽后彻底拒绝补币
+        balances.put(3001L, 0);
+        assertThat(wallet.tryEnsureFunds(3001L, 100)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AiPlayerPoolService 能挑选不重复的伪装真人身份并在余额耗尽时自动切换账号")
+    void poolServiceDisguiseAndAutoSwitchAccount() {
         UserRepository userRepo = mock(UserRepository.class);
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
-        CoinLedger ledger = CoinLedger.noop();
+        Map<Long, Integer> balances = new HashMap<>();
+        balances.put(1001L, 0);     // 已无余额
+        balances.put(1002L, 2800);  // 余额充足
+        balances.put(1003L, 4200);
+        CoinLedger ledger = new CoinLedger() {
+            @Override public int balanceOf(long userId) { return balances.getOrDefault(userId, 0); }
+            @Override public void ensureBalance(long userId, int amount) {}
+            @Override public void chargeEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void refundEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void settle(long userId, long handId, int delta) {}
+            @Override public int recharge(long userId, long orderId, int coin, String remark) { return 0; }
+            @Override public int adjust(long userId, int delta, String operator, String remark) { return 0; }
+            @Override public int grantInitial(long userId) { return 0; }
+            @Override public List<Entry> recent(long userId, int limit) { return List.of(); }
+            @Override public int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) + amount;
+                balances.put(userId, next);
+                return next;
+            }
+        };
         AiPlayerConfigRepository configRepo = mock(AiPlayerConfigRepository.class);
         AiPlayerProperties props = new AiPlayerProperties();
+        props.setDailyWalletQuota(0); // 禁止补币，测试余额不足直接切号
 
         List<UserRepository.UserRow> botRows = List.of(
-                new UserRepository.UserRow(1001L, "ai_p01", "晚风拂柳", null, 3000, "PLAYER", null, "ACTIVE", true,
+                new UserRepository.UserRow(1001L, "ai_p01", "晚风拂柳", null, 0, "PLAYER", null, "ACTIVE", true,
                         LocalDateTime.now(), null, null),
                 new UserRepository.UserRow(1002L, "ai_p02", "清茶半盏", null, 2800, "PLAYER", null, "ACTIVE", true,
                         LocalDateTime.now(), null, null),
@@ -72,11 +154,17 @@ class AiPlayerSimulatorTest {
 
         assertThat(pool.isTableDisguiseEnabled(GameCodes.DDZZ)).isTrue();
         assertThat(pool.isTableDisguiseEnabled(GameCodes.MAHJONG)).isTrue();
-        assertThat(pool.onlineSnapshot()).hasSize(3);
 
         BotPersonaProvider.Persona p1 = pool.pickForTable(GameCodes.DDZZ, List.of()).orElseThrow();
         BotPersonaProvider.Persona p2 = pool.pickForTable(GameCodes.DDZZ, List.of(p1.nickname())).orElseThrow();
         assertThat(p1.nickname()).isNotEqualTo(p2.nickname());
+
+        // 1001 无余额且无额度，触发自动切换至其他有余额的 AI 账号
+        assertThat(pool.tryEnsureBotFunds(1001L, 100)).isEmpty();
+        Optional<AiPlayerPoolService.BotAccount> switched = pool.switchExhaustedAccount(1001L, GameCodes.SLOT, 100);
+        assertThat(switched).isPresent();
+        assertThat(switched.get().userId()).isNotEqualTo(1001L);
+        assertThat(pool.onlineSnapshot()).doesNotContainKey(1001L);
 
         // 关闭牌桌伪装开关后返回 false
         when(configRepo.get()).thenReturn(new AiPlayerConfig(
@@ -105,7 +193,7 @@ class AiPlayerSimulatorTest {
         AiPlayerPoolService.BotAccount bot = new AiPlayerPoolService.BotAccount(
                 2001L, "ai_p01", "晚风拂柳", "NORMAL", AiPlayerConfig.ALL_GAMES, true);
         when(pool.pickOnlineBot(anyString())).thenReturn(Optional.of(bot));
-        when(pool.ensureBotFunds(anyLong(), anyInt())).thenReturn(4000);
+        when(pool.tryEnsureBotFunds(anyLong(), anyInt())).thenReturn(OptionalInt.of(4000));
 
         for (String code : AiPlayerConfig.ALL_GAMES) {
             GameConfig gc = new GameConfig(code, code, "ARCADE", "/", "", true, false, 10, 1000, 100_000, 1, null);
@@ -113,7 +201,6 @@ class AiPlayerSimulatorTest {
             when(catalog.requireConfig(code)).thenReturn(gc);
         }
 
-        // Roulette BETTING state
         RouletteService.RoundView roundView = new RouletteService.RoundView(
                 "1", "202612150001", "BETTING", 1000L, 60_000L, 68_000L, 76_000L, null,
                 "commit", null, null, null, null, 0, 0, 0, 0);
@@ -122,7 +209,6 @@ class AiPlayerSimulatorTest {
                 45, 8, 8, List.of(10, 50), List.of(0, 32, 15), System.currentTimeMillis(),
                 roundView, java.util.Map.of(), List.of()));
 
-        // Lottery OPEN issue
         LotteryService.IssueView issueView = new LotteryService.IssueView(
                 "1", "20261215001", "OPEN", 1000L, 60_000L, 75_000L, null,
                 "", "", "", "", "commit", null,
@@ -131,7 +217,6 @@ class AiPlayerSimulatorTest {
                 "lottery", "幸运双色球", true, 10, 10, 1000, 100_000,
                 300, 15, System.currentTimeMillis(), List.of(), issueView));
 
-        // Blackjack: start -> PLAYING (total 18) -> stand -> SETTLED
         when(blackjackService.activeHand(2001L)).thenReturn(Optional.empty());
         BlackjackService.HandView bjPlaying = new BlackjackService.HandView(
                 "501", "", "PLAYING", 50, false, List.of("SA", "H7"), 18, true,
@@ -144,7 +229,6 @@ class AiPlayerSimulatorTest {
         when(blackjackService.start(anyLong(), anyInt(), anyString())).thenReturn(bjPlaying);
         when(blackjackService.stand(2001L, 501L)).thenReturn(bjSettled);
 
-        // Holdem: start -> PREFLOP -> check/bet -> SETTLED
         when(holdemService.activeHand(2001L)).thenReturn(Optional.empty());
         HoldemService.HandView hdPlaying = new HoldemService.HandView(
                 "601", "", "PLAYING", "PREFLOP", "翻牌前", 50, 50, 100,
