@@ -23,6 +23,7 @@ COPY platform-lottery/pom.xml platform-lottery/pom.xml
 COPY platform-roulette/pom.xml platform-roulette/pom.xml
 COPY platform-admin/pom.xml platform-admin/pom.xml
 COPY platform-stats/pom.xml platform-stats/pom.xml
+COPY platform-bot/pom.xml platform-bot/pom.xml
 COPY platform-boot/pom.xml platform-boot/pom.xml
 
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw \
