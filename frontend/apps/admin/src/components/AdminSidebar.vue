@@ -1,97 +1,136 @@
 <script setup lang="ts">
-import { WzIcon, type IconName } from '@wz/ui'
-import type { Stats } from '../api'
-import { can, canTab, roleLabel, roles, type Tab } from '../composables/useAdminSession'
-
-defineProps<{
-  activeTab: Tab
-  stats: Stats | null
-}>()
+import { WzIcon } from '@wz/ui'
+import { useAuthStore, type BadgeKey, type Tab } from '../stores/auth'
+import { useDashboardStore } from '../stores/dashboard'
+import { useUiStore } from '../stores/ui'
 
 const emit = defineEmits<{
   select: [tab: Tab]
   logout: []
 }>()
 
-const primaryItems: { key: Tab; label: string; icon: IconName }[] = [
-  { key: 'overview', label: '概览', icon: 'activity' },
-  { key: 'games', label: '游戏管理', icon: 'slot' },
-  { key: 'policy', label: '策略配置', icon: 'sliders' },
-  { key: 'preview', label: '命中预览', icon: 'eye' },
-  { key: 'replay', label: '对局复盘', icon: 'history' },
-  { key: 'alerts', label: '分布告警', icon: 'bell' },
-  { key: 'audit', label: '审计流水', icon: 'book' }
-]
+const auth = useAuthStore()
+const dashboard = useDashboardStore()
+const ui = useUiStore()
 
-const adminItems: { key: Tab; label: string; icon: IconName }[] = [
-  { key: 'users', label: '用户管理', icon: 'users' },
-  { key: 'recharge', label: '充值管理', icon: 'wallet' },
-  { key: 'tables', label: '牌桌管理', icon: 'table' },
-  { key: 'system', label: '系统状态', icon: 'settings' },
-  { key: 'rbac', label: '角色权限', icon: 'lock' }
-]
+function badgeValue(key?: BadgeKey): number {
+  if (!key) return 0
+  return dashboard.badges[key] ?? 0
+}
+
+function handleSelect(tab: Tab) {
+  emit('select', tab)
+  ui.closeMobileNav()
+}
 </script>
 
 <template>
-  <aside class="sidebar">
+  <!-- Mobile backdrop -->
+  <Transition name="fade-mask">
+    <div
+      v-if="ui.mobileNavOpen"
+      class="mobile-mask"
+      @click="ui.closeMobileNav()"
+    ></div>
+  </Transition>
+
+  <aside
+    class="sidebar"
+    :class="{ collapsed: ui.sidebarCollapsed, 'mobile-open': ui.mobileNavOpen }"
+    aria-label="后台主导航"
+  >
     <div class="side-brand">
-      <span class="side-mark"><WzIcon name="spade" :size="15" /></span>
-      <div>
+      <span class="side-mark"><WzIcon name="spade" :size="16" /></span>
+      <div v-if="!ui.sidebarCollapsed" class="brand-meta">
         <strong>拾光牌桌</strong>
-        <small>{{ roles.length ? roles.map(roleLabel).join(' · ') : '运营控制台' }}</small>
+        <small :title="auth.roles.map(auth.roleLabel).join(' · ')">
+          {{ auth.roles.length ? auth.roles.map(auth.roleLabel).join(' · ') : '运营指挥台' }}
+        </small>
       </div>
+      <button
+        type="button"
+        class="collapse-btn desktop-only"
+        :title="ui.sidebarCollapsed ? '展开导航' : '折叠导航'"
+        :aria-label="ui.sidebarCollapsed ? '展开导航' : '折叠导航'"
+        @click="ui.toggleSidebar()"
+      >
+        <WzIcon :name="ui.sidebarCollapsed ? 'arrow-right' : 'arrow-left'" :size="14" />
+      </button>
+      <button
+        type="button"
+        class="collapse-btn mobile-only"
+        aria-label="关闭导航"
+        @click="ui.closeMobileNav()"
+      >
+        <WzIcon name="x" :size="15" />
+      </button>
     </div>
 
     <nav class="menu" aria-label="后台导航">
-      <div v-if="primaryItems.some((i) => canTab(i.key))" class="menu-sep">运营</div>
-      <template v-for="item in primaryItems" :key="item.key">
+      <template v-for="domain in auth.visibleDomains" :key="domain.id">
+        <div v-if="!ui.sidebarCollapsed" class="menu-sep">{{ domain.label }}</div>
+        <div v-else class="menu-dot-sep" :title="domain.label"></div>
+
         <button
-          v-if="canTab(item.key)"
+          v-for="item in domain.items"
+          :key="item.key"
           type="button"
           class="menu-btn"
-          :class="{ on: activeTab === item.key }"
-          :aria-current="activeTab === item.key ? 'page' : undefined"
-          @click="emit('select', item.key)"
+          :class="{ on: auth.tab === item.key }"
+          :aria-current="auth.tab === item.key ? 'page' : undefined"
+          :title="ui.sidebarCollapsed ? item.label : undefined"
+          @click="handleSelect(item.key)"
         >
-          <WzIcon :name="item.icon" :size="15" />
-          <span>{{ item.label }}</span>
-        </button>
-      </template>
-
-      <div v-if="adminItems.some((i) => canTab(i.key))" class="menu-sep">管理</div>
-
-      <template v-for="item in adminItems" :key="item.key">
-        <button
-          v-if="canTab(item.key)"
-          type="button"
-          class="menu-btn"
-          :class="{ on: activeTab === item.key }"
-          :aria-current="activeTab === item.key ? 'page' : undefined"
-          @click="emit('select', item.key)"
-        >
-          <WzIcon :name="item.icon" :size="15" />
-          <span>{{ item.label }}</span>
+          <WzIcon :name="item.icon" :size="16" />
+          <span v-if="!ui.sidebarCollapsed" class="menu-label">{{ item.label }}</span>
+          <span
+            v-if="badgeValue(item.badgeKey) > 0"
+            class="menu-badge tabular"
+            :class="[`tone-${item.badgeTone || 'muted'}`, { compact: ui.sidebarCollapsed }]"
+            aria-hidden="true"
+          >
+            {{ badgeValue(item.badgeKey) > 99 ? '99+' : badgeValue(item.badgeKey) }}
+          </span>
         </button>
       </template>
     </nav>
 
-    <div v-if="can('stats:read') && stats" class="side-status">
+    <div
+      v-if="auth.can('stats:read') && dashboard.stats && !ui.sidebarCollapsed"
+      class="side-status"
+    >
       <div class="ss-row">
         <span>发牌干预</span>
-        <em class="ss-chip" :class="{ paused: stats.killSwitchEnabled }">
-          <i></i>{{ stats.killSwitchEnabled ? '已暂停' : '运行中' }}
+        <em class="ss-chip" :class="{ paused: dashboard.stats.killSwitchEnabled }">
+          <i></i>{{ dashboard.stats.killSwitchEnabled ? '已暂停' : '运行中' }}
         </em>
       </div>
       <div class="ss-row">
         <span>生效策略</span>
-        <strong class="tabular">{{ stats.activePolicies }} 项</strong>
+        <strong class="tabular">{{ dashboard.stats.activePolicies }} 项</strong>
       </div>
     </div>
 
     <div class="side-foot">
-      <button type="button" class="btn ghost block" @click="emit('logout')">
-        <WzIcon name="logout" :size="14" />
-        <span>退出登录</span>
+      <div v-if="!ui.sidebarCollapsed" class="operator-row">
+        <span class="op-avatar">{{ (auth.nickname || '管').slice(0, 1).toUpperCase() }}</span>
+        <div class="op-info">
+          <strong>{{ auth.nickname || '管理员' }}</strong>
+          <small>#{{ auth.userId || '—' }}</small>
+        </div>
+        <button type="button" class="btn ghost icon-only mini" title="退出登录" aria-label="退出登录" @click="emit('logout')">
+          <WzIcon name="logout" :size="14" />
+        </button>
+      </div>
+      <button
+        v-else
+        type="button"
+        class="btn ghost block icon-only"
+        title="退出登录"
+        aria-label="退出登录"
+        @click="emit('logout')"
+      >
+        <WzIcon name="logout" :size="15" />
       </button>
     </div>
   </aside>
@@ -104,18 +143,30 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   height: 100vh;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 16px;
+  gap: 12px;
+  padding: 16px 12px;
   border-right: 1px solid var(--border-subtle);
-  background: linear-gradient(180deg, #0e1013 0%, #0b0d10 100%);
+  background: linear-gradient(180deg, #0f1319 0%, var(--bg-rail) 100%);
+  z-index: 45;
+  overflow: hidden;
+}
+
+.sidebar.collapsed {
+  padding: 16px 10px;
 }
 
 .side-brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 2px 6px 14px;
+  gap: 10px;
+  padding: 2px 4px 14px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.sidebar.collapsed .side-brand {
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 12px;
 }
 
 .side-mark {
@@ -126,22 +177,26 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   place-items: center;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: linear-gradient(145deg, var(--accent-gold-hi), var(--accent-gold) 48%, var(--accent-gold-deep));
+  background: linear-gradient(145deg, var(--accent-gold-hi), var(--accent-gold) 50%, var(--accent-gold-deep));
   color: var(--text-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 16px rgba(0, 0, 0, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 6px 16px rgba(0, 0, 0, 0.32);
 }
 
-.side-brand strong {
+.brand-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.brand-meta strong {
   display: block;
   font-size: 14.5px;
-  font-weight: 700;
+  font-weight: 750;
   letter-spacing: 0.01em;
   color: var(--text-primary);
 }
 
-.side-brand small {
+.brand-meta small {
   display: block;
-  max-width: 150px;
   margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -150,23 +205,54 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   font-size: 11px;
 }
 
+.collapse-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--dur-fast) ease, border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+}
+
+.collapse-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mobile-only {
+  display: none;
+}
+
 .menu {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  padding-right: 2px;
 }
 
 .menu-sep {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 12px 10px 5px;
+  margin: 12px 8px 4px;
   color: var(--text-muted);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.menu-sep:first-child {
+  margin-top: 2px;
 }
 
 .menu-sep::after {
@@ -176,16 +262,23 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   background: var(--border-subtle);
 }
 
-.menu-sep:first-child {
-  margin-top: 2px;
+.menu-dot-sep {
+  height: 1px;
+  margin: 8px 10px;
+  background: var(--border-subtle);
+}
+
+.menu-dot-sep:first-child {
+  display: none;
 }
 
 .menu-btn {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 11px;
+  padding: 8.5px 10px;
   border-radius: 9px;
   border: 1px solid transparent;
   background: transparent;
@@ -195,6 +288,19 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   text-align: left;
   cursor: pointer;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.sidebar.collapsed .menu-btn {
+  justify-content: center;
+  padding: 9px 0;
+}
+
+.menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .menu-btn :deep(svg) {
@@ -212,8 +318,8 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
 }
 
 .menu-btn.on {
-  border-color: rgba(226, 181, 102, 0.22);
-  background: linear-gradient(90deg, rgba(226, 181, 102, 0.14), rgba(226, 181, 102, 0.035));
+  border-color: rgba(226, 181, 102, 0.25);
+  background: linear-gradient(90deg, rgba(226, 181, 102, 0.15), rgba(226, 181, 102, 0.035));
   color: var(--accent-gold-hi);
   box-shadow: inset 2px 0 0 var(--accent-gold);
 }
@@ -222,14 +328,60 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   opacity: 1;
 }
 
+.menu-badge {
+  padding: 1px 6px;
+  min-width: 19px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.menu-badge.compact {
+  position: absolute;
+  top: 3px;
+  right: 6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 9.5px;
+}
+
+.menu-badge.tone-warn {
+  background: var(--accent-warn-soft);
+  border: 1px solid var(--border-warn);
+  color: var(--accent-warn);
+}
+
+.menu-badge.tone-danger {
+  background: var(--accent-loss-soft);
+  border: 1px solid var(--border-loss);
+  color: var(--accent-loss-hi);
+}
+
+.menu-badge.tone-info {
+  background: var(--accent-info-soft);
+  border: 1px solid var(--border-info);
+  color: var(--accent-info);
+}
+
+.menu-badge.tone-gold {
+  background: var(--accent-gold-soft);
+  border: 1px solid var(--border-gold);
+  color: var(--accent-gold-hi);
+}
+
 .side-status {
-  padding: 13px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.022);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   font-size: 12px;
 }
 
@@ -248,7 +400,7 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
 .ss-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 2px 8px 2px 7px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-win);
@@ -257,7 +409,6 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   font-size: 10.5px;
   font-weight: 600;
   font-style: normal;
-  white-space: nowrap;
 }
 
 .ss-chip i {
@@ -265,17 +416,12 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-  box-shadow: 0 0 0 3px rgba(79, 209, 158, 0.14);
 }
 
 .ss-chip.paused {
   border-color: var(--border-loss);
   background: var(--accent-loss-soft);
-  color: #ff9fa4;
-}
-
-.ss-chip.paused i {
-  box-shadow: 0 0 0 3px rgba(240, 113, 120, 0.14);
+  color: var(--accent-loss-hi);
 }
 
 .side-foot {
@@ -283,67 +429,98 @@ const adminItems: { key: Tab; label: string; icon: IconName }[] = [
   border-top: 1px solid var(--border-subtle);
 }
 
+.operator-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 2px;
+}
+
+.op-avatar {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-gold);
+  background: rgba(226, 181, 102, 0.14);
+  color: var(--accent-gold-hi);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.op-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.op-info strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.op-info small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.mobile-mask {
+  display: none;
+}
+
 @media (max-width: 960px) {
-  .sidebar {
-    position: static;
-    height: auto;
-    padding: 12px 16px;
-    gap: 10px;
+  .desktop-only {
+    display: none;
+  }
+  .mobile-only {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      'brand foot'
-      'menu menu';
-    align-items: center;
-    border-right: 0;
-    border-bottom: 1px solid var(--border-subtle);
-    background: rgba(11, 13, 16, 0.94);
-    backdrop-filter: blur(14px);
   }
-  .side-brand {
-    grid-area: brand;
-    padding: 0;
-    border-bottom: 0;
+  .mobile-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    background: rgba(5, 7, 11, 0.72);
+    backdrop-filter: blur(4px);
   }
-  .side-mark {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
+  .sidebar,
+  .sidebar.collapsed {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 264px;
+    padding: 16px 14px;
+    z-index: 75;
+    transform: translateX(-100%);
+    transition: transform 220ms var(--ease-snappy);
+    box-shadow: var(--shadow-lg);
   }
-  .menu {
-    grid-area: menu;
+  .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+  .sidebar.collapsed .side-brand {
     flex-direction: row;
-    flex-wrap: nowrap;
-    gap: 4px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: none;
   }
-  .menu::-webkit-scrollbar {
-    display: none;
+  .sidebar.collapsed .menu-btn {
+    justify-content: flex-start;
+    padding: 9px 11px;
   }
-  .menu-btn {
-    width: auto;
-    flex: none;
-    white-space: nowrap;
-    padding: 7px 10px;
-  }
-  .menu-btn.on {
-    box-shadow: inset 0 -2px 0 var(--accent-gold);
-  }
-  .menu-sep,
-  .side-status {
-    display: none;
-  }
-  .side-foot {
-    grid-area: foot;
-    padding-top: 0;
-    border-top: 0;
-  }
-  .side-foot .btn {
-    width: auto;
-    height: 32px;
-    padding: 0 10px;
-  }
+}
+
+.fade-mask-enter-active,
+.fade-mask-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.fade-mask-enter-from,
+.fade-mask-leave-to {
+  opacity: 0;
 }
 </style>

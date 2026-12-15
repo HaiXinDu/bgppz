@@ -163,6 +163,7 @@ export function formatPolicyTarget(
     const labels = ids.map((id) => cache[id]?.nickname ?? `#${id}`)
     return `指定玩家：${labels.join('、')}`
   }
+  if (policy.targetType === 'USER_GROUP') return `用户分组：${policy.targetValue || '未填写'}`
   if (policy.targetType === 'ALL') return '全部玩家'
   return `${policy.targetType} · ${policy.targetValue}`
 }
