@@ -11,6 +11,7 @@
     "dev:table": "npm -w @wz/table run dev",
     "dev:admin": "npm -w @wz/admin run dev",
     "build": "npm -w @wz/portal run build && npm -w @wz/table run build && npm -w @wz/admin run build",
+    "check:i18n": "node scripts/check-i18n.mjs",
     "e2e": "playwright test"
   },
   "dependencies": {

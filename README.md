@@ -131,14 +131,17 @@ npm run dev:admin    # http://127.0.0.1:5175/admin/
 # 集成测试会写入并清理测试数据，请使用隔离的 MySQL + Redis
 ./mvnw -pl platform-boot -am test
 
-# 前端类型检查与构建
+# 前端 i18n 词条一致性校验、类型检查与构建
+npm run check:i18n
 npm run -w @wz/portal typecheck
 npm run -w @wz/table typecheck
 npm run -w @wz/admin typecheck
 npm run build
 
-# 大厅目录和异常态回归使用隔离的接口响应
+# 隔离接口响应的端到端回归（不依赖外部支付或真实 MySQL）
 npm run e2e -- lobby-data.spec.ts
+npm run e2e -- multi-games-smoke.spec.ts
+npm run e2e -- recharge-and-bots.spec.ts
 
 # 全量端到端（需要后端已在 8081 启动）
 npm run e2e
@@ -217,8 +220,25 @@ npm run e2e
 - 启动时最多恢复 `SNAPSHOT_MAX_RESTORE` 张快照，超过 `SNAPSHOT_MAX_AGE_HOURS` 的快照不再恢复，并每小时清理一次。
 - 不要把 `secrets.properties`、数据库备份、构建产物或依赖目录提交到版本库。
 
+## 生产部署（Docker Compose）
+
+仓库内置多阶段构建的 `backend/Dockerfile`（Temurin JDK/JRE 21 非 root 运行）、`frontend/Dockerfile`（Node 20 构建三端静态产物 + Nginx）、`deploy/nginx.conf`（统一托管 `/portal/`、`/table/`、`/admin/`，代理 `/api/` 与 `/ws` 并注入安全响应头）及 `docker-compose.prod.yml`：
+
+```bash
+# 1. 复制环境变量模板并填写真实密钥（JWT_SECRET >= 32 位、ADMIN_PASSWORD、RESEND_API_KEY、WS_ALLOWED_ORIGINS 等）
+cp .env.prod.example .env.prod
+
+# 2. 校验编排配置
+docker compose --env-file .env.prod -f docker-compose.prod.yml config
+
+# 3. 构建并后台启动（后端默认以 SPRING_PROFILES_ACTIVE=prod 运行）
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+```
+
+生产环境建议在 `deploy/nginx.conf` 中启用文末的 HTTPS / TLS 443 模板并开启 `Strict-Transport-Security`（HSTS）。
+
 ## 持续集成
 
-- `.github/workflows/ci.yml`：后端使用 MySQL/Redis service 跑 `platform-boot -am test`，前端跑三个应用 typecheck 和 build。
-- `docker-compose.yml`：本地启动 MySQL 8 + Redis 7。
+- `.github/workflows/ci.yml`：后端使用 MySQL/Redis service 跑 `platform-boot -am test`，前端执行 `npm run check:i18n`、三个应用 typecheck 和 build。
+- `docker-compose.yml`：本地启动 MySQL 8 + Redis 7；`docker-compose.prod.yml`：生产全栈一键部署。
 - 后端使用 `backend/mvnw` / `mvnw.cmd`，不依赖本机预装 Maven。

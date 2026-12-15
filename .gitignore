@@ -21,5 +21,6 @@ backend/run/
 .env
 .env.*
 !.env.example
+!.env.prod.example
 secrets.properties
 *.local.properties
