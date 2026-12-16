@@ -237,9 +237,10 @@ public class AuthController {
     }
 
     private void putRbac(Map<String, Object> body, long userId) {
-        body.put("roles", rbacService.rolesOf(userId));
-        body.put("permissions", rbacService.permissionsOf(userId));
-        body.put("admin", rbacService.isAdminUser(userId));
+        RbacService.UserAccess access = rbacService.accessOf(userId);
+        body.put("roles", access.roles());
+        body.put("permissions", access.permissions());
+        body.put("admin", access.admin());
     }
 
     private void validateUsername(String username) {

@@ -101,7 +101,10 @@ public class JdbcBlackjackRepository implements BlackjackRepository {
     public List<BlackjackHandRecord> recentByUser(long userId, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
         return jdbcTemplate.query(
-                baseSelect() + "WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                "SELECT id, user_id, client_req_id, bet_amount, doubled, NULL AS deck_json, player_cards_json, "
+                        + "dealer_cards_json, status, outcome, payout_amount, net_amount, balance_after, "
+                        + "server_seed, seed_commit, created_at, settled_at FROM blackjack_hand "
+                        + "WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
                 this::mapRow, userId, safeLimit);
     }
 

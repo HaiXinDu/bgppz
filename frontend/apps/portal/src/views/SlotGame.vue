@@ -136,25 +136,23 @@ function clearTimers() {
 }
 
 async function loadInitial() {
-  try {
-    const cfg = await http<SlotConfigView>('/api/slot/config')
-    config.value = cfg
-    if (cfg.betPresets.length && !cfg.betPresets.includes(betAmount.value)) {
-      betAmount.value = cfg.betPresets[Math.min(2, cfg.betPresets.length - 1)]
+  const [cfgRes, , spins] = await Promise.all([
+    http<SlotConfigView>('/api/slot/config').catch((e) => {
+      error.value = e instanceof ApiError ? e.message : '加载老虎机配置失败'
+      return null
+    }),
+    loggedIn.value ? syncGameBalance() : Promise.resolve(),
+    loggedIn.value ? http<SlotSpinResponse[]>('/api/slot/history?limit=15').catch(() => null) : Promise.resolve(null)
+  ])
+  if (cfgRes) {
+    config.value = cfgRes
+    if (cfgRes.betPresets.length && !cfgRes.betPresets.includes(betAmount.value)) {
+      betAmount.value = cfgRes.betPresets[Math.min(2, cfgRes.betPresets.length - 1)]
     }
-  } catch (e) {
-    error.value = e instanceof ApiError ? e.message : '加载老虎机配置失败'
   }
-
-  if (loggedIn.value) {
-    await syncGameBalance()
-    try {
-      const spins = await http<SlotSpinResponse[]>('/api/slot/history?limit=15')
-      history.value = spins
-      if (spins.length && spins[0].grid?.length === 3) grid.value = spins[0].grid
-    } catch {
-      // silent
-    }
+  if (spins) {
+    history.value = spins
+    if (spins.length && spins[0].grid?.length === 3) grid.value = spins[0].grid
   }
 }
 

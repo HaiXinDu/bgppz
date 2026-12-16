@@ -1,29 +1,30 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { WzToast } from '@wz/ui'
 import { api, setUnauthorizedHandler, type AdminSession } from './api'
 import AdminHeader from './components/AdminHeader.vue'
 import AdminLogin from './components/AdminLogin.vue'
 import AdminSidebar from './components/AdminSidebar.vue'
-import RbacPanel from './components/RbacPanel.vue'
-import UserDetailDrawer from './components/UserDetailDrawer.vue'
-import CommandPalette from './components/ui/CommandPalette.vue'
-import ConfirmDialog from './components/ui/ConfirmDialog.vue'
 import { tabFromHash, useAuthStore, type Tab } from './stores/auth'
 import { useDashboardStore } from './stores/dashboard'
 import { useUiStore } from './stores/ui'
-import AlertsTab from './views/AlertsTab.vue'
-import AuditTab from './views/AuditTab.vue'
-import BotsTab from './views/BotsTab.vue'
-import GamesTab from './views/GamesTab.vue'
-import OverviewTab from './views/OverviewTab.vue'
-import PolicyTab from './views/PolicyTab.vue'
-import PreviewTab from './views/PreviewTab.vue'
-import RechargeTab from './views/RechargeTab.vue'
-import ReplayTab from './views/ReplayTab.vue'
-import SystemTab from './views/SystemTab.vue'
-import TablesTab from './views/TablesTab.vue'
-import UsersTab from './views/UsersTab.vue'
+
+const RbacPanel = defineAsyncComponent(() => import('./components/RbacPanel.vue'))
+const UserDetailDrawer = defineAsyncComponent(() => import('./components/UserDetailDrawer.vue'))
+const CommandPalette = defineAsyncComponent(() => import('./components/ui/CommandPalette.vue'))
+const ConfirmDialog = defineAsyncComponent(() => import('./components/ui/ConfirmDialog.vue'))
+const AlertsTab = defineAsyncComponent(() => import('./views/AlertsTab.vue'))
+const AuditTab = defineAsyncComponent(() => import('./views/AuditTab.vue'))
+const BotsTab = defineAsyncComponent(() => import('./views/BotsTab.vue'))
+const GamesTab = defineAsyncComponent(() => import('./views/GamesTab.vue'))
+const OverviewTab = defineAsyncComponent(() => import('./views/OverviewTab.vue'))
+const PolicyTab = defineAsyncComponent(() => import('./views/PolicyTab.vue'))
+const PreviewTab = defineAsyncComponent(() => import('./views/PreviewTab.vue'))
+const RechargeTab = defineAsyncComponent(() => import('./views/RechargeTab.vue'))
+const ReplayTab = defineAsyncComponent(() => import('./views/ReplayTab.vue'))
+const SystemTab = defineAsyncComponent(() => import('./views/SystemTab.vue'))
+const TablesTab = defineAsyncComponent(() => import('./views/TablesTab.vue'))
+const UsersTab = defineAsyncComponent(() => import('./views/UsersTab.vue'))
 
 const auth = useAuthStore()
 const dashboard = useDashboardStore()
@@ -57,7 +58,7 @@ function switchTab(next: Tab) {
 
 async function refreshActive() {
   await Promise.all([
-    dashboard.refreshBadges(),
+    dashboard.refreshBadges(true),
     activeViewRef.value?.reload?.()
   ])
 }
@@ -96,8 +97,7 @@ onMounted(async () => {
     await nextTick()
     await Promise.all([
       auth.loadRoleOptions(),
-      dashboard.refreshBadges(),
-      activeViewRef.value?.reload?.()
+      dashboard.refreshBadges()
     ])
   } catch (e) {
     logout(true)

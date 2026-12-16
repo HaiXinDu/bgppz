@@ -24,8 +24,9 @@ public class HoldemEngine {
                 deck.add(suit + rank);
             }
         }
+        ProvableRandom.Deriver deriver = ProvableRandom.deriver(serverSeedHex);
         for (int i = deck.size() - 1; i > 0; i--) {
-            int j = ProvableRandom.nextInt(serverSeedHex, "holdem:" + i, i + 1);
+            int j = deriver.nextInt("holdem:" + i, i + 1);
             String tmp = deck.get(i);
             deck.set(i, deck.get(j));
             deck.set(j, tmp);
@@ -89,48 +90,82 @@ public class HoldemEngine {
      */
     public double estimateEquity(String serverSeedHex, String street, List<String> deck,
                                  List<String> dealerCards, List<String> communityCards) {
-        List<String> unseen = new ArrayList<>(deck.size());
+        int d0 = HoldemEvaluator.encodeCard(dealerCards.get(0));
+        int d1 = HoldemEvaluator.encodeCard(dealerCards.get(1));
+        int knownBoard = communityCards.size();
+        int[] board = new int[5];
+        for (int i = 0; i < knownBoard; i++) {
+            board[i] = HoldemEvaluator.encodeCard(communityCards.get(i));
+        }
+
+        int[] unseen = new int[deck.size()];
+        int unseenLen = 0;
         for (String card : deck) {
-            if (!dealerCards.contains(card) && !communityCards.contains(card)) {
-                unseen.add(card);
+            int code = HoldemEvaluator.encodeCard(card);
+            if (code == d0 || code == d1) {
+                continue;
+            }
+            boolean inBoard = false;
+            for (int i = 0; i < knownBoard; i++) {
+                if (board[i] == code) {
+                    inBoard = true;
+                    break;
+                }
+            }
+            if (!inBoard) {
+                unseen[unseenLen++] = code;
             }
         }
-        int boardNeeded = 5 - communityCards.size();
+
+        int boardNeeded = 5 - knownBoard;
+        int[] pool = new int[unseenLen];
+        System.arraycopy(unseen, 0, pool, 0, unseenLen);
+        int[] swappedIdx = new int[2 + boardNeeded];
+        ProvableRandom.Deriver deriver = ProvableRandom.deriver(serverSeedHex);
+        String streetPrefix = "holdem:eq:" + street + ":";
+
+        int fixedDealerScore = boardNeeded == 0
+                ? HoldemEvaluator.evaluateScore7(d0, d1, board[0], board[1], board[2], board[3], board[4])
+                : 0;
+
         int wins = 0;
         int ties = 0;
         for (int trial = 0; trial < EQUITY_TRIALS; trial++) {
-            List<String> pool = new ArrayList<>(unseen);
-            String prefix = "holdem:eq:" + street + ":" + trial + ":";
-            String opponentOne = drawAt(pool, 0, serverSeedHex, prefix + "o0");
-            String opponentTwo = drawAt(pool, 1, serverSeedHex, prefix + "o1");
-            List<String> board = new ArrayList<>(5);
-            board.addAll(communityCards);
+            String prefix = streetPrefix + trial + ":";
+            int o0 = drawIntAt(pool, unseenLen, 0, deriver, prefix + "o0", swappedIdx);
+            int o1 = drawIntAt(pool, unseenLen, 1, deriver, prefix + "o1", swappedIdx);
             for (int i = 0; i < boardNeeded; i++) {
-                board.add(drawAt(pool, 2 + i, serverSeedHex, prefix + "b" + i));
+                board[knownBoard + i] = drawIntAt(pool, unseenLen, 2 + i, deriver, prefix + "b" + i, swappedIdx);
             }
-            List<String> dealerSeven = new ArrayList<>(7);
-            dealerSeven.addAll(dealerCards);
-            dealerSeven.addAll(board);
-            List<String> opponentSeven = new ArrayList<>(7);
-            opponentSeven.add(opponentOne);
-            opponentSeven.add(opponentTwo);
-            opponentSeven.addAll(board);
-            int cmp = evaluator.evaluateBest(dealerSeven).compareTo(evaluator.evaluateBest(opponentSeven));
-            if (cmp > 0) {
+            int b0 = board[0], b1 = board[1], b2 = board[2], b3 = board[3], b4 = board[4];
+            int dealerScore = boardNeeded == 0
+                    ? fixedDealerScore
+                    : HoldemEvaluator.evaluateScore7(d0, d1, b0, b1, b2, b3, b4);
+            int oppScore = HoldemEvaluator.evaluateScore7(o0, o1, b0, b1, b2, b3, b4);
+            if (dealerScore > oppScore) {
                 wins++;
-            } else if (cmp == 0) {
+            } else if (dealerScore == oppScore) {
                 ties++;
+            }
+            // 按逆序还原仅被交换的 2 + boardNeeded 个槽位，O(7) 恢复 pool
+            for (int k = 1 + boardNeeded; k >= 0; k--) {
+                int j = swappedIdx[k];
+                int tmp = pool[k];
+                pool[k] = pool[j];
+                pool[j] = tmp;
             }
         }
         return (wins + ties * 0.5d) / EQUITY_TRIALS;
     }
 
-    private String drawAt(List<String> pool, int index, String serverSeedHex, String context) {
-        int offset = ProvableRandom.nextInt(serverSeedHex, context, pool.size() - index);
+    private static int drawIntAt(int[] pool, int len, int index, ProvableRandom.Deriver deriver,
+                                 String context, int[] swappedIdx) {
+        int offset = deriver.nextInt(context, len - index);
         int pickedIndex = index + offset;
-        String picked = pool.get(pickedIndex);
-        pool.set(pickedIndex, pool.get(index));
-        pool.set(index, picked);
+        swappedIdx[index] = pickedIndex;
+        int picked = pool[pickedIndex];
+        pool[pickedIndex] = pool[index];
+        pool[index] = picked;
         return picked;
     }
 }

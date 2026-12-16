@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { WzComplianceNotice, WzToast } from '@wz/ui'
 import ActionBar from './components/ActionBar.vue'
 import CenterStage from './components/CenterStage.vue'
-import ChatPanel from './components/ChatPanel.vue'
-import CounterPanel from './components/CounterPanel.vue'
 import Scenery from './components/Scenery.vue'
 import HandFan from './components/HandFan.vue'
 import SeatPanel from './components/SeatPanel.vue'
-import SettleModal from './components/SettleModal.vue'
 import StatusOverlay from './components/StatusOverlay.vue'
 import TableEffects from './components/TableEffects.vue'
 import TableHud from './components/TableHud.vue'
 import TableTopline from './components/TableTopline.vue'
-import VerifyDealModal from './components/VerifyDealModal.vue'
+
+const ChatPanel = defineAsyncComponent(() => import('./components/ChatPanel.vue'))
+const CounterPanel = defineAsyncComponent(() => import('./components/CounterPanel.vue'))
+const SettleModal = defineAsyncComponent(() => import('./components/SettleModal.vue'))
+const VerifyDealModal = defineAsyncComponent(() => import('./components/VerifyDealModal.vue'))
 import { useTableAudio } from './composables/useTableAudio'
 import {
   bid,

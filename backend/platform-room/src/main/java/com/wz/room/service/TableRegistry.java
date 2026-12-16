@@ -26,6 +26,7 @@ public class TableRegistry {
     private static final int MAX_ACTIVE_TABLES = 500;
 
     private final Map<Long, Table> tables = new ConcurrentHashMap<>();
+    private final Map<String, Table> byRoomCode = new ConcurrentHashMap<>();
 
     public synchronized Table create(int baseScore) {
         return create(baseScore, false, BotLevel.NORMAL, false, GameMode.CLASSIC);
@@ -49,6 +50,7 @@ public class TableRegistry {
         String roomCode = nextRoomCode();
         Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel, practice, gameMode);
         tables.put(id, table);
+        byRoomCode.put(roomCode.toUpperCase(), table);
         return table;
     }
 
@@ -60,10 +62,8 @@ public class TableRegistry {
         if (roomCode == null || roomCode.isBlank()) {
             return Optional.empty();
         }
-        String normalized = roomCode.trim();
-        return tables.values().stream()
-                .filter(table -> table.roomCode().equalsIgnoreCase(normalized))
-                .findFirst();
+        String normalized = roomCode.trim().toUpperCase();
+        return Optional.ofNullable(byRoomCode.get(normalized));
     }
 
     public Table require(long tableId) {
@@ -80,11 +80,18 @@ public class TableRegistry {
     }
 
     public Optional<Table> remove(long tableId) {
-        return Optional.ofNullable(tables.remove(tableId));
+        Table removed = tables.remove(tableId);
+        if (removed != null && removed.roomCode() != null) {
+            byRoomCode.remove(removed.roomCode().toUpperCase(), removed);
+        }
+        return Optional.ofNullable(removed);
     }
 
     public void register(Table table) {
         tables.put(table.id(), table);
+        if (table.roomCode() != null) {
+            byRoomCode.put(table.roomCode().toUpperCase(), table);
+        }
     }
 
     private long nextId() {
@@ -98,9 +105,7 @@ public class TableRegistry {
     private String nextRoomCode() {
         while (true) {
             String code = String.valueOf(ThreadLocalRandom.current().nextInt(MIN_ROOM_CODE, MAX_ROOM_CODE));
-            boolean taken = tables.values().stream()
-                    .anyMatch(table -> table.roomCode().equalsIgnoreCase(code));
-            if (!taken) {
+            if (!byRoomCode.containsKey(code)) {
                 return code;
             }
         }

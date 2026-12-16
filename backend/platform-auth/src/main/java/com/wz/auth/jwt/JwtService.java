@@ -26,9 +26,13 @@ public class JwtService implements TokenService {
 
     private static final Logger log = LoggerFactory.getLogger(JwtService.class);
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder DECODER = Base64.getUrlDecoder();
+    private static final String HEADER_B64 = ENCODER.encodeToString(
+            "{\"alg\":\"HS256\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final byte[] secret;
+    private final SecretKeySpec keySpec;
+    private final ThreadLocal<Mac> macLocal;
     private final long ttlMillis;
 
     public JwtService(@Value("${platform.auth.secret:}") String secret,
@@ -46,7 +50,16 @@ public class JwtService implements TokenService {
         if (!devProfile && secret.getBytes(StandardCharsets.UTF_8).length < 32) {
             throw new IllegalStateException("platform.auth.secret 长度必须不少于 32 字节");
         }
-        this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        this.keySpec = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        this.macLocal = ThreadLocal.withInitial(() -> {
+            try {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(this.keySpec);
+                return mac;
+            } catch (Exception e) {
+                throw new IllegalStateException("初始化 JWT 签名器失败", e);
+            }
+        });
         this.ttlMillis = ttlHours * 3_600_000L;
     }
 
@@ -54,8 +67,6 @@ public class JwtService implements TokenService {
     public String issue(long userId, String nickname, String role) {
         try {
             long nowMillis = System.currentTimeMillis();
-            String header = ENCODER.encodeToString(
-                    objectMapper.writeValueAsBytes(Map.of("alg", "HS256", "typ", "JWT")));
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("sub", String.valueOf(userId));
             claims.put("nick", nickname == null ? "" : nickname);
@@ -64,7 +75,7 @@ public class JwtService implements TokenService {
             claims.put("iatMs", nowMillis);
             claims.put("exp", (nowMillis + ttlMillis) / 1000);
             String payload = ENCODER.encodeToString(objectMapper.writeValueAsBytes(claims));
-            String signingInput = header + "." + payload;
+            String signingInput = HEADER_B64 + "." + payload;
             return signingInput + "." + ENCODER.encodeToString(sign(signingInput));
         } catch (Exception e) {
             throw new IllegalStateException("签发令牌失败", e);
@@ -76,14 +87,22 @@ public class JwtService implements TokenService {
         if (token == null) {
             return Optional.empty();
         }
-        String[] parts = token.split("\\.", -1);
-        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+        int dot1 = token.indexOf('.');
+        if (dot1 <= 0) {
             return Optional.empty();
         }
-        byte[] expected = sign(parts[0] + "." + parts[1]);
+        int dot2 = token.indexOf('.', dot1 + 1);
+        if (dot2 <= dot1 + 1 || dot2 >= token.length() - 1 || token.indexOf('.', dot2 + 1) >= 0) {
+            return Optional.empty();
+        }
+        String headerPart = token.substring(0, dot1);
+        String payloadPart = token.substring(dot1 + 1, dot2);
+        String sigPart = token.substring(dot2 + 1);
+
+        byte[] expected = sign(token.substring(0, dot2));
         byte[] actual;
         try {
-            actual = Base64.getUrlDecoder().decode(parts[2]);
+            actual = DECODER.decode(sigPart);
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
@@ -91,15 +110,15 @@ public class JwtService implements TokenService {
             return Optional.empty();
         }
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> header = objectMapper.readValue(
-                    Base64.getUrlDecoder().decode(parts[0]), Map.class);
-            if (!"HS256".equals(header.get("alg"))) {
-                return Optional.empty();
+            if (!HEADER_B64.equals(headerPart)) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> header = objectMapper.readValue(DECODER.decode(headerPart), Map.class);
+                if (!"HS256".equals(header.get("alg"))) {
+                    return Optional.empty();
+                }
             }
             @SuppressWarnings("unchecked")
-            Map<String, Object> claims = objectMapper.readValue(
-                    Base64.getUrlDecoder().decode(parts[1]), Map.class);
+            Map<String, Object> claims = objectMapper.readValue(DECODER.decode(payloadPart), Map.class);
             Object expObj = claims.get("exp");
             if (!(expObj instanceof Number expNum)) {
                 return Optional.empty();
@@ -126,12 +145,6 @@ public class JwtService implements TokenService {
     }
 
     private byte[] sign(String input) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
-            return mac.doFinal(input.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            throw new IllegalStateException("签名失败", e);
-        }
+        return macLocal.get().doFinal(input.getBytes(StandardCharsets.UTF_8));
     }
 }

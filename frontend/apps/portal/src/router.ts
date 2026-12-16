@@ -1,15 +1,16 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { isLoggedIn } from './lib/auth'
-import Lobby from './views/Lobby.vue'
-import Login from './views/Login.vue'
-import Register from './views/Register.vue'
-import Forgot from './views/Forgot.vue'
-import RulesPage from './views/RulesPage.vue'
-import Join from './views/Join.vue'
-import Recharge from './views/Recharge.vue'
-import History from './views/History.vue'
 import { catalog, gamePage, loadCatalog } from './lib/gameCatalog'
-import ComingSoonGame from './views/ComingSoonGame.vue'
+
+const Lobby = () => import('./views/Lobby.vue')
+const Login = () => import('./views/Login.vue')
+const Register = () => import('./views/Register.vue')
+const Forgot = () => import('./views/Forgot.vue')
+const RulesPage = () => import('./views/RulesPage.vue')
+const Join = () => import('./views/Join.vue')
+const Recharge = () => import('./views/Recharge.vue')
+const History = () => import('./views/History.vue')
+const ComingSoonGame = () => import('./views/ComingSoonGame.vue')
 
 export const router = createRouter({
   history: createWebHashHistory(),

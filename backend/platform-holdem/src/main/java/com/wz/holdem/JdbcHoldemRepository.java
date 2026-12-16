@@ -128,7 +128,11 @@ public class JdbcHoldemRepository implements HoldemRepository {
     public List<HoldemHandRecord> recentByUser(long userId, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 50));
         return jdbcTemplate.query(
-                baseSelect() + "WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                "SELECT id, user_id, client_req_id, ante_amount, player_invested, pot_amount, street, status, "
+                        + "outcome, NULL AS deck_json, player_cards_json, dealer_cards_json, community_cards_json, "
+                        + "player_hand_rank, dealer_hand_rank, last_action_note, payout_amount, net_amount, "
+                        + "balance_after, server_seed, seed_commit, created_at, settled_at FROM holdem_hand "
+                        + "WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
                 this::mapRow, userId, safeLimit);
     }
 

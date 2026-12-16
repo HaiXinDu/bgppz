@@ -66,7 +66,13 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
     }
   }
 
-  async function refreshBadges() {
+  let badgesPending: Promise<void> | null = null
+  let lastBadgesAt = 0
+
+  async function refreshBadges(force = false) {
+    if (badgesPending) return badgesPending
+    if (!force && lastBadgesAt > 0 && Date.now() - lastBadgesAt < 1500) return
+
     refreshing.value = true
     const tasks: Promise<unknown>[] = []
 
@@ -102,12 +108,17 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
       )
     }
 
-    try {
-      await Promise.all(tasks)
-      lastSyncAt.value = new Date()
-    } finally {
-      refreshing.value = false
-    }
+    badgesPending = (async () => {
+      try {
+        await Promise.all(tasks)
+        lastBadgesAt = Date.now()
+        lastSyncAt.value = new Date()
+      } finally {
+        refreshing.value = false
+        badgesPending = null
+      }
+    })()
+    return badgesPending
   }
 
   async function toggleKillSwitch() {

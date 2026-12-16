@@ -298,17 +298,22 @@ public class AdminController {
         return items;
     }
 
+    private final com.wz.common.cache.TtlCache<String, Map<String, Object>> statsCache =
+            new com.wz.common.cache.TtlCache<>(15_000L, 4);
+
     @GetMapping("/stats")
     @RequirePermission(RbacPermissions.STATS_READ)
     public ApiResult<Map<String, Object>> stats() {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("hands", count("SELECT COUNT(*) FROM game_hand"));
-        body.put("sessions", count("SELECT COUNT(*) FROM game_session"));
-        body.put("syntheticSessions", count("SELECT COUNT(*) FROM game_session WHERE is_synthetic = 1"));
-        body.put("plays", count("SELECT COUNT(*) FROM play_record"));
-        body.put("activePolicies", count("SELECT COUNT(*) FROM deal_policy WHERE status = 'ACTIVE'"));
-        body.put("killSwitchEnabled", killSwitch.enabled());
-        return ApiResult.ok(body);
+        return ApiResult.ok(statsCache.get("stats", () -> {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("hands", count("SELECT COUNT(*) FROM game_hand"));
+            body.put("sessions", count("SELECT COUNT(*) FROM game_session"));
+            body.put("syntheticSessions", count("SELECT COUNT(*) FROM game_session WHERE is_synthetic = 1"));
+            body.put("plays", count("SELECT COUNT(*) FROM play_record"));
+            body.put("activePolicies", count("SELECT COUNT(*) FROM deal_policy WHERE status = 'ACTIVE'"));
+            body.put("killSwitchEnabled", killSwitch.enabled());
+            return java.util.Collections.unmodifiableMap(body);
+        }));
     }
 
     @PostMapping("/kill-switch")
@@ -316,6 +321,7 @@ public class AdminController {
     public ApiResult<Map<String, Object>> killSwitch(@RequestParam boolean enabled,
                                                      HttpServletRequest request) {
         killSwitch.setEnabled(enabled);
+        statsCache.invalidateAll();
         policyRepository.audit(0, 0, 0, actorName(request), "KILL_SWITCH",
                 "{\"enabled\":" + enabled + "}");
         return ApiResult.ok(Map.of("killSwitchEnabled", enabled));

@@ -32,12 +32,18 @@ const art: Record<string, { icon: IconName; badge?: string }> = {
 export const catalog = ref<GameCatalogItem[]>([])
 export const catalogError = ref(false)
 let pending: Promise<void> | undefined
+let lastLoadedAt = 0
+const CATALOG_TTL_MS = 30_000
 
-export function loadCatalog() {
+export function loadCatalog(force = false) {
+  if (!force && catalog.value.length > 0 && !catalogError.value && Date.now() - lastLoadedAt < CATALOG_TTL_MS) {
+    return Promise.resolve()
+  }
   if (!pending) {
     pending = http<GameCatalogItem[]>('/api/games').then(rows => {
       catalog.value = rows.filter(g => g.gameCode === 'ddzz' || /^\/games\/[\w-]+$/.test(g.routePath))
       catalogError.value = false
+      lastLoadedAt = Date.now()
     }).catch(() => {
       catalogError.value = true
     }).finally(() => { pending = undefined })

@@ -187,10 +187,28 @@ function initCanvas() {
     resizeObserver.observe(cv.parentElement)
   }
 
+  const moteSprite = document.createElement('canvas')
+  moteSprite.width = 48
+  moteSprite.height = 48
+  const msCtx = moteSprite.getContext('2d')
+  if (msCtx) {
+    const g = msCtx.createRadialGradient(24, 24, 0, 24, 24, 24)
+    g.addColorStop(0, 'rgba(255, 227, 163, 1)')
+    g.addColorStop(1, 'rgba(255, 227, 163, 0)')
+    msCtx.fillStyle = g
+    msCtx.fillRect(0, 0, 48, 48)
+  }
+
   const loop = () => {
+    if (document.hidden) {
+      rafId = window.setTimeout(() => {
+        rafId = window.requestAnimationFrame(loop)
+      }, 250) as unknown as number
+      return
+    }
     ctx.clearRect(0, 0, w, h)
 
-    // 柔和漂浮金色光尘
+    // 柔和漂浮金色光尘（预渲染离屏精灵，避免每帧创建渐变）
     for (const m of motes) {
       m.x += m.vx
       m.y += m.vy
@@ -201,15 +219,11 @@ function initCanvas() {
       }
       if (m.x < -8) m.x = w + 8
       if (m.x > w + 8) m.x = -8
-      const alpha = 0.12 + (Math.sin(m.phase) * 0.5 + 0.5) * 0.22
-      const grad = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r * 3.8)
-      grad.addColorStop(0, `rgba(255, 227, 163, ${alpha})`)
-      grad.addColorStop(1, 'rgba(255, 227, 163, 0)')
-      ctx.fillStyle = grad
-      ctx.beginPath()
-      ctx.arc(m.x, m.y, m.r * 3.8, 0, Math.PI * 2)
-      ctx.fill()
+      const radius = m.r * 3.8
+      ctx.globalAlpha = 0.12 + (Math.sin(m.phase) * 0.5 + 0.5) * 0.22
+      ctx.drawImage(moteSprite, m.x - radius, m.y - radius, radius * 2, radius * 2)
     }
+    ctx.globalAlpha = 1
 
     // 牌型爆发粒子
     for (let i = particles.length - 1; i >= 0; i--) {

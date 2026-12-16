@@ -5,6 +5,15 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue()],
   base: '/admin/',
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-vue': ['vue', 'pinia']
+        }
+      }
+    }
+  },
   resolve: {
     alias: {
       '@wz/ui': fileURLToPath(new URL('../../packages/ui/src', import.meta.url))

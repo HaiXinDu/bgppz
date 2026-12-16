@@ -5,6 +5,16 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue()],
   base: '/table/',
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-vue': ['vue'],
+          'vendor-ws': ['@stomp/stompjs']
+        }
+      }
+    }
+  },
   resolve: {
     alias: {
       '@wz/ui': fileURLToPath(new URL('../../packages/ui/src', import.meta.url))

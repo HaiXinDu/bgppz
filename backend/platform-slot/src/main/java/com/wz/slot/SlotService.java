@@ -31,6 +31,10 @@ public class SlotService {
     private final GameCatalogRepository gameCatalogRepository;
     private final CoinLedger coinLedger;
     private final SnowflakeIdGenerator idGenerator;
+    private volatile CachedSlotEngine cachedEngine;
+
+    private record CachedSlotEngine(int version, Object rulesValues, SlotEngine engine, double theoreticalRtp) {
+    }
 
     public SlotService(SlotEngine engine, SlotRepository slotRepository,
                        GameCatalogRepository gameCatalogRepository,
@@ -42,13 +46,27 @@ public class SlotService {
         this.idGenerator = idGenerator;
     }
 
+    private CachedSlotEngine resolveEngine(RoundRules.Snapshot rules) {
+        CachedSlotEngine cached = this.cachedEngine;
+        if (cached != null && cached.version() == rules.version()
+                && java.util.Objects.equals(cached.rulesValues(), rules.values())) {
+            return cached;
+        }
+        SlotEngine instance = rules.version() == 0 ? engine : new SlotEngine(rules);
+        CachedSlotEngine next = new CachedSlotEngine(
+                rules.version(), rules.values(), instance, instance.theoreticalRtp());
+        this.cachedEngine = next;
+        return next;
+    }
+
     private SlotEngine configuredEngine(RoundRules.Snapshot rules) {
-        return rules.version() == 0 ? engine : new SlotEngine(rules);
+        return resolveEngine(rules).engine();
     }
 
     public SlotConfigView config() {
         GameConfig cfg = currentConfig();
-        SlotEngine configured = configuredEngine(roundRules.current(GAME_CODE, cfg.maxPayout()));
+        CachedSlotEngine resolved = resolveEngine(roundRules.current(GAME_CODE, cfg.maxPayout()));
+        SlotEngine configured = resolved.engine();
         List<Integer> presets = buildPresets(cfg.minBet(), cfg.maxBet());
         List<PaytableItem> paytable = Arrays.stream(SlotSymbol.values())
                 .map(s -> new PaytableItem(s.name(), s.label(), s.icon(), configured.weight(s), configured.payout3(s), configured.payout2(s)))
@@ -61,7 +79,7 @@ public class SlotService {
                 cfg.maxBet(),
                 cfg.maxPayout(),
                 SlotEngine.LINE_COUNT,
-                configured.theoreticalRtp(),
+                resolved.theoreticalRtp(),
                 presets,
                 paytable,
                 SlotEngine.paylines());

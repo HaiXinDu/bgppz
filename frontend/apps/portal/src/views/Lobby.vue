@@ -153,15 +153,33 @@ function onHeroPointerUp(e: PointerEvent) {
   if (Math.abs(dx) > 50) goHero(heroIdx.value + (dx < 0 ? 1 : -1))
 }
 
+let heroMoveRaf = 0
+let heroMoveEvt: MouseEvent | null = null
+let heroRectCache: DOMRect | null = null
+
 function onHeroMouseMove(e: MouseEvent) {
-  const el = heroRef.value
-  if (!el) return
-  const r = el.getBoundingClientRect()
-  heroPx.value = Number(((e.clientX - r.left) / r.width - 0.5).toFixed(3))
-  heroPy.value = Number(((e.clientY - r.top) / r.height - 0.5).toFixed(3))
+  heroMoveEvt = e
+  if (heroMoveRaf) return
+  heroMoveRaf = window.requestAnimationFrame(() => {
+    heroMoveRaf = 0
+    const evt = heroMoveEvt
+    const el = heroRef.value
+    if (!evt || !el) return
+    if (!heroRectCache) heroRectCache = el.getBoundingClientRect()
+    const r = heroRectCache
+    if (!r.width || !r.height) return
+    heroPx.value = Number(((evt.clientX - r.left) / r.width - 0.5).toFixed(3))
+    heroPy.value = Number(((evt.clientY - r.top) / r.height - 0.5).toFixed(3))
+  })
 }
 
 function onHeroMouseLeave() {
+  if (heroMoveRaf) {
+    window.cancelAnimationFrame(heroMoveRaf)
+    heroMoveRaf = 0
+  }
+  heroMoveEvt = null
+  heroRectCache = null
   heroPx.value = 0
   heroPy.value = 0
 }

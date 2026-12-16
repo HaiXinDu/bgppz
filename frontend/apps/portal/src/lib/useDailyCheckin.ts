@@ -36,7 +36,14 @@ export function useDailyCheckin(notify: (text: string) => void) {
     reward.value = undefined
     void sync()
   }, { immediate: true })
-  const refresh = () => { if (!document.hidden) void sync() }
+  let lastCheckedDay = ''
+  const refresh = () => {
+    if (document.hidden) return
+    const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
+    if (checkedInToday.value && lastCheckedDay === today) return
+    lastCheckedDay = today
+    void sync()
+  }
   let timer: number
   onMounted(() => {
     timer = window.setInterval(refresh, 60_000)

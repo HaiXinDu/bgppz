@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { WzCoinBadge, WzEmpty, WzIcon } from '@wz/ui'
 import { updateCoinBalance } from '../lib/auth'
 import { ApiError, http } from '../lib/http'
@@ -281,40 +281,62 @@ function sourceLabel(source: string): string {
   }
 }
 
-async function load() {
+const loadedModes = new Set<Mode>()
+
+async function loadMode(target: Mode, force = false) {
+  if (!force && loadedModes.has(target)) return
   loading.value = true
   error.value = ''
   try {
-    const [handData, slotData, lotteryData, rouletteData, mjData, bjData, baccData, holdemData, walletData] = await Promise.all([
-      http<HandHistory[]>('/api/hands/recent?limit=40'),
-      http<SlotHistoryItem[]>('/api/slot/history?limit=40').catch(() => []),
-      http<LotteryTicketItem[]>('/api/lottery/tickets?limit=40').catch(() => []),
-      http<RouletteBetItem[]>('/api/roulette/bets?limit=40').catch(() => []),
-      http<MahjongHistoryItem[]>('/api/mahjong/history?limit=40').catch(() => []),
-      http<BlackjackHistoryItem[]>('/api/blackjack/history?limit=40').catch(() => []),
-      http<BaccaratHistoryItem[]>('/api/baccarat/history?limit=40').catch(() => []),
-      http<HoldemHistoryItem[]>('/api/holdem/history?limit=40').catch(() => []),
-      http<{ balance: number; items: LedgerEntry[] }>('/api/wallet/ledger?limit=60').catch(() => null)
-    ])
-    rows.value = handData
-    slotRows.value = slotData
-    lotteryRows.value = lotteryData
-    rouletteRows.value = rouletteData
-    mahjongRows.value = mjData
-    blackjackRows.value = bjData
-    baccaratRows.value = baccData
-    holdemRows.value = holdemData
-    if (walletData) {
-      ledgerRows.value = walletData.items
-      walletBalance.value = walletData.balance
-      updateCoinBalance(walletData.balance)
+    switch (target) {
+      case 'ddzz':
+        rows.value = await http<HandHistory[]>('/api/hands/recent?limit=40')
+        break
+      case 'slot':
+        slotRows.value = await http<SlotHistoryItem[]>('/api/slot/history?limit=40')
+        break
+      case 'lottery':
+        lotteryRows.value = await http<LotteryTicketItem[]>('/api/lottery/tickets?limit=40')
+        break
+      case 'roulette':
+        rouletteRows.value = await http<RouletteBetItem[]>('/api/roulette/bets?limit=40')
+        break
+      case 'mahjong':
+        mahjongRows.value = await http<MahjongHistoryItem[]>('/api/mahjong/history?limit=40')
+        break
+      case 'blackjack':
+        blackjackRows.value = await http<BlackjackHistoryItem[]>('/api/blackjack/history?limit=40')
+        break
+      case 'baccarat':
+        baccaratRows.value = await http<BaccaratHistoryItem[]>('/api/baccarat/history?limit=40')
+        break
+      case 'holdem':
+        holdemRows.value = await http<HoldemHistoryItem[]>('/api/holdem/history?limit=40')
+        break
+      case 'ledger': {
+        const walletData = await http<{ balance: number; items: LedgerEntry[] }>('/api/wallet/ledger?limit=60')
+        ledgerRows.value = walletData.items
+        walletBalance.value = walletData.balance
+        updateCoinBalance(walletData.balance)
+        break
+      }
     }
+    loadedModes.add(target)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '战绩加载失败，请稍后重试'
   } finally {
     loading.value = false
   }
 }
+
+async function load() {
+  loadedModes.delete(mode.value)
+  await loadMode(mode.value, true)
+}
+
+watch(mode, (next) => {
+  void loadMode(next)
+})
 
 function roleLabel(row: HandHistory) {
   return row.role === 'LANDLORD' ? '地主' : '农民'

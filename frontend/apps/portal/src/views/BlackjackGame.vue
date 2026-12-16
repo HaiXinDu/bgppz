@@ -100,17 +100,17 @@ async function loadInitial() {
   loading.value = true
   error.value = ''
   try {
-    const cfg = await http<BlackjackConfig>('/api/blackjack/config')
+    const [cfg, , activeHand, hist] = await Promise.all([
+      http<BlackjackConfig>('/api/blackjack/config'),
+      loggedIn.value ? syncGameBalance() : Promise.resolve(),
+      loggedIn.value ? http<HandView | null>('/api/blackjack/active').catch(() => null) : Promise.resolve(null),
+      loggedIn.value ? http<HandView[]>('/api/blackjack/history?limit=15').catch(() => []) : Promise.resolve<HandView[]>([])
+    ])
     config.value = cfg
     if (cfg.chipOptions.length && !cfg.chipOptions.includes(selectedBet.value)) {
       selectedBet.value = cfg.chipOptions[0]
     }
     if (loggedIn.value) {
-      await syncGameBalance()
-      const [activeHand, hist] = await Promise.all([
-        http<HandView | null>('/api/blackjack/active').catch(() => null),
-        http<HandView[]>('/api/blackjack/history?limit=15').catch(() => [])
-      ])
       hand.value = activeHand
       history.value = hist
     }

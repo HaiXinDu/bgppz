@@ -33,13 +33,19 @@ public class PolicyRepository {
         this.idGenerator = idGenerator;
     }
 
+    private final com.wz.common.cache.TtlCache<String, List<DealPolicy>> activeCache =
+            new com.wz.common.cache.TtlCache<>(30_000L, 4);
+    private final com.wz.common.cache.TtlCache<String, List<String>> auditActionsCache =
+            new com.wz.common.cache.TtlCache<>(30_000L, 4);
+
     public List<DealPolicy> findAll() {
         return jdbcTemplate.query("SELECT " + COLUMNS + " FROM deal_policy ORDER BY priority ASC, id ASC", MAPPER);
     }
 
     public List<DealPolicy> findActive() {
-        return jdbcTemplate.query("SELECT " + COLUMNS + " FROM deal_policy WHERE status = 'ACTIVE' "
-                + "ORDER BY priority ASC, id ASC", MAPPER);
+        return activeCache.get("active", () -> List.copyOf(
+                jdbcTemplate.query("SELECT " + COLUMNS + " FROM deal_policy WHERE status = 'ACTIVE' "
+                        + "ORDER BY priority ASC, id ASC", MAPPER)));
     }
 
     public Optional<DealPolicy> find(long id) {
@@ -60,6 +66,7 @@ public class PolicyRepository {
                 draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
                 draft.active() ? "ACTIVE" : "PAUSED", actor, now, now);
+        activeCache.invalidateAll();
         return id;
     }
 
@@ -72,11 +79,13 @@ public class PolicyRepository {
                 draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
                 draft.active() ? "ACTIVE" : "PAUSED", Timestamp.valueOf(LocalDateTime.now()), id);
+        activeCache.invalidateAll();
     }
 
     public void setStatus(long id, String status, String actor) {
         jdbcTemplate.update("UPDATE deal_policy SET status = ?, updated_at = ? WHERE id = ?",
                 status, Timestamp.valueOf(LocalDateTime.now()), id);
+        activeCache.invalidateAll();
     }
 
     /**
@@ -165,8 +174,8 @@ public class PolicyRepository {
     }
 
     public List<String> auditActions() {
-        return jdbcTemplate.queryForList(
-                "SELECT DISTINCT action FROM control_audit ORDER BY action", String.class);
+        return auditActionsCache.get("actions", () -> List.copyOf(jdbcTemplate.queryForList(
+                "SELECT DISTINCT action FROM control_audit ORDER BY action", String.class)));
     }
 
     /**

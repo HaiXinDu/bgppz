@@ -71,28 +71,43 @@ public class DistributionMonitor {
                 log.debug("模式 {} 全局样本不足（{}），跳过分布监控", mode, global.size());
                 continue;
             }
-            double[] baseline = global.stream().mapToDouble(Double::doubleValue).toArray();
+            double[] baseline = new double[global.size()];
+            for (int i = 0; i < global.size(); i++) {
+                baseline[i] = global.get(i);
+            }
+            double[] sortedBaseline = KsStatistics.prepareSorted(baseline);
+            if (sortedBaseline.length == 0) {
+                continue;
+            }
 
-            List<Long> users = jdbcTemplate.queryForList(
-                    "SELECT s.user_id FROM game_session s "
+            // 单次查询汇总 7 天内全部活跃用户样本，消除 N+1 SQL 与基线重复排序
+            java.util.Map<Long, List<Double>> samplesByUser = new java.util.LinkedHashMap<>();
+            jdbcTemplate.query(
+                    "SELECT s.user_id, s.expected_winrate FROM game_session s "
                             + "JOIN game_hand h ON h.id = s.hand_id "
                             + "WHERE h.game_mode = ? AND s.expected_winrate IS NOT NULL "
-                            + "AND s.user_id > 0 AND s.started_at >= ? "
-                            + "GROUP BY s.user_id HAVING COUNT(*) >= ?",
-                    Long.class, mode, since, MIN_SAMPLES);
+                            + "AND s.user_id > 0 AND s.started_at >= ?",
+                    rs -> {
+                        long uid = rs.getLong(1);
+                        double winrate = rs.getDouble(2);
+                        samplesByUser.computeIfAbsent(uid, k -> new ArrayList<>()).add(winrate);
+                    },
+                    mode, since);
 
-            for (Long userId : users) {
-                List<Double> samples = jdbcTemplate.queryForList(
-                        "SELECT s.expected_winrate FROM game_session s "
-                                + "JOIN game_hand h ON h.id = s.hand_id "
-                                + "WHERE h.game_mode = ? AND s.user_id = ? "
-                                + "AND s.expected_winrate IS NOT NULL AND s.started_at >= ?",
-                        Double.class, mode, userId, since);
-                double[] values = samples.stream().mapToDouble(Double::doubleValue).toArray();
-                double d = KsStatistics.statistic(values, baseline);
-                double p = KsStatistics.pValue(d, values.length, baseline.length);
+            for (java.util.Map.Entry<Long, List<Double>> entry : samplesByUser.entrySet()) {
+                List<Double> samples = entry.getValue();
+                if (samples.size() < MIN_SAMPLES) {
+                    continue;
+                }
+                double[] values = new double[samples.size()];
+                for (int i = 0; i < samples.size(); i++) {
+                    values[i] = samples.get(i);
+                }
+                double[] sortedValues = KsStatistics.prepareSorted(values);
+                double d = KsStatistics.statisticSorted(sortedValues, sortedBaseline);
+                double p = KsStatistics.pValue(d, sortedValues.length, sortedBaseline.length);
                 if (p < ALERT_P) {
-                    saveAlert(userId, values.length, d, p, since);
+                    saveAlert(entry.getKey(), sortedValues.length, d, p, since);
                     alerts++;
                 }
             }
@@ -127,6 +142,13 @@ public class DistributionMonitor {
             row.put("preliminary", count < CONFIDENT_SAMPLES);
         }
         return rows;
+    }
+
+    public int baselineSampleCount() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM game_session WHERE expected_winrate IS NOT NULL LIMIT "
+                        + GLOBAL_SAMPLE_CAP + ") t", Integer.class);
+        return count == null ? 0 : count;
     }
 
     public List<Double> baselineSamples() {

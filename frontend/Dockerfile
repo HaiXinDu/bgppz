@@ -18,16 +18,17 @@ COPY frontend/apps/portal/package.json apps/portal/package.json
 COPY frontend/apps/table/package.json apps/table/package.json
 COPY frontend/apps/admin/package.json apps/admin/package.json
 
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 
 COPY frontend/packages packages
 COPY frontend/apps apps
 COPY frontend/scripts scripts
 
 RUN npm run check:i18n \
-    && npm run -w @wz/portal typecheck \
-    && npm run -w @wz/table typecheck \
-    && npm run -w @wz/admin typecheck \
+    && (npm run -w @wz/portal typecheck & p1=$!; \
+        npm run -w @wz/table typecheck & p2=$!; \
+        npm run -w @wz/admin typecheck & p3=$!; \
+        wait $p1 && wait $p2 && wait $p3) \
     && npm run build
 
 # Stage 2: Serve static bundles with Nginx + reverse proxy for /api and /ws

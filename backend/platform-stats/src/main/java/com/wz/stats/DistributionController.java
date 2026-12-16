@@ -33,6 +33,6 @@ public class DistributionController {
     public ApiResult<Map<String, Object>> run() {
         int alerts = monitor.run();
         return ApiResult.ok(Map.of("newAlerts", alerts,
-                "baselineSamples", monitor.baselineSamples().size()));
+                "baselineSamples", monitor.baselineSampleCount()));
     }
 }

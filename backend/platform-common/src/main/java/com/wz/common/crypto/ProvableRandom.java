@@ -18,6 +18,79 @@ public final class ProvableRandom {
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final HexFormat HEX = HexFormat.of();
 
+    private static final ThreadLocal<MessageDigest> SHA256_LOCAL = ThreadLocal.withInitial(() -> {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
+    });
+
+    private static final ThreadLocal<CachedMac> MAC_LOCAL = ThreadLocal.withInitial(CachedMac::new);
+
+    private static final class CachedMac {
+        final Mac mac;
+        String lastSeedHex;
+
+        CachedMac() {
+            try {
+                this.mac = Mac.getInstance("HmacSHA256");
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("HmacSHA256 不可用", e);
+            }
+        }
+
+        byte[] derive(String serverSeedHex, String context) {
+            try {
+                if (!serverSeedHex.equals(lastSeedHex)) {
+                    mac.init(new SecretKeySpec(HEX.parseHex(serverSeedHex), "HmacSHA256"));
+                    lastSeedHex = serverSeedHex;
+                }
+                return mac.doFinal(context.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                lastSeedHex = null;
+                throw new IllegalStateException("派生随机数失败", e);
+            }
+        }
+    }
+
+    /**
+     * 针对同一种子的高频派生器：复用已初始化的 HMAC-SHA256 实例，避免循环内重复解码密钥与查表。
+     * 非线程安全，限单次调用/单线程栈内使用。
+     */
+    public static final class Deriver {
+        private final Mac mac;
+
+        private Deriver(String serverSeedHex) {
+            try {
+                this.mac = Mac.getInstance("HmacSHA256");
+                this.mac.init(new SecretKeySpec(HEX.parseHex(serverSeedHex), "HmacSHA256"));
+            } catch (Exception e) {
+                throw new IllegalStateException("初始化随机数派生器失败", e);
+            }
+        }
+
+        public byte[] deriveBytes(String context) {
+            return mac.doFinal(context.getBytes(StandardCharsets.UTF_8));
+        }
+
+        public int nextInt(String context, int bound) {
+            if (bound <= 0) {
+                throw new IllegalArgumentException("bound 必须大于 0");
+            }
+            byte[] bytes = mac.doFinal(context.getBytes(StandardCharsets.UTF_8));
+            int raw = ((bytes[0] & 0xFF) << 24)
+                    | ((bytes[1] & 0xFF) << 16)
+                    | ((bytes[2] & 0xFF) << 8)
+                    | (bytes[3] & 0xFF);
+            return Integer.remainderUnsigned(raw, bound);
+        }
+    }
+
+    public static Deriver deriver(String serverSeedHex) {
+        return new Deriver(serverSeedHex);
+    }
+
     private ProvableRandom() {
     }
 
@@ -28,13 +101,10 @@ public final class ProvableRandom {
     }
 
     public static String commit(String serverSeedHex) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(HEX.parseHex(serverSeedHex));
-            return HEX.formatHex(hash);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不可用", e);
-        }
+        MessageDigest digest = SHA256_LOCAL.get();
+        digest.reset();
+        byte[] hash = digest.digest(HEX.parseHex(serverSeedHex));
+        return HEX.formatHex(hash);
     }
 
     public static boolean verify(String serverSeedHex, String commitHex) {
@@ -51,13 +121,7 @@ public final class ProvableRandom {
     }
 
     public static byte[] deriveBytes(String serverSeedHex, String context) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(HEX.parseHex(serverSeedHex), "HmacSHA256"));
-            return mac.doFinal(context.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            throw new IllegalStateException("派生随机数失败", e);
-        }
+        return MAC_LOCAL.get().derive(serverSeedHex, context);
     }
 
     public static int nextInt(String serverSeedHex, String context, int bound) {

@@ -70,6 +70,17 @@ public class RbacRepository {
                 String.class, roleCode));
     }
 
+    public Map<String, Set<String>> allRolePermissions() {
+        Map<String, Set<String>> result = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT role_code, permission_code FROM rbac_role_permission ORDER BY role_code, permission_code",
+                rs -> {
+                    result.computeIfAbsent(rs.getString(1), ignored -> new LinkedHashSet<>())
+                            .add(rs.getString(2));
+                });
+        return result;
+    }
+
     public boolean isAdminUser(long userId) {
         Long count = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM rbac_user_role ur "

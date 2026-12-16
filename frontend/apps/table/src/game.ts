@@ -1,6 +1,5 @@
 import { reactive } from 'vue'
 import { Client, type StompSubscription } from '@stomp/stompjs'
-import SockJS from 'sockjs-client'
 
 export interface SeatView {
   seat: number
@@ -392,9 +391,13 @@ function subscribeTable(tableId: number) {
   tableSubscription?.unsubscribe()
   lastTableFingerprint = ''
   tableSubscription = client.subscribe(`/topic/table/${tableId}`, (frame) => {
+    const rawBody = frame.body
+    if (rawBody === lastTableFingerprint) {
+      return
+    }
     let event: StompPayload
     try {
-      event = JSON.parse(frame.body) as StompPayload
+      event = JSON.parse(rawBody) as StompPayload
     } catch {
       return
     }
@@ -418,11 +421,7 @@ function subscribeTable(tableId: number) {
       return
     }
     if (event.type === 'TABLE') {
-      const fingerprint = JSON.stringify(event.payload)
-      if (fingerprint === lastTableFingerprint) {
-        return
-      }
-      lastTableFingerprint = fingerprint
+      lastTableFingerprint = rawBody
       const previous = game.view
       game.view = event.payload as TableView
       if (typeof game.view.serverTime === 'number' && game.view.serverTime > 0) {
@@ -492,12 +491,21 @@ export async function connect(): Promise<void> {
     return
   }
 
-  const transport = WS_TRANSPORT === 'sockjs'
-    ? { webSocketFactory: () => new SockJS(`${location.origin}/ws-sockjs`) }
-    : { brokerURL: WS_ORIGIN }
+  let transport: { webSocketFactory?: () => WebSocket; brokerURL?: string }
+  if (WS_TRANSPORT === 'sockjs') {
+    const { default: SockJS } = await import('sockjs-client')
+    transport = { webSocketFactory: () => new SockJS(`${location.origin}/ws-sockjs`) as unknown as WebSocket }
+  } else {
+    transport = { brokerURL: WS_ORIGIN }
+  }
 
   client = new Client({
     ...transport,
+    beforeConnect: () => {
+      if (client) {
+        client.connectHeaders = { Authorization: `Bearer ${token}` }
+      }
+    },
     connectHeaders: { Authorization: `Bearer ${token}` },
     reconnectDelay: 3000,
     onConnect: () => {

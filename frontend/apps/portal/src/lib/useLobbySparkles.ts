@@ -1,9 +1,26 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 
+function createGlowSprite(): HTMLCanvasElement {
+  const size = 64
+  const sprite = document.createElement('canvas')
+  sprite.width = size
+  sprite.height = size
+  const sctx = sprite.getContext('2d')
+  if (sctx) {
+    const half = size / 2
+    const g = sctx.createRadialGradient(half, half, 0, half, half, half)
+    g.addColorStop(0, 'rgba(255,227,163,1)')
+    g.addColorStop(1, 'rgba(255,227,163,0)')
+    sctx.fillStyle = g
+    sctx.fillRect(0, 0, size, size)
+  }
+  return sprite
+}
+
 export function useLobbySparkles() {
   const sparklesRef = ref<HTMLCanvasElement | null>(null)
   let sparkleRaf = 0
-  let removeResizeListener: (() => void) | null = null
+  let cleanupListeners: (() => void) | null = null
 
   function initSparkles() {
     const cv = sparklesRef.value
@@ -11,6 +28,7 @@ export function useLobbySparkles() {
     const ctx = cv.getContext('2d')
     if (!ctx) return
 
+    const sprite = createGlowSprite()
     let w = 0
     let h = 0
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -33,11 +51,17 @@ export function useLobbySparkles() {
       }))
     }
 
-    resize()
-    window.addEventListener('resize', resize)
-    removeResizeListener = () => window.removeEventListener('resize', resize)
+    let resizeTimer = 0
+    const onResize = () => {
+      window.clearTimeout(resizeTimer)
+      resizeTimer = window.setTimeout(resize, 150)
+    }
 
     const loop = () => {
+      if (document.hidden) {
+        sparkleRaf = 0
+        return
+      }
       ctx.clearRect(0, 0, w, h)
       for (const p of pts) {
         p.x += p.vx
@@ -47,23 +71,37 @@ export function useLobbySparkles() {
           p.y = h + 10
           p.x = Math.random() * w
         }
-        const alpha = 0.25 + Math.sin(p.a) * 0.25
-        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 4)
-        g.addColorStop(0, `rgba(255,227,163,${alpha})`)
-        g.addColorStop(1, 'rgba(255,227,163,0)')
-        ctx.fillStyle = g
-        ctx.beginPath()
-        ctx.arc(p.x, p.y, p.r * 4, 0, Math.PI * 2)
-        ctx.fill()
+        const radius = p.r * 4
+        ctx.globalAlpha = 0.25 + Math.sin(p.a) * 0.25
+        ctx.drawImage(sprite, p.x - radius, p.y - radius, radius * 2, radius * 2)
       }
+      ctx.globalAlpha = 1
       sparkleRaf = window.requestAnimationFrame(loop)
     }
-    sparkleRaf = window.requestAnimationFrame(loop)
+
+    const onVisibility = () => {
+      if (!document.hidden && !sparkleRaf) {
+        sparkleRaf = window.requestAnimationFrame(loop)
+      }
+    }
+
+    resize()
+    window.addEventListener('resize', onResize, { passive: true })
+    document.addEventListener('visibilitychange', onVisibility)
+    cleanupListeners = () => {
+      window.clearTimeout(resizeTimer)
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+
+    if (!document.hidden) {
+      sparkleRaf = window.requestAnimationFrame(loop)
+    }
   }
   onMounted(initSparkles)
   onUnmounted(() => {
     if (sparkleRaf) window.cancelAnimationFrame(sparkleRaf)
-    removeResizeListener?.()
+    cleanupListeners?.()
   })
   return sparklesRef
 }

@@ -21,6 +21,9 @@ public class GameRuleService {
     private final ObjectMapper mapper;
     private final int rakePercent;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private JdbcRoundRules jdbcRoundRules;
+
     public GameRuleService(GameRuleRepository repository, ObjectMapper mapper,
                            @Value("${platform.holdem.rake-percent:5}") int rakePercent) {
         this.repository = repository;
@@ -94,6 +97,9 @@ public class GameRuleService {
         JsonNode checked = validateStored(code, draft.rules());
         long id = repository.insertVersion(code, checked, GameRuleValidator.hash(checked), actor, reason.trim());
         repository.setActive(code, id, activeRevision + 1);
+        if (jdbcRoundRules != null) {
+            jdbcRoundRules.evict(code);
+        }
         GameRuleModels.Active after = repository.active(code).orElseThrow();
         audit(actor, code, "PUBLISH", activeSnapshot(before, activeRevision),
                 activeSnapshot(after, activeRevision + 1), reason.trim());
@@ -121,6 +127,9 @@ public class GameRuleService {
         JsonNode checked = validateStored(code, version.rules());
         long newId = repository.insertVersion(code, checked, GameRuleValidator.hash(checked), actor, reason.trim());
         repository.setActive(code, newId, activeRevision + 1);
+        if (jdbcRoundRules != null) {
+            jdbcRoundRules.evict(code);
+        }
         GameRuleModels.Active after = repository.active(code).orElseThrow();
         Map<String, Object> afterSnapshot = activeSnapshot(after, activeRevision + 1);
         afterSnapshot.put("sourceVersionId", version.id());

@@ -166,11 +166,18 @@ function clearPick() {
   error.value = ''
 }
 
+let loadingData = false
+
 async function loadData(silent = false) {
+  if (silent && document.hidden) return
+  if (loadingData) return
+  loadingData = true
   try {
-    const [cfg, issues] = await Promise.all([
+    const [cfg, issues, , tickets] = await Promise.all([
       http<LotteryConfigView>('/api/lottery/config'),
-      http<IssueView[]>('/api/lottery/issues?limit=10')
+      http<IssueView[]>('/api/lottery/issues?limit=10'),
+      loggedIn.value ? syncGameBalance() : Promise.resolve(),
+      loggedIn.value ? http<TicketView[]>('/api/lottery/tickets?limit=20').catch(() => null) : Promise.resolve(null)
     ])
     config.value = cfg
     recentIssues.value = issues
@@ -178,13 +185,11 @@ async function loadData(silent = false) {
     if (multipleOptions.value.length && !multipleOptions.value.includes(multiple.value)) {
       multiple.value = multipleOptions.value[0]
     }
-    if (loggedIn.value) {
-      await syncGameBalance()
-      const tickets = await http<TicketView[]>('/api/lottery/tickets?limit=20').catch(() => null)
-      if (tickets) myTickets.value = tickets
-    }
+    if (tickets) myTickets.value = tickets
   } catch (e) {
     if (!silent) error.value = e instanceof ApiError ? e.message : '加载双色球数据失败'
+  } finally {
+    loadingData = false
   }
 }
 
