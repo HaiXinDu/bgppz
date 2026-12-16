@@ -50,6 +50,7 @@ public class TableService {
     private final TableSettlementAndRecovery settlement;
     private final TableHandEngine handEngine;
     private final TableMatchLifecycle lifecycle;
+    private final Object matchLock = new Object();
 
     public TableService(TableRegistry registry, DealPipeline dealPipeline,
                         DealPolicyProvider policyProvider, KillSwitch killSwitch,
@@ -83,28 +84,32 @@ public class TableService {
         return registry.create(baseScore);
     }
 
-    public synchronized JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {
-        Table table = lifecycle.matchableTable(baseScore);
-        return lifecycle.joinInternal(table, userId, nickname, sessionId);
+    public JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {
+        synchronized (matchLock) {
+            Table table = lifecycle.matchableTable(baseScore);
+            return lifecycle.joinInternal(table, userId, nickname, sessionId);
+        }
     }
 
-    public synchronized long matchTableId(int baseScore) {
-        return lifecycle.matchableTable(baseScore).id();
+    public long matchTableId(int baseScore) {
+        synchronized (matchLock) {
+            return lifecycle.matchableTable(baseScore).id();
+        }
     }
 
-    public synchronized long tableIdByCode(String roomCode) {
+    public long tableIdByCode(String roomCode) {
         return lifecycle.tableIdByCode(roomCode);
     }
 
-    public synchronized JoinResult joinByCode(String roomCode, long userId, String nickname, String sessionId) {
+    public JoinResult joinByCode(String roomCode, long userId, String nickname, String sessionId) {
         return lifecycle.joinByCode(roomCode, userId, nickname, sessionId);
     }
 
-    public synchronized JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
+    public JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
         return lifecycle.startPractice(userId, nickname, baseScore, level);
     }
 
-    public synchronized JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
+    public JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
         return lifecycle.createFriendRoom(userId, nickname, baseScore);
     }
 
@@ -115,7 +120,7 @@ public class TableService {
         }
     }
 
-    public synchronized JoinResult join(long tableId, long userId, String nickname, String sessionId) {
+    public JoinResult join(long tableId, long userId, String nickname, String sessionId) {
         Table table = lifecycle.requireTable(tableId);
         return lifecycle.joinInternal(table, userId, nickname, sessionId);
     }
@@ -123,7 +128,7 @@ public class TableService {
     public record JoinResult(int seat, TableView view) {
     }
 
-    public synchronized void addBot(long tableId, String nickname) {
+    public void addBot(long tableId, String nickname) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             if (!lifecycle.addBotInternal(table, nickname, false)) {
@@ -133,7 +138,7 @@ public class TableService {
         }
     }
 
-    public synchronized TableView reconnect(long tableId, int seatNo, long userId, String sessionId) {
+    public TableView reconnect(long tableId, int seatNo, long userId, String sessionId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             lifecycle.requireSeat(table, seatNo, userId);
@@ -141,11 +146,11 @@ public class TableService {
         }
     }
 
-    public synchronized void disconnect(String sessionId) {
+    public void disconnect(String sessionId) {
         lifecycle.disconnect(sessionId);
     }
 
-    public synchronized void ready(long tableId, int seatNo, long userId, boolean ready) {
+    public void ready(long tableId, int seatNo, long userId, boolean ready) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -153,7 +158,7 @@ public class TableService {
         }
     }
 
-    public synchronized void bid(long tableId, int seatNo, long userId, int score) {
+    public void bid(long tableId, int seatNo, long userId, int score) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -161,7 +166,7 @@ public class TableService {
         }
     }
 
-    public synchronized void play(long tableId, int seatNo, long userId, List<String> cardCodes) {
+    public void play(long tableId, int seatNo, long userId, List<String> cardCodes) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -169,7 +174,7 @@ public class TableService {
         }
     }
 
-    public synchronized void pass(long tableId, int seatNo, long userId) {
+    public void pass(long tableId, int seatNo, long userId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -177,7 +182,7 @@ public class TableService {
         }
     }
 
-    public synchronized List<List<String>> hint(long tableId, int seatNo, long userId) {
+    public List<List<String>> hint(long tableId, int seatNo, long userId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             lifecycle.requireSeat(table, seatNo, userId);
@@ -185,7 +190,7 @@ public class TableService {
         }
     }
 
-    public synchronized void trustee(long tableId, int seatNo, long userId) {
+    public void trustee(long tableId, int seatNo, long userId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -193,7 +198,7 @@ public class TableService {
         }
     }
 
-    public synchronized void chat(long tableId, int seatNo, long userId, String text) {
+    public void chat(long tableId, int seatNo, long userId, String text) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             lifecycle.requireSeat(table, seatNo, userId);
@@ -201,7 +206,7 @@ public class TableService {
         }
     }
 
-    public synchronized void leave(long tableId, int seatNo, long userId) {
+    public void leave(long tableId, int seatNo, long userId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);
@@ -209,7 +214,7 @@ public class TableService {
         }
     }
 
-    public synchronized void cancelTrustee(long tableId, int seatNo, long userId) {
+    public void cancelTrustee(long tableId, int seatNo, long userId) {
         Table table = lifecycle.requireTable(tableId);
         synchronized (table) {
             Seat seat = lifecycle.requireSeat(table, seatNo, userId);

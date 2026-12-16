@@ -34,7 +34,7 @@ public final class MahjongBot {
                 continue;
             }
             hand[t]--;
-            int tingCount = MahjongRules.tingTiles(hand, melds).size();
+            int tingCount = MahjongRules.tingCount(hand, melds);
             int score = shapeScore(hand) + (t == state.lastDrawnTileOrMinusOne() ? 0 : 1);
             hand[t]++;
 

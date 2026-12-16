@@ -10,7 +10,8 @@
     "dev:portal": "npm -w @wz/portal run dev",
     "dev:table": "npm -w @wz/table run dev",
     "dev:admin": "npm -w @wz/admin run dev",
-    "build": "npm -w @wz/portal run build && npm -w @wz/table run build && npm -w @wz/admin run build",
+    "build": "node scripts/run-apps-parallel.mjs build",
+    "typecheck": "node scripts/run-apps-parallel.mjs typecheck",
     "check:i18n": "node scripts/check-i18n.mjs",
     "e2e": "playwright test"
   },

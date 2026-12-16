@@ -110,7 +110,9 @@ export function useLobbyActivity() {
   let poll: number
   onMounted(() => {
     void refresh()
-    clock = window.setInterval(() => { now.value = Date.now() }, 1000)
+    clock = window.setInterval(() => {
+      if (!document.hidden) now.value = Date.now()
+    }, 1000)
     poll = window.setInterval(refresh, 15_000)
     document.addEventListener('visibilitychange', refresh)
   })

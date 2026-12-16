@@ -1,6 +1,4 @@
 import { ref } from 'vue'
-import { EN_PHRASES } from './en'
-import { S2T_PAIRS, ZH_TW_FULL, ZH_TW_PHRASES } from './zh-tw'
 
 export const LOCALES = [
   { code: 'zh-CN', label: '简体中文', short: '简体中文', htmlLang: 'zh-CN' },
@@ -27,29 +25,67 @@ function readInitialLocale(): Locale {
 
 export const locale = ref<Locale>(readInitialLocale())
 
-const enMap = new Map<string, string>(Object.entries(EN_PHRASES))
-const enByFirst = new Map<string, string[]>()
-for (const key of enMap.keys()) {
-  const bucket = enByFirst.get(key[0]) ?? []
-  bucket.push(key)
-  enByFirst.set(key[0], bucket)
-}
-for (const bucket of enByFirst.values()) bucket.sort((a, b) => b.length - a.length)
+// Lazy-loaded dictionaries: zh-CN pays 0 KB bundle cost and 0 ms startup CPU.
+let enMap: Map<string, string> | null = null
+let enByFirst: Map<string, string[]> | null = null
+let enLoading: Promise<void> | null = null
 
-const twFullMap = new Map<string, string>(Object.entries(ZH_TW_FULL))
-const twPhraseMap = new Map<string, string>(Object.entries(ZH_TW_PHRASES))
-const twPhraseByFirst = new Map<string, string[]>()
-for (const key of twPhraseMap.keys()) {
-  if (key.length < 2) continue
-  const bucket = twPhraseByFirst.get(key[0]) ?? []
-  bucket.push(key)
-  twPhraseByFirst.set(key[0], bucket)
-}
-for (const bucket of twPhraseByFirst.values()) bucket.sort((a, b) => b.length - a.length)
+let twFullMap: Map<string, string> | null = null
+let twPhraseMap: Map<string, string> | null = null
+let twPhraseByFirst: Map<string, string[]> | null = null
+let s2t: Map<string, string> | null = null
+let twLoading: Promise<void> | null = null
 
-const s2t = new Map<string, string>()
-for (let i = 0; i + 1 < S2T_PAIRS.length; i += 2) {
-  s2t.set(S2T_PAIRS[i], S2T_PAIRS[i + 1])
+function ensureEnLoaded(): Promise<void> {
+  if (enMap) return Promise.resolve()
+  if (!enLoading) {
+    enLoading = import('./en').then(({ EN_PHRASES }) => {
+      const map = new Map<string, string>(Object.entries(EN_PHRASES))
+      const byFirst = new Map<string, string[]>()
+      for (const key of map.keys()) {
+        const bucket = byFirst.get(key[0]) ?? []
+        bucket.push(key)
+        byFirst.set(key[0], bucket)
+      }
+      for (const bucket of byFirst.values()) bucket.sort((a, b) => b.length - a.length)
+      enMap = map
+      enByFirst = byFirst
+    })
+  }
+  return enLoading
+}
+
+function ensureTwLoaded(): Promise<void> {
+  if (twFullMap) return Promise.resolve()
+  if (!twLoading) {
+    twLoading = import('./zh-tw').then(({ S2T_PAIRS, ZH_TW_FULL, ZH_TW_PHRASES }) => {
+      const fullMap = new Map<string, string>(Object.entries(ZH_TW_FULL))
+      const phraseMap = new Map<string, string>(Object.entries(ZH_TW_PHRASES))
+      const byFirst = new Map<string, string[]>()
+      for (const key of phraseMap.keys()) {
+        if (key.length < 2) continue
+        const bucket = byFirst.get(key[0]) ?? []
+        bucket.push(key)
+        byFirst.set(key[0], bucket)
+      }
+      for (const bucket of byFirst.values()) bucket.sort((a, b) => b.length - a.length)
+      const pairs = new Map<string, string>()
+      for (let i = 0; i + 1 < S2T_PAIRS.length; i += 2) {
+        pairs.set(S2T_PAIRS[i], S2T_PAIRS[i + 1])
+      }
+      twFullMap = fullMap
+      twPhraseMap = phraseMap
+      twPhraseByFirst = byFirst
+      s2t = pairs
+    })
+  }
+  return twLoading
+}
+
+function ensureDictionary(target: Locale): Promise<void> {
+  if (target === 'en') return ensureEnLoaded()
+  if (target === 'zh-TW') return ensureTwLoaded()
+  return Promise.resolve()
 }
 
 const EN_PUNCT: Record<string, string> = {
@@ -82,6 +118,7 @@ function polishEnglish(input: string): string {
 }
 
 function translateEnglish(core: string): string {
+  if (!enMap || !enByFirst) return core
   if (enMap.has(core)) return enMap.get(core)!
   let out = ''
   let i = 0
@@ -113,6 +150,7 @@ function translateEnglish(core: string): string {
 }
 
 function translateTraditional(core: string): string {
+  if (!twFullMap || !twPhraseMap || !twPhraseByFirst || !s2t) return core
   if (twFullMap.has(core)) return twFullMap.get(core)!
   let out = ''
   let i = 0
@@ -284,8 +322,29 @@ function restoreAll() {
   touchedEls.clear()
 }
 
-function refreshDocument() {
+let observerConnected = false
+
+function syncObserverConnection() {
+  if (!observer || typeof document === 'undefined') return
+  const shouldObserve = locale.value !== 'zh-CN'
+  if (shouldObserve && !observerConnected) {
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: [...TRANSLATABLE_ATTRS]
+    })
+    observerConnected = true
+  } else if (!shouldObserve && observerConnected) {
+    observer.disconnect()
+    observerConnected = false
+  }
+}
+
+function applyDocumentLocale() {
   if (typeof document === 'undefined') return
+  syncObserverConnection()
   busy = true
   try {
     restoreAll()
@@ -294,10 +353,24 @@ function refreshDocument() {
     observer?.takeRecords()
     busy = false
   }
-  if (typeof document !== 'undefined') {
-    const meta = LOCALES.find((item) => item.code === locale.value)
-    if (meta) document.documentElement.lang = meta.htmlLang
+  const meta = LOCALES.find((item) => item.code === locale.value)
+  if (meta) document.documentElement.lang = meta.htmlLang
+}
+
+function refreshDocument() {
+  if (typeof document === 'undefined') return
+  const target = locale.value
+  if (target === 'zh-CN') {
+    applyDocumentLocale()
+    return
   }
+  if ((target === 'en' && enMap) || (target === 'zh-TW' && twFullMap)) {
+    applyDocumentLocale()
+    return
+  }
+  void ensureDictionary(target).then(() => {
+    if (locale.value === target) applyDocumentLocale()
+  })
 }
 
 function onMutations(records: MutationRecord[]) {
@@ -335,13 +408,6 @@ export function initI18n() {
   }
   started = true
   observer = new MutationObserver(onMutations)
-  observer.observe(document.documentElement, {
-    subtree: true,
-    childList: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: [...TRANSLATABLE_ATTRS]
-  })
   window.addEventListener('storage', onStorage)
   refreshDocument()
 }

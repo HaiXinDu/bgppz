@@ -1,5 +1,6 @@
 package com.wz.auth.repo;
 
+import com.wz.common.cache.TtlCache;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,9 +22,31 @@ public class UserRepository {
             "id, username, nickname, password_hash, coin_balance, role, email, status, is_bot, created_at, last_login_at, password_updated_at";
 
     private final JdbcTemplate jdbcTemplate;
+    private final TtlCache<Long, Optional<AuthState>> authStateCache = new TtlCache<>(5_000L, 4096);
+
+    public record AuthState(long id, String role, String status, LocalDateTime passwordUpdatedAt) {
+    }
 
     public UserRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public Optional<AuthState> findAuthState(long id) {
+        return authStateCache.get(id, () -> {
+            List<AuthState> rows = jdbcTemplate.query(
+                    "SELECT id, role, status, password_updated_at FROM app_user WHERE id = ?",
+                    (rs, rowNum) -> new AuthState(
+                            rs.getLong("id"),
+                            rs.getString("role"),
+                            rs.getString("status"),
+                            toTime(rs, "password_updated_at")),
+                    id);
+            return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        });
+    }
+
+    public void evictAuthState(long id) {
+        authStateCache.invalidate(id);
     }
 
     public Optional<UserRow> findByUsername(String username) {
@@ -84,6 +107,7 @@ public class UserRepository {
         jdbcTemplate.update(
                 "UPDATE app_user SET password_hash = ?, password_updated_at = ?, updated_at = ? WHERE id = ?",
                 passwordHash, now, now, id);
+        authStateCache.invalidate(id);
     }
 
     public void markLogin(long id) {
@@ -103,6 +127,7 @@ public class UserRepository {
                     "UPDATE app_user SET status = ?, banned_reason = NULL, banned_at = NULL, updated_at = ? WHERE id = ?",
                     status, now, id);
         }
+        authStateCache.invalidate(id);
     }
 
     @Transactional
@@ -112,6 +137,7 @@ public class UserRepository {
         jdbcTemplate.update("DELETE FROM rbac_user_role WHERE user_id = ?", id);
         jdbcTemplate.update("INSERT INTO rbac_user_role (user_id, role_code, created_at) VALUES (?, ?, ?)",
                 id, role, Timestamp.valueOf(LocalDateTime.now()));
+        authStateCache.invalidate(id);
     }
 
     public long countByRole(String role) {

@@ -203,7 +203,7 @@ public class CoinService implements CoinLedger {
         int finalBalance = afterBet;
         if (payoutAmount > 0) {
             creditBalance(userId, payoutAmount);
-            finalBalance = balanceOf(userId);
+            finalBalance = afterBet + payoutAmount;
             String winBizId = truncate(bizId + ":win", 64);
             insertLedger(userId, payoutAmount, finalBalance, "GAME_WIN", code, winBizId,
                     null, refId, null, null, truncate(remark, 255));
@@ -326,30 +326,48 @@ public class CoinService implements CoinLedger {
         }
     }
 
-    private void syncScore(String gameCode, long userId, int value, int balanceAfter, boolean absolute) {
-        try {
-            if (absolute) {
-                scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
-                scoreBoard.setScore(gameCode, userId, value);
-            } else {
-                scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
-                scoreBoard.addScore(gameCode, userId, value);
-            }
-        } catch (RuntimeException e) {
-            log.warn("同步蛙币排行榜失败 user={}: {}", userId, e.getMessage());
+    private void runAfterCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            action.run();
+                        }
+                    });
+        } else {
+            action.run();
         }
     }
 
-    private void syncGlobalAndGame(String gameCode, long userId, int netDelta, int balanceAfter) {
-        try {
-            scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
-            scoreBoard.setScore(DDZZ_GAME, userId, balanceAfter);
-            if (!DDZZ_GAME.equals(gameCode) && !PLATFORM_GAME.equals(gameCode) && netDelta != 0) {
-                scoreBoard.addScore(gameCode, userId, netDelta);
+    private void syncScore(String gameCode, long userId, int value, int balanceAfter, boolean absolute) {
+        runAfterCommit(() -> {
+            try {
+                if (absolute) {
+                    scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
+                    scoreBoard.setScore(gameCode, userId, value);
+                } else {
+                    scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
+                    scoreBoard.addScore(gameCode, userId, value);
+                }
+            } catch (RuntimeException e) {
+                log.warn("同步蛙币排行榜失败 user={}: {}", userId, e.getMessage());
             }
-        } catch (RuntimeException e) {
-            log.warn("同步多游戏排行榜失败 user={} game={}: {}", userId, gameCode, e.getMessage());
-        }
+        });
+    }
+
+    private void syncGlobalAndGame(String gameCode, long userId, int netDelta, int balanceAfter) {
+        runAfterCommit(() -> {
+            try {
+                scoreBoard.setScore(GLOBAL_BOARD, userId, balanceAfter);
+                scoreBoard.setScore(DDZZ_GAME, userId, balanceAfter);
+                if (!DDZZ_GAME.equals(gameCode) && !PLATFORM_GAME.equals(gameCode) && netDelta != 0) {
+                    scoreBoard.addScore(gameCode, userId, netDelta);
+                }
+            } catch (RuntimeException e) {
+                log.warn("同步多游戏排行榜失败 user={} game={}: {}", userId, gameCode, e.getMessage());
+            }
+        });
     }
 
     private static String normalizeGameCode(String gameCode) {

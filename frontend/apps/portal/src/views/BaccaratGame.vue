@@ -210,14 +210,17 @@ async function loadInitial() {
   loading.value = true
   error.value = ''
   try {
-    const cfg = await http<BaccaratConfig>('/api/baccarat/config')
+    const [cfg, , hist] = await Promise.all([
+      http<BaccaratConfig>('/api/baccarat/config'),
+      loggedIn.value ? syncGameBalance() : Promise.resolve(),
+      loggedIn.value ? http<RoundView[]>('/api/baccarat/history?limit=40').catch(() => []) : Promise.resolve<RoundView[]>([])
+    ])
     config.value = cfg
     if (cfg.chipOptions.length && !cfg.chipOptions.includes(selectedChip.value)) {
       selectedChip.value = cfg.chipOptions[0]
     }
     if (loggedIn.value) {
-      await syncGameBalance()
-      history.value = await http<RoundView[]>('/api/baccarat/history?limit=40').catch(() => [])
+      history.value = hist
       if (history.value.length) {
         currentRound.value = history.value[0]
       }

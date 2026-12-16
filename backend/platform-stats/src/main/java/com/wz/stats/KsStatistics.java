@@ -11,19 +11,44 @@ public final class KsStatistics {
     private KsStatistics() {
     }
 
+    public static double[] prepareSorted(double[] values) {
+        if (values == null || values.length == 0) {
+            return new double[0];
+        }
+        double[] buf = new double[values.length];
+        int len = 0;
+        for (double v : values) {
+            if (Double.isFinite(v)) {
+                buf[len++] = v;
+            }
+        }
+        if (len == 0) {
+            return new double[0];
+        }
+        double[] trimmed = len == buf.length ? buf : Arrays.copyOf(buf, len);
+        Arrays.sort(trimmed);
+        return trimmed;
+    }
+
     public static double statistic(double[] left, double[] right) {
         if (left == null || right == null || left.length == 0 || right.length == 0) {
             return 0;
         }
-        double[] a = Arrays.stream(left).filter(Double::isFinite).sorted().toArray();
-        double[] b = Arrays.stream(right).filter(Double::isFinite).sorted().toArray();
-        if (a.length == 0 || b.length == 0) {
+        return statisticSorted(prepareSorted(left), prepareSorted(right));
+    }
+
+    /**
+     * 对已过滤非有限值并升序排序的两个样本执行 O(N + M) KS 检验，避免在多用户循环中重复排序基线。
+     */
+    public static double statisticSorted(double[] a, double[] b) {
+        if (a == null || b == null || a.length == 0 || b.length == 0) {
             return 0;
         }
-
         double d = 0;
         int i = 0;
         int j = 0;
+        double invA = 1.0 / a.length;
+        double invB = 1.0 / b.length;
         while (i < a.length && j < b.length) {
             double value = Math.min(a[i], b[j]);
             while (i < a.length && a[i] <= value) {
@@ -32,7 +57,10 @@ public final class KsStatistics {
             while (j < b.length && b[j] <= value) {
                 j++;
             }
-            d = Math.max(d, Math.abs((double) i / a.length - (double) j / b.length));
+            double diff = Math.abs(i * invA - j * invB);
+            if (diff > d) {
+                d = diff;
+            }
         }
         return d;
     }

@@ -1,6 +1,7 @@
 package com.wz.score.game;
 
 import com.wz.common.api.ErrorCode;
+import com.wz.common.cache.TtlCache;
 import com.wz.common.exception.BizException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -9,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,28 +20,43 @@ import java.util.Optional;
 public class GameCatalogRepository {
 
     private final JdbcTemplate jdbcTemplate;
+    private final TtlCache<String, List<GameConfig>> allCache = new TtlCache<>(30_000L, 4);
+    private final TtlCache<String, Map<String, GameConfig>> byCodeCache = new TtlCache<>(30_000L, 4);
+    private final TtlCache<String, Map<String, GameFinanceStat>> financeStatsCache = new TtlCache<>(30_000L, 4);
 
     public GameCatalogRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
     public List<GameConfig> findAll() {
-        return jdbcTemplate.query(
+        return allCache.get("all", () -> List.copyOf(jdbcTemplate.query(
                 "SELECT game_code, name, category, route_path, description, enabled, coming_soon, "
                         + "min_bet, max_bet, max_payout, sort_no, updated_at "
                         + "FROM game_catalog ORDER BY sort_no ASC, game_code ASC",
-                GameCatalogRepository::mapRow);
+                GameCatalogRepository::mapRow)));
     }
 
     public Optional<GameConfig> findByCode(String gameCode) {
         if (gameCode == null || gameCode.isBlank()) {
             return Optional.empty();
         }
+        String key = gameCode.trim();
+        Map<String, GameConfig> map = byCodeCache.get("map", () -> {
+            Map<String, GameConfig> m = new LinkedHashMap<>();
+            for (GameConfig cfg : findAll()) {
+                m.put(cfg.gameCode(), cfg);
+            }
+            return Collections.unmodifiableMap(m);
+        });
+        GameConfig cached = map.get(key);
+        if (cached != null) {
+            return Optional.of(cached);
+        }
         List<GameConfig> rows = jdbcTemplate.query(
                 "SELECT game_code, name, category, route_path, description, enabled, coming_soon, "
                         + "min_bet, max_bet, max_payout, sort_no, updated_at "
                         + "FROM game_catalog WHERE game_code = ?",
-                GameCatalogRepository::mapRow, gameCode.trim());
+                GameCatalogRepository::mapRow, key);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
@@ -49,13 +66,20 @@ public class GameCatalogRepository {
     }
 
     public int updateConfig(String gameCode, boolean enabled, int minBet, int maxBet, int maxPayout) {
-        return jdbcTemplate.update(
+        int updated = jdbcTemplate.update(
                 "UPDATE game_catalog SET enabled = ?, min_bet = ?, max_bet = ?, max_payout = ?, updated_at = ? "
                         + "WHERE game_code = ?",
                 enabled ? 1 : 0, minBet, maxBet, maxPayout, Timestamp.valueOf(LocalDateTime.now()), gameCode);
+        allCache.invalidateAll();
+        byCodeCache.invalidateAll();
+        return updated;
     }
 
     public Map<String, GameFinanceStat> financeStats() {
+        return financeStatsCache.get("finance", this::loadFinanceStats);
+    }
+
+    private Map<String, GameFinanceStat> loadFinanceStats() {
         String sql = """
                 SELECT game_code,
                        COUNT(DISTINCT user_id) AS unique_players,

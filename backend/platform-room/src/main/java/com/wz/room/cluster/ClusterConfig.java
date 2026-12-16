@@ -14,8 +14,8 @@ public class ClusterConfig {
     public RedisMessageListenerContainer tableEventContainer(RedisConnectionFactory connectionFactory,
                                                              ClusterEventListener listener) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(1);
-        executor.setMaxPoolSize(1);
+        executor.setCorePoolSize(4);
+        executor.setMaxPoolSize(8);
         executor.setQueueCapacity(4096);
         executor.setThreadNamePrefix("cluster-events-");
         executor.initialize();

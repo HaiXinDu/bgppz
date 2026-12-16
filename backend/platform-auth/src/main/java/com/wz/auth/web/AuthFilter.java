@@ -84,7 +84,7 @@ public class AuthFilter extends OncePerRequestFilter {
         }
 
         long userId = identity.get().userId();
-        UserRepository.UserRow row = userRepository.findById(userId).orElse(null);
+        UserRepository.AuthState row = userRepository.findAuthState(userId).orElse(null);
         if (row == null) {
             writeError(response, HttpServletResponse.SC_UNAUTHORIZED, ErrorCode.UNAUTHORIZED,
                     "账号不存在");
@@ -106,13 +106,14 @@ public class AuthFilter extends OncePerRequestFilter {
         }
 
         if (sysPath || adminPath) {
-            if (!rbacService.isAdminUser(userId)) {
+            RbacService.UserAccess access = rbacService.accessOf(userId);
+            if (!access.admin()) {
                 writeError(response, HttpServletResponse.SC_FORBIDDEN, ErrorCode.FORBIDDEN,
                         "需要后台权限");
                 return;
             }
-            request.setAttribute("roles", rbacService.rolesOf(userId));
-            request.setAttribute("permissions", rbacService.permissionsOf(userId));
+            request.setAttribute("roles", access.roles());
+            request.setAttribute("permissions", access.permissions());
         }
 
         request.setAttribute("role", row.role());

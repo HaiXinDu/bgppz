@@ -26,14 +26,17 @@ COPY platform-stats/pom.xml platform-stats/pom.xml
 COPY platform-bot/pom.xml platform-bot/pom.xml
 COPY platform-boot/pom.xml platform-boot/pom.xml
 
-RUN sed -i 's/\r$//' mvnw && chmod +x mvnw \
-    && ./mvnw -B -pl platform-boot -am dependency:go-offline || true
+RUN --mount=type=cache,target=/root/.m2 \
+    sed -i 's/\r$//' mvnw && chmod +x mvnw \
+    && ./mvnw -B -T 1C -pl platform-boot -am dependency:go-offline || true
 
 COPY . .
 
-RUN sed -i 's/\r$//' mvnw && chmod +x mvnw \
-    && ./mvnw -B -pl platform-boot -am -DskipTests package \
-    && cp platform-boot/target/platform-boot-*.jar /build/app.jar
+RUN --mount=type=cache,target=/root/.m2 \
+    sed -i 's/\r$//' mvnw && chmod +x mvnw \
+    && ./mvnw -B -T 1C -pl platform-boot -am -DskipTests package \
+    && cp platform-boot/target/platform-boot-*.jar /build/app.jar \
+    && java -Djarmode=tools -jar /build/app.jar extract --layers --destination /build/extracted
 
 # Stage 2: Minimal Temurin JRE 21 runtime running as non-root user
 FROM eclipse-temurin:21-jre-jammy AS runtime
@@ -46,12 +49,15 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY --from=builder --chown=app:app /build/app.jar /app/app.jar
+COPY --from=builder --chown=app:app /build/extracted/dependencies/ ./
+COPY --from=builder --chown=app:app /build/extracted/spring-boot-loader/ ./
+COPY --from=builder --chown=app:app /build/extracted/snapshot-dependencies/ ./
+COPY --from=builder --chown=app:app /build/extracted/application/ ./
 
 ENV TZ=Asia/Shanghai \
     SPRING_PROFILES_ACTIVE=prod \
     SERVER_PORT=8081 \
-    JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -Djava.security.egd=file:/dev/./urandom"
+    JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -XX:+TieredCompilation -Djava.security.egd=file:/dev/./urandom"
 
 EXPOSE 8081
 

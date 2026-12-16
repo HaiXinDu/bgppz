@@ -59,16 +59,32 @@ public class RedisTableSnapshotStore implements TableSnapshotStore {
         List<TableSnapshot> snapshots = new ArrayList<>();
         try {
             Set<String> ids = redisTemplate.opsForSet().members(INDEX_KEY);
-            if (ids == null) {
+            if (ids == null || ids.isEmpty()) {
                 return snapshots;
             }
-            for (String id : ids) {
-                String json = redisTemplate.opsForValue().get(KEY_PREFIX + id);
+            List<String> idList = new ArrayList<>(ids);
+            List<String> keys = new ArrayList<>(idList.size());
+            for (String id : idList) {
+                keys.add(KEY_PREFIX + id);
+            }
+            List<String> values = redisTemplate.opsForValue().multiGet(keys);
+            if (values == null) {
+                return snapshots;
+            }
+            List<String> stale = null;
+            for (int i = 0; i < idList.size() && i < values.size(); i++) {
+                String json = values.get(i);
                 if (json == null || json.isBlank()) {
-                    redisTemplate.opsForSet().remove(INDEX_KEY, id);
+                    if (stale == null) {
+                        stale = new ArrayList<>();
+                    }
+                    stale.add(idList.get(i));
                     continue;
                 }
                 snapshots.add(objectMapper.readValue(json, TableSnapshot.class));
+            }
+            if (stale != null && !stale.isEmpty()) {
+                redisTemplate.opsForSet().remove(INDEX_KEY, stale.toArray());
             }
         } catch (Exception e) {
             log.warn("加载牌桌快照失败: {}", e.getMessage());

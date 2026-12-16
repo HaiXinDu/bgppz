@@ -1,13 +1,14 @@
 package com.wz.auth.rbac;
 
 import com.wz.common.api.ErrorCode;
+import com.wz.common.cache.TtlCache;
 import com.wz.common.exception.BizException;
 import com.wz.common.rbac.RbacRoles;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,50 +24,63 @@ public class RbacService {
     private static final Pattern ROLE_CODE = Pattern.compile("^[A-Z][A-Z0-9_]{1,31}$");
 
     private final RbacRepository repository;
+    private final TtlCache<Long, UserAccess> accessCache = new TtlCache<>(15_000L, 4096);
+    private final TtlCache<String, Set<String>> allPermissionsCache = new TtlCache<>(60_000L, 4);
+
+    public record UserAccess(Set<String> roles, Set<String> permissions, boolean admin) {
+    }
 
     public RbacService(RbacRepository repository) {
         this.repository = repository;
     }
 
-    public Set<String> rolesOf(long userId) {
-        Set<String> roles = repository.rolesOf(userId);
-        if (!roles.isEmpty()) {
-            return roles;
-        }
-        String legacy = repository.legacyRole(userId);
-        if (legacy == null || legacy.isBlank()) {
-            return Set.of(RbacRoles.PLAYER);
-        }
-        return Set.of(legacy);
+    /**
+     * 单次汇总读取用户的角色、权限与后台标记，带 15s 内存缓存与变更即时失效，
+     * 消除鉴权过滤器中对 rbac_user_role 的 3 次重复查询。
+     */
+    public UserAccess accessOf(long userId) {
+        return accessCache.get(userId, () -> loadAccess(userId));
     }
 
-    public Set<String> permissionsOf(long userId) {
+    private UserAccess loadAccess(long userId) {
         Set<String> rbacRoles = repository.rolesOf(userId);
         if (rbacRoles.isEmpty()) {
             String legacy = repository.legacyRole(userId);
-            if (legacy != null && !legacy.isBlank()) {
-                Set<String> legacyPerms = repository.permissionsOfRole(legacy);
-                if (RbacRoles.SUPER_ADMIN.equals(legacy)) {
-                    return new LinkedHashSet<>(allPermissionCodes());
-                }
-                return legacyPerms;
+            if (legacy == null || legacy.isBlank()) {
+                return new UserAccess(Set.of(RbacRoles.PLAYER), Set.of(), false);
             }
-            return Set.of();
+            boolean admin = repository.findRole(legacy).map(RbacRepository.RoleRow::adminRole).orElse(false);
+            Set<String> perms = RbacRoles.SUPER_ADMIN.equals(legacy)
+                    ? allPermissionCodes()
+                    : Collections.unmodifiableSet(repository.permissionsOfRole(legacy));
+            return new UserAccess(Set.of(legacy), perms, admin);
         }
-        Set<String> permissions = repository.permissionsOf(userId);
-        if (rbacRoles.contains(RbacRoles.SUPER_ADMIN)) {
-            permissions = new LinkedHashSet<>(allPermissionCodes());
-        }
-        return permissions;
+        boolean admin = rbacRoles.contains(RbacRoles.SUPER_ADMIN) || repository.isAdminUser(userId);
+        Set<String> perms = rbacRoles.contains(RbacRoles.SUPER_ADMIN)
+                ? allPermissionCodes()
+                : Collections.unmodifiableSet(repository.permissionsOf(userId));
+        return new UserAccess(Collections.unmodifiableSet(rbacRoles), perms, admin);
+    }
+
+    public Set<String> rolesOf(long userId) {
+        return accessOf(userId).roles();
+    }
+
+    public Set<String> permissionsOf(long userId) {
+        return accessOf(userId).permissions();
     }
 
     public boolean isAdminUser(long userId) {
-        Set<String> rbacRoles = repository.rolesOf(userId);
-        if (!rbacRoles.isEmpty()) {
-            return repository.isAdminUser(userId);
-        }
-        String legacy = repository.legacyRole(userId);
-        return legacy != null && repository.findRole(legacy).map(RbacRepository.RoleRow::adminRole).orElse(false);
+        return accessOf(userId).admin();
+    }
+
+    public void evictUser(long userId) {
+        accessCache.invalidate(userId);
+    }
+
+    public void evictAll() {
+        accessCache.invalidateAll();
+        allPermissionsCache.invalidateAll();
     }
 
     public long countUsersWithRole(String roleCode) {
@@ -79,11 +93,12 @@ public class RbacService {
 
     public List<RoleView> listRoles() {
         Set<String> all = allPermissionCodes();
+        Map<String, Set<String>> permsByRole = repository.allRolePermissions();
         return repository.findRoles().stream()
                 .map(role -> new RoleView(role.code(), role.name(), role.description(),
                         role.builtIn(), role.adminRole(),
                         RbacRoles.SUPER_ADMIN.equals(role.code())
-                                ? all : repository.permissionsOfRole(role.code())))
+                                ? all : permsByRole.getOrDefault(role.code(), Set.of())))
                 .toList();
     }
 
@@ -115,6 +130,7 @@ public class RbacService {
         }
         repository.createRole(roleCode, roleName, roleDesc, true);
         repository.replaceRolePermissions(roleCode, granted);
+        evictAll();
         repository.audit(actor, "ROLE_CREATE", roleCode + " " + String.join(",", granted));
         return findRoleView(roleCode);
     }
@@ -133,6 +149,7 @@ public class RbacService {
         }
         repository.updateRole(roleCode, roleName, roleDesc);
         repository.replaceRolePermissions(roleCode, granted);
+        evictAll();
         repository.audit(actor, "ROLE_UPDATE", roleCode + " " + String.join(",", granted));
         return findRoleView(roleCode);
     }
@@ -149,6 +166,7 @@ public class RbacService {
             throw new BizException(ErrorCode.ILLEGAL_STATE, "角色仍被用户使用，不能删除");
         }
         repository.deleteRole(roleCode);
+        evictAll();
         repository.audit(actor, "ROLE_DELETE", roleCode);
     }
 
@@ -173,6 +191,7 @@ public class RbacService {
         repository.replaceUserRoles(userId, normalized);
         String primary = primaryRole(normalized, existing);
         repository.updatePrimaryRole(userId, primary);
+        evictUser(userId);
         repository.auditUser(userId, actor, "USER_ROLES", String.join(",", normalized));
     }
 
@@ -236,9 +255,12 @@ public class RbacService {
     }
 
     private Set<String> allPermissionCodes() {
-        return repository.findPermissions().stream()
-                .map(RbacRepository.PermissionRow::code)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+        return allPermissionsCache.get("all", () -> {
+            Set<String> codes = repository.findPermissions().stream()
+                    .map(RbacRepository.PermissionRow::code)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            return Collections.unmodifiableSet(codes);
+        });
     }
 
     private String normalizeCode(String code) {

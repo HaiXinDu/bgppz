@@ -113,8 +113,10 @@ public final class MahjongGameState {
                 deck[idx++] = t;
             }
         }
+        ProvableRandom.Deriver deriver = ProvableRandom.deriver(serverSeed);
+        String prefix = "mahjong:" + matchId + ":s:";
         for (int i = 0; i < deck.length - 1; i++) {
-            int swapOffset = ProvableRandom.nextInt(serverSeed, "mahjong:" + matchId + ":s:" + i, deck.length - i);
+            int swapOffset = deriver.nextInt(prefix + i, deck.length - i);
             int j = i + swapOffset;
             int tmp = deck[i];
             deck[i] = deck[j];

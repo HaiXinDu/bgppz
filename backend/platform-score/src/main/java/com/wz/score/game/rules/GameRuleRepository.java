@@ -89,6 +89,14 @@ public class GameRuleRepository {
         return id;
     }
 
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong> activeEpochs =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public long activeEpoch(String code) {
+        java.util.concurrent.atomic.AtomicLong epoch = activeEpochs.get(code);
+        return epoch == null ? 0L : epoch.get();
+    }
+
     public void setActive(String code, long versionId, long revision) {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         int changed = jdbc.update("""
@@ -98,6 +106,7 @@ public class GameRuleRepository {
             jdbc.update("INSERT INTO game_rule_active(game_code, active_version_id, revision, updated_at) VALUES(?, ?, ?, ?)",
                     code, versionId, revision, now);
         }
+        activeEpochs.computeIfAbsent(code, k -> new java.util.concurrent.atomic.AtomicLong()).incrementAndGet();
     }
 
     public Optional<GameRuleModels.Version> version(String code, long id) {

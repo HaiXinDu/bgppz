@@ -506,12 +506,27 @@ public class AiPlayerSimulator {
         }
         try {
             Map<Long, AiPlayerPoolService.OnlineAssignment> snapshot = poolService.onlineSnapshot();
-            for (AiPlayerPoolService.OnlineAssignment assignment : snapshot.values()) {
-                String key = "wz:presence:" + assignment.gameCode();
-                redis.opsForZSet().add(key, String.valueOf(assignment.userId()), nowMs);
-                redis.opsForZSet().removeRangeByScore(key, 0, nowMs - 90_000L);
-                redis.expire(key, Duration.ofMinutes(3));
+            if (snapshot.isEmpty()) {
+                return;
             }
+            java.util.Set<String> touchedKeys = new java.util.HashSet<>();
+            long cutoff = nowMs - 90_000L;
+            long ttlSec = 180L;
+            redis.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+                for (AiPlayerPoolService.OnlineAssignment assignment : snapshot.values()) {
+                    String keyStr = "wz:presence:" + assignment.gameCode();
+                    byte[] keyBytes = keyStr.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] memberBytes = String.valueOf(assignment.userId()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    connection.zSetCommands().zAdd(keyBytes, nowMs, memberBytes);
+                    touchedKeys.add(keyStr);
+                }
+                for (String keyStr : touchedKeys) {
+                    byte[] keyBytes = keyStr.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    connection.zSetCommands().zRemRangeByScore(keyBytes, 0, cutoff);
+                    connection.keyCommands().expire(keyBytes, ttlSec);
+                }
+                return null;
+            });
         } catch (RuntimeException e) {
             log.debug("刷新 AI 在线心跳失败（Redis 可能未启动）: {}", e.getMessage());
         }

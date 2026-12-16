@@ -28,8 +28,9 @@ public class BlackjackEngine {
                 deck.add(suit + rank);
             }
         }
+        ProvableRandom.Deriver deriver = ProvableRandom.deriver(serverSeedHex);
         for (int i = deck.size() - 1; i > 0; i--) {
-            int j = ProvableRandom.nextInt(serverSeedHex, "bj:" + i, i + 1);
+            int j = deriver.nextInt("bj:" + i, i + 1);
             String tmp = deck.get(i);
             deck.set(i, deck.get(j));
             deck.set(j, tmp);

@@ -20,7 +20,9 @@ import com.wz.score.game.GameConfig;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -42,6 +44,7 @@ final class TableMatchLifecycle {
     private final LongSupplier clock;
     private final Supplier<GameCatalogRepository> catalogSupplier;
     private final Supplier<BotPersonaProvider> personaProviderSupplier;
+    private final Map<String, Long> sessionTableIndex = new ConcurrentHashMap<>();
 
     TableMatchLifecycle(TableRegistry registry,
                         TableBroadcaster broadcaster,
@@ -164,6 +167,9 @@ final class TableMatchLifecycle {
             }
 
             target.occupy(userId, nickname == null ? "玩家" + userId : nickname, sessionId);
+            if (sessionId != null && !sessionId.isBlank()) {
+                sessionTableIndex.put(sessionId, table.id());
+            }
             if (table.status() == TableStatus.WAITING && table.humanCount() == 1) {
                 table.setWaitingSince(clock.getAsLong());
             }
@@ -178,7 +184,14 @@ final class TableMatchLifecycle {
         if (!seat.occupied()) {
             throw new BizException(ErrorCode.NOT_FOUND, "座位为空");
         }
+        String oldSession = seat.sessionId();
+        if (oldSession != null && !oldSession.equals(sessionId)) {
+            sessionTableIndex.remove(oldSession, table.id());
+        }
         seat.setSessionId(sessionId);
+        if (sessionId != null && !sessionId.isBlank()) {
+            sessionTableIndex.put(sessionId, table.id());
+        }
         seat.setOnline(true);
         seat.setRobot(false);
         seat.setLeft(false);
@@ -189,10 +202,29 @@ final class TableMatchLifecycle {
     }
 
     void disconnect(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        Long indexedTableId = sessionTableIndex.remove(sessionId);
+        if (indexedTableId != null) {
+            Optional<Table> found = registry.find(indexedTableId);
+            if (found.isPresent()) {
+                Table table = found.get();
+                synchronized (table) {
+                    for (Seat seat : table.seats()) {
+                        if (sessionId.equals(seat.sessionId())) {
+                            seat.setOnline(false);
+                            settlement.broadcast(table);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         for (Table table : registry.all()) {
             synchronized (table) {
                 for (Seat seat : table.seats()) {
-                    if (sessionId != null && sessionId.equals(seat.sessionId())) {
+                    if (sessionId.equals(seat.sessionId())) {
                         seat.setOnline(false);
                         settlement.broadcast(table);
                         return;

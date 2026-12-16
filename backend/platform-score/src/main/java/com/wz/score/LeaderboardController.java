@@ -1,6 +1,7 @@
 package com.wz.score;
 
 import com.wz.common.api.ApiResult;
+import com.wz.common.cache.TtlCache;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -20,6 +21,7 @@ public class LeaderboardController {
 
     private final RedisScoreBoard scoreBoard;
     private final JdbcTemplate jdbcTemplate;
+    private final TtlCache<String, List<Map<String, Object>>> topCache = new TtlCache<>(10_000L, 64);
 
     public LeaderboardController(RedisScoreBoard scoreBoard, JdbcTemplate jdbcTemplate) {
         this.scoreBoard = scoreBoard;
@@ -31,6 +33,11 @@ public class LeaderboardController {
                                                     @RequestParam(defaultValue = "20") int limit,
                                                     @RequestParam(defaultValue = "total") String period) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
+        String cacheKey = gameCode + ":" + period + ":" + safeLimit;
+        return ApiResult.ok(topCache.get(cacheKey, () -> loadTop(gameCode, safeLimit, period)));
+    }
+
+    private List<Map<String, Object>> loadTop(String gameCode, int safeLimit, String period) {
         if ("global".equals(gameCode) && ("day".equals(period) || "daily".equals(period) || "week".equals(period))) {
             java.time.LocalDate date = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
             if ("week".equals(period)) date = date.with(java.time.DayOfWeek.MONDAY);
@@ -40,12 +47,12 @@ public class LeaderboardController {
                     GROUP BY user_id HAVING SUM(delta) > 0 ORDER BY net DESC, user_id ASC LIMIT ?
                     """, (rs, i) -> new ScoreBoard.Entry(rs.getLong(1), "", rs.getLong(2), i + 1L),
                     java.sql.Timestamp.valueOf(date.atStartOfDay()), safeLimit);
-            return ApiResult.ok(decorate(rows));
+            return List.copyOf(decorate(rows));
         }
         List<ScoreBoard.Entry> entries = "daily".equals(period)
                 ? scoreBoard.dailyTop(gameCode, safeLimit)
                 : scoreBoard.top(gameCode, safeLimit);
-        return ApiResult.ok(decorate(entries));
+        return List.copyOf(decorate(entries));
     }
 
     @GetMapping("/me")

@@ -135,59 +135,76 @@ public class BlackjackService {
         return toView(playing);
     }
 
-    @Transactional
-    public synchronized HandView hit(long userId, long handId) {
-        BlackjackHandRecord hand = requirePlayingHand(userId, handId);
-        int nextIdx = hand.playerCards().size() + hand.dealerCards().size();
-        if (nextIdx >= hand.deck().size()) {
-            throw new BizException(ErrorCode.ILLEGAL_STATE, "牌靴已耗尽");
+    private static final Object[] HAND_LOCKS = new Object[64];
+    static {
+        for (int i = 0; i < HAND_LOCKS.length; i++) {
+            HAND_LOCKS[i] = new Object();
         }
-        List<String> nextPlayer = new ArrayList<>(hand.playerCards());
-        nextPlayer.add(hand.deck().get(nextIdx));
+    }
 
-        BlackjackEngine.HandEval eval = engine.evaluate(nextPlayer);
-        if (eval.bust()) {
-            return saveSettledBust(hand, hand.betAmount(), hand.doubled(), nextPlayer, hand.balanceAfter());
-        }
-        if (eval.total() == 21) {
-            return finishDealerAndSettle(hand, hand.betAmount(), hand.doubled(), nextPlayer, hand.balanceAfter());
-        }
-
-        BlackjackHandRecord updated = new BlackjackHandRecord(
-                hand.id(), hand.userId(), hand.clientReqId(), hand.betAmount(), hand.doubled(),
-                hand.deck(), List.copyOf(nextPlayer), hand.dealerCards(),
-                "PLAYING", null, 0, -hand.betAmount(), hand.balanceAfter(),
-                hand.serverSeed(), hand.seedCommit(), hand.createdAt(), null);
-        repository.update(updated);
-        return toView(updated);
+    private static Object handLock(long handId) {
+        return HAND_LOCKS[(int) (handId & (HAND_LOCKS.length - 1))];
     }
 
     @Transactional
-    public synchronized HandView stand(long userId, long handId) {
-        BlackjackHandRecord hand = requirePlayingHand(userId, handId);
-        return finishDealerAndSettle(hand, hand.betAmount(), hand.doubled(), hand.playerCards(), hand.balanceAfter());
+    public HandView hit(long userId, long handId) {
+        synchronized (handLock(handId)) {
+            BlackjackHandRecord hand = requirePlayingHand(userId, handId);
+            int nextIdx = hand.playerCards().size() + hand.dealerCards().size();
+            if (nextIdx >= hand.deck().size()) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE, "牌靴已耗尽");
+            }
+            List<String> nextPlayer = new ArrayList<>(hand.playerCards());
+            nextPlayer.add(hand.deck().get(nextIdx));
+
+            BlackjackEngine.HandEval eval = engine.evaluate(nextPlayer);
+            if (eval.bust()) {
+                return saveSettledBust(hand, hand.betAmount(), hand.doubled(), nextPlayer, hand.balanceAfter());
+            }
+            if (eval.total() == 21) {
+                return finishDealerAndSettle(hand, hand.betAmount(), hand.doubled(), nextPlayer, hand.balanceAfter());
+            }
+
+            BlackjackHandRecord updated = new BlackjackHandRecord(
+                    hand.id(), hand.userId(), hand.clientReqId(), hand.betAmount(), hand.doubled(),
+                    hand.deck(), List.copyOf(nextPlayer), hand.dealerCards(),
+                    "PLAYING", null, 0, -hand.betAmount(), hand.balanceAfter(),
+                    hand.serverSeed(), hand.seedCommit(), hand.createdAt(), null);
+            repository.update(updated);
+            return toView(updated);
+        }
     }
 
     @Transactional
-    public synchronized HandView doubleDown(long userId, long handId) {
-        BlackjackHandRecord hand = requirePlayingHand(userId, handId);
-        if (hand.doubled() || hand.playerCards().size() != 2) {
-            throw new BizException(ErrorCode.ILLEGAL_STATE, "仅首轮两张牌且未加倍时可执行双倍下注");
+    public HandView stand(long userId, long handId) {
+        synchronized (handLock(handId)) {
+            BlackjackHandRecord hand = requirePlayingHand(userId, handId);
+            return finishDealerAndSettle(hand, hand.betAmount(), hand.doubled(), hand.playerCards(), hand.balanceAfter());
         }
-        int extraBet = hand.betAmount();
-        int balanceAfterDebit = coinLedger.debit(
-                userId, extraBet, GAME_CODE, "bj:dbl:" + hand.id(), "BLACKJACK_DOUBLE", "21点双倍下注");
-        int totalBet = extraBet * 2;
+    }
 
-        int nextIdx = hand.playerCards().size() + hand.dealerCards().size();
-        List<String> nextPlayer = new ArrayList<>(hand.playerCards());
-        nextPlayer.add(hand.deck().get(nextIdx));
+    @Transactional
+    public HandView doubleDown(long userId, long handId) {
+        synchronized (handLock(handId)) {
+            BlackjackHandRecord hand = requirePlayingHand(userId, handId);
+            if (hand.doubled() || hand.playerCards().size() != 2) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE, "仅首轮两张牌且未加倍时可执行双倍下注");
+            }
+            int extraBet = hand.betAmount();
+            int balanceAfterDebit = coinLedger.debit(
+                    userId, extraBet, GAME_CODE, "bj:dbl:" + hand.id(), "BLACKJACK_DOUBLE", "21点双倍下注");
+            int totalBet = extraBet * 2;
 
-        BlackjackEngine.HandEval eval = engine.evaluate(nextPlayer);
-        if (eval.bust()) {
-            return saveSettledBust(hand, totalBet, true, nextPlayer, balanceAfterDebit);
+            int nextIdx = hand.playerCards().size() + hand.dealerCards().size();
+            List<String> nextPlayer = new ArrayList<>(hand.playerCards());
+            nextPlayer.add(hand.deck().get(nextIdx));
+
+            BlackjackEngine.HandEval eval = engine.evaluate(nextPlayer);
+            if (eval.bust()) {
+                return saveSettledBust(hand, totalBet, true, nextPlayer, balanceAfterDebit);
+            }
+            return finishDealerAndSettle(hand, totalBet, true, nextPlayer, balanceAfterDebit);
         }
-        return finishDealerAndSettle(hand, totalBet, true, nextPlayer, balanceAfterDebit);
     }
 
     private HandView saveSettledBust(BlackjackHandRecord hand,
