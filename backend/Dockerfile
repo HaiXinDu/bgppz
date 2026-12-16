@@ -24,7 +24,6 @@ COPY platform-lottery/pom.xml platform-lottery/pom.xml
 COPY platform-roulette/pom.xml platform-roulette/pom.xml
 COPY platform-admin/pom.xml platform-admin/pom.xml
 COPY platform-stats/pom.xml platform-stats/pom.xml
-COPY platform-bot/pom.xml platform-bot/pom.xml
 COPY platform-boot/pom.xml platform-boot/pom.xml
 
 RUN --mount=type=cache,target=/root/.m2 \
@@ -51,7 +50,6 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY --from=builder --chown=app:app /build/extracted/dependencies/ ./
-COPY --from=builder --chown=app:app /build/extracted/spring-boot-loader/ ./
 COPY --from=builder --chown=app:app /build/extracted/snapshot-dependencies/ ./
 COPY --from=builder --chown=app:app /build/extracted/application/ ./
 
