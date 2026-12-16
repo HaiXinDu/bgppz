@@ -1,7 +1,7 @@
 /* 横屏手机将对手和出牌区排在同一行，为手牌留出独立的操作区域。 */
 @media (min-width: 620px) and (max-height: 560px) {
   .table-app {
-    padding: 2px 5px calc(56px + env(safe-area-inset-bottom, 0px));
+    padding: 2px 5px var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px)));
     gap: 3px;
   }
   .table-app .hud { padding: 2px 6px; gap: 4px; }

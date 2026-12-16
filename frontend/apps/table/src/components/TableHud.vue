@@ -300,6 +300,13 @@ const emit = defineEmits<{
   .hud-left, .hud-right { flex-basis: 100%; }
   .hud { padding: 4px 6px; gap: 4px; }
 }
+@media (max-width: 540px) {
+  .hud:lang(en) .brand-text, .hud:lang(en) .room-label, .hud:lang(en) .danger span { display: none; }
+  .hud:lang(en) .hud-right { gap: 3px; }
+  .hud:lang(en) .hud-right :deep(.wz-lang-btn) { padding-inline: 4px; }
+  .hud:lang(en) .hud-right :deep(.wz-lang-caret) { display: none; }
+  .hud:lang(en) .conn, .hud:lang(en) .field-chip, .hud:lang(en) .wz-coin-badge { padding-inline: 4px; }
+}
 @media (max-width: 365px) {
   .brand-text small { display: none; }
 }

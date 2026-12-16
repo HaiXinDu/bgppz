@@ -125,8 +125,8 @@ const boardSlots = computed<(string | null)[]>(() => {
 
 function outcomeTitle(outcome: string | null): string {
   switch (outcome) {
-    case 'WIN': return '摊牌胜出！收下全部底池'
-    case 'DEALER_FOLD': return '庄家弃牌认负！直接收池'
+    case 'WIN': return '摊牌胜出！'
+    case 'DEALER_FOLD': return '庄家弃牌认负！'
     case 'SPLIT': return '牌型平分底池'
     case 'FOLD': return '已弃牌结束本手'
     case 'LOSE': return '庄家牌型更大'
@@ -337,6 +337,12 @@ onMounted(loadInitial)
             :class="[hand.netAmount > 0 ? 'win' : hand.netAmount < 0 ? 'loss' : 'push', { burst: hand.netAmount > 0 }]"
           >
             <strong>{{ outcomeTitle(hand.outcome) }}</strong>
+            <span v-if="hand.outcome === 'WIN' || hand.outcome === 'DEALER_FOLD'" class="tabular">
+              底池 {{ hand.potAmount }} −
+              <template v-if="hand.payoutAmount === config?.maxPayout">抽水及封顶扣减</template>
+              <template v-else>抽水</template>
+              {{ hand.potAmount - hand.payoutAmount }} = 返还 {{ hand.payoutAmount }}
+            </span>
             <span class="tabular">
               投入 {{ hand.playerInvested }} · 返还 {{ hand.payoutAmount }} ·
               <b>{{ hand.netAmount >= 0 ? `+${hand.netAmount}` : hand.netAmount }}</b>

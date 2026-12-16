@@ -1,16 +1,35 @@
 <script setup lang="ts">
 // 平台合规声明：玩家端固定展示，不提供关闭入口，请勿移除或改为可配置。
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import WzIcon from './WzIcon.vue'
+
+const notice = ref<HTMLElement>()
+let observer: ResizeObserver | undefined
+
+onMounted(() => {
+  const el = notice.value!
+  // The measured border box already includes the device safe area.
+  const measure = () => document.documentElement.style.setProperty(
+    '--wz-compliance-h', Math.ceil(el.getBoundingClientRect().height) + 'px'
+  )
+  measure()
+  observer = new ResizeObserver(measure)
+  observer.observe(el, { box: 'border-box' })
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  document.documentElement.style.removeProperty('--wz-compliance-h')
+})
 </script>
 
 <template>
-  <aside class="wz-compliance" role="note" aria-label="平台公益科普提示">
+  <aside ref="notice" class="wz-compliance" role="note" aria-label="平台公益科普提示">
     <p class="wz-compliance-text">
       <span class="wz-compliance-badge">
         <WzIcon name="shield" :size="15" />
       </span>
-      <span>本平台仅用于公益科普，所有游戏的胜率均可在后台调整。</span>
-      <strong>请理性参与，切勿沉迷。</strong>
+      <span>本平台仅用于公益科普，所有游戏的胜率均可在后台调整。</span>{{ ' ' }}<strong>请理性参与，切勿沉迷。</strong>
     </p>
   </aside>
 </template>

@@ -2,6 +2,8 @@ package com.wz.score;
 
 import com.wz.common.api.ApiResult;
 import com.wz.common.cache.TtlCache;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -19,6 +21,7 @@ import java.util.Map;
 @RequestMapping("/api/leaderboard")
 public class LeaderboardController {
 
+    private static final Logger log = LoggerFactory.getLogger(LeaderboardController.class);
     private final RedisScoreBoard scoreBoard;
     private final JdbcTemplate jdbcTemplate;
     private final TtlCache<String, List<Map<String, Object>>> topCache = new TtlCache<>(10_000L, 64);
@@ -34,7 +37,8 @@ public class LeaderboardController {
                                                     @RequestParam(defaultValue = "total") String period) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
         String cacheKey = gameCode + ":" + period + ":" + safeLimit;
-        return ApiResult.ok(topCache.get(cacheKey, () -> loadTop(gameCode, safeLimit, period)));
+        var rows = topCache.get(cacheKey, () -> loadTop(gameCode, safeLimit, period));
+        return ApiResult.ok(rows == null ? List.of() : rows);
     }
 
     private List<Map<String, Object>> loadTop(String gameCode, int safeLimit, String period) {
@@ -49,9 +53,15 @@ public class LeaderboardController {
                     java.sql.Timestamp.valueOf(date.atStartOfDay()), safeLimit);
             return List.copyOf(decorate(rows));
         }
-        List<ScoreBoard.Entry> entries = "daily".equals(period)
-                ? scoreBoard.dailyTop(gameCode, safeLimit)
-                : scoreBoard.top(gameCode, safeLimit);
+        List<ScoreBoard.Entry> entries;
+        try {
+            entries = "daily".equals(period)
+                    ? scoreBoard.dailyTop(gameCode, safeLimit)
+                    : scoreBoard.top(gameCode, safeLimit);
+        } catch (RuntimeException ex) {
+            log.warn("Redis leaderboard unavailable, game={}, period={}", gameCode, period, ex);
+            return null; // TtlCache skips null, so a recovered Redis is queried immediately.
+        }
         return List.copyOf(decorate(entries));
     }
 
@@ -61,7 +71,14 @@ public class LeaderboardController {
         Map<String, Object> body = new LinkedHashMap<>();
         long id = userId == null ? -1 : userId;
         body.put("userId", id);
-        Long rank = id < 0 ? null : scoreBoard.rank(gameCode, id);
+        Long rank = null;
+        if (id >= 0) {
+            try {
+                rank = scoreBoard.rank(gameCode, id);
+            } catch (RuntimeException ex) {
+                log.warn("Redis rank unavailable, game={}, userId={}", gameCode, id, ex);
+            }
+        }
         body.put("rank", rank == null ? -1 : rank);
         return ApiResult.ok(body);
     }

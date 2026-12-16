@@ -136,3 +136,22 @@ test('滑选时会自动取出顺子，出牌事件切换对应字效', async ({
     await page.screenshot({ path: process.env.TABLE_SHOTS + '/kings.jpg', quality: 93 })
   }
 })
+
+test('英文手机牌桌首屏可直接操作全部工具', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.addInitScript(() => localStorage.setItem('wz_locale', 'en'))
+  await showHand(page)
+  await expect(page.locator('.wz-compliance')).toContainText('console. Please')
+  const tools = page.locator('.utilities button')
+  await expect(tools).toHaveText(['Sort Hand', 'Card Counter', 'Quick Chat', 'Auto-play'])
+  await expect.poll(() => tools.evaluateAll(buttons => {
+    const top = document.querySelector('.wz-compliance')!.getBoundingClientRect().top
+    return buttons.filter(button => {
+      const rect = button.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return rect.bottom > top || !button.contains(hit)
+    }).map(button => button.textContent)
+  })).toEqual([])
+  for (const button of await tools.all()) await button.click({ trial: true })
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})

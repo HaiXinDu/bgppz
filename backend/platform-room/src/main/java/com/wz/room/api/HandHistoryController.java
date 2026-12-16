@@ -36,7 +36,9 @@ public class HandHistoryController {
         String sql = """
                 SELECT gh.id AS hand_id, gh.table_id, gh.game_mode, gh.base_score, gh.multiplier,
                        gh.landlord_seat, gh.started_at, gh.ended_at,
-                       gs.seat_no, gs.won, gs.final_score
+                       gs.seat_no, gs.won, gs.final_score,
+                       EXISTS (SELECT 1 FROM game_session peer
+                               WHERE peer.hand_id = gh.id AND peer.user_id < 0) AS practice
                 FROM game_session gs
                 JOIN game_hand gh ON gh.id = gs.hand_id
                 WHERE gs.user_id = ? AND gh.status = 'SETTLE'
@@ -60,7 +62,8 @@ public class HandHistoryController {
                     (Integer) rs.getObject("final_score"),
                     seat == landlord ? "LANDLORD" : "FARMER",
                     format(rs.getTimestamp("started_at")),
-                    format(rs.getTimestamp("ended_at")));
+                    format(rs.getTimestamp("ended_at")),
+                    rs.getBoolean("practice"));
         }, userId, size);
         return ApiResult.ok(rows);
     }
@@ -79,6 +82,6 @@ public class HandHistoryController {
 
     public record HandHistoryView(long handId, long tableId, String gameMode, int baseScore, int multiplier,
                                   int landlordSeat, int seat, boolean won, Integer finalScore,
-                                  String role, String startedAt, String endedAt) {
+                                  String role, String startedAt, String endedAt, boolean practice) {
     }
 }

@@ -38,7 +38,8 @@ export function useLobbyActivity() {
   let loading = false
 
   function online(code: string) {
-    return counts.value[code]?.toLocaleString('zh-CN')
+    const count = counts.value[code]
+    return count > 0 ? count.toLocaleString('zh-CN') : undefined
   }
   const tickerItems = computed(() => payouts.value.map(item => ({
     ...item, gameName: games.value.find(g => g.code === item.gameCode)?.name ?? item.gameCode

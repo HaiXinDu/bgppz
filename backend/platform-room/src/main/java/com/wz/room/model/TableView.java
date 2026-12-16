@@ -69,8 +69,10 @@ public record TableView(long tableId, String roomCode, String status, int baseSc
                 ? hand.deal().swaps().stream().map(SwapView::of).toList()
                 : List.of();
 
+        // 补位桌也只记分，结算时与战绩、钱包的口径保持一致。
+        boolean pointsOnly = table.practice() || (reveal && table.humanCount() < table.occupiedCount());
         return new TableView(table.id(), table.roomCode(), state.status().name(), table.baseScore(),
-                table.practice(), table.gameMode().name(),
+                pointsOnly, table.gameMode().name(),
                 seatViews, state.currentSeat(), state.landlordSeat(), lastCards, lastType,
                 state.lastPlaySeat(), hand.turnDeadline(), bottom, multiplier,
                 String.valueOf(hand.handId()), state.winnerSeat(), state.bombCount(),

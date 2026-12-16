@@ -44,3 +44,24 @@ test('大厅在不同屏宽下展示八种封面，轮播和账号页可切换',
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
   }
 })
+
+test('英文窄屏轮播标签不重叠，选中标签滚入可视区域', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('wz_locale', 'en'))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/api/**', route => route.fulfill({ json: { code: 50000 } }))
+  await page.goto((process.env.PORTAL_E2E ?? 'http://127.0.0.1:5173') + '/portal/#/')
+  const tabs = page.locator('.hero__tabs .htab')
+  await expect(tabs.first()).toContainText('Classic Dou Dizhu')
+  for (const width of [375, 320]) {
+    await page.setViewportSize({ width, height: 812 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    await expect(tabs).toHaveCount(4)
+    expect(await tabs.evaluateAll(items => items.every(tab => {
+      const label = tab.querySelector('strong')!.getBoundingClientRect()
+      const rect = tab.getBoundingClientRect()
+      return label.left >= rect.left && label.right <= rect.right
+    }))).toBe(true)
+    await page.locator('.hero').press('ArrowLeft')
+    await expect(page.locator('.htab.is-active')).toBeInViewport({ ratio: 0.99 })
+  }
+})

@@ -203,4 +203,8 @@ const emit = defineEmits<{
   .utilities { gap: 4px; }
   .utilities .tool { padding: 0 5px; gap: 3px; }
 }
+@media (max-width: 540px) {
+  .utilities:lang(en) .tool { padding-inline: 4px; font-size: 11px; }
+  .utilities:lang(en) .tool svg { display: none; }
+}
 </style>

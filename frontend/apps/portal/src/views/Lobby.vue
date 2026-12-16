@@ -6,7 +6,7 @@ import { ApiError, http } from '../lib/http'
 import { lobbySearch, pendingLobbySection } from '../lib/lobbyState'
 import { openTableWithHandoff } from '../lib/navigation'
 
-import { WzIcon } from '@wz/ui'
+import { WzIcon, translate } from '@wz/ui'
 import heroDdzz from '../assets/lobby/hero/mascot-ddzz.webp'
 
 import { catalogError, games, loadCatalog, type LobbyGame } from '../lib/gameCatalog'
@@ -49,6 +49,7 @@ interface HandRow {
   seat: number
   landlordSeat: number
   won: boolean
+  practice: boolean
   finalScore: number | null
   role: 'LANDLORD' | 'FARMER'
   endedAt: string | null
@@ -91,6 +92,8 @@ const busy = ref(false)
 const ddzz = computed(() => games.value.find(game => game.code === 'ddzz'))
 const ddzzMode = ref<DdzzMode>('CLASSIC')
 const curCat = ref('ALL')
+const catalogLoading = ref(!games.value.length)
+const ddzzDisabled = computed(() => busy.value || ddzz.value?.status !== 'ON' || catalogError.value)
 
 // Health
 const health = ref<HealthBody | null>(null)
@@ -119,6 +122,13 @@ function showToast(msg: string) {
 /* ---------- Hero Carousel ---------- */
 const heroRef = ref<HTMLElement | null>(null)
 const heroIdx = ref(0)
+const heroTabs = ref<HTMLElement>()
+watch(heroIdx, (index) => {
+  const rail = heroTabs.value
+  const tab = rail?.children[index] as HTMLElement | undefined
+  if (!rail || !tab || rail.scrollWidth <= rail.clientWidth) return
+  rail.scrollTo({ left: tab.offsetLeft - (rail.clientWidth - tab.offsetWidth) / 2 })
+}, { flush: 'post' })
 const heroPaused = ref(false)
 const heroProgressKey = ref(0)
 const heroPx = ref(0)
@@ -232,6 +242,7 @@ function triggerCodeError() {
 async function submitRoomCode() {
   const code = codeDigits.value.join('')
   if (!/^\d{6}$/.test(code)) {
+    codeInputRefs.value[codeDigits.value.indexOf('')]?.focus()
     triggerCodeError()
     showToast('请输入完整的 6 位房号')
     return
@@ -298,24 +309,28 @@ function catMatch(c: CategoryDef, g: LobbyGame): boolean {
   return c.key === g.category
 }
 
-function countByCategory(c: CategoryDef): number {
-  return games.value.filter((g) => catMatch(c, g)).length
+const categories = computed(() => CATEGORIES.map(c => ({
+  ...c, count: games.value.filter(g => catMatch(c, g)).length
+})))
+
+function resetFilters() {
+  lobbySearch.value = ''
+  curCat.value = 'ALL'
 }
 
 const filteredGames = computed(() => {
   const cat = CATEGORIES.find((c) => c.key === curCat.value) ?? CATEGORIES[0]
   const kw = lobbySearch.value.trim().toLowerCase()
   return games.value.filter(
-    (g) => catMatch(cat, g) && (!kw || g.name.toLowerCase().includes(kw) || g.code.toLowerCase().includes(kw))
+    (g) => catMatch(cat, g) && (!kw || [g.name, translate(g.name), g.code].some(name => name.toLowerCase().includes(kw)))
   )
 })
 
-watch(lobbySearch, (val) => {
-  if (val.trim()) {
-    if (curCat.value !== 'ALL') curCat.value = 'ALL'
-    const el = document.getElementById('lobby')
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
+watch(lobbySearch, (val, prev) => {
+  if (!val.trim()) return
+  curCat.value = 'ALL'
+  if (prev.trim() || document.activeElement?.id === 'lobbyMobileSearch') return
+  document.getElementById('lobby')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 })
 
 /* ---------- Side Column: Profile & Check-in ---------- */
@@ -387,6 +402,15 @@ function formatShortTime(value: string | null): string {
   return value.slice(5, 16)
 }
 
+async function refreshCatalog() {
+  catalogLoading.value = !games.value.length
+  try {
+    await loadCatalog()
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
 async function loadUserData() {
   if (!loggedIn.value) {
     recentHands.value = []
@@ -427,7 +451,7 @@ onMounted(async () => {
   // Parallel backend hydration
   const [healthRes] = await Promise.allSettled([
     http<HealthBody>('/api/health'),
-    loadCatalog(),
+    refreshCatalog(),
     loadLeaderboard('day'),
     loadUserData()
   ])
@@ -441,6 +465,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  onHeroMouseLeave()
   window.clearTimeout(toastTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
@@ -478,6 +503,7 @@ onUnmounted(() => {
         @keydown="onHeroKeydown"
         @pointerdown="onHeroPointerDown"
         @pointerup="onHeroPointerUp"
+        @pointercancel="swipeStartX = null"
         @mousemove="onHeroMouseMove"
         @mouseleave="onHeroMouseLeave"
       >
@@ -492,7 +518,7 @@ onUnmounted(() => {
               <div class="slide__meta">
                 <span v-if="online('ddzz')"><i class="dot dot--live"></i><b class="mono">{{ online('ddzz') }}</b> 人近期在线</span>
                 <span>底分 <b>{{ ddzz?.minBet ?? "—" }}</b></span>
-                <span><WzIcon name="shield" :size="15" /> 发牌可验证</span>
+                <span><router-link to="/rules"><WzIcon name="shield" :size="15" /> 发牌可验证</router-link></span>
               </div>
               <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
                 <button
@@ -515,13 +541,14 @@ onUnmounted(() => {
                 </button>
               </div>
               <div class="slide__cta">
-                <button type="button" class="btn btn--gold btn--lg cta" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
-                  {{ busy ? '正在入座…' : '立即匹配' }}
+                <button type="button" class="btn btn--gold btn--lg cta" :disabled="ddzzDisabled" @click="quickStart">
+                  <WzIcon name="zap" :size="18" /> {{ busy ? '正在入座…' : '立即匹配' }}
                 </button>
-                <button type="button" class="btn btn--ghost btn--lg" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="practice('NORMAL')">
-                  人机练习
+                <button type="button" class="btn btn--ghost btn--lg" :disabled="ddzzDisabled" aria-describedby="practice-note" @click="practice('NORMAL')">
+                  <WzIcon name="bot" :size="18" /> 人机练习
                 </button>
               </div>
+              <small id="practice-note">练习只计积分，钱包不变动</small>
             </div>
           </article>
 
@@ -587,7 +614,7 @@ onUnmounted(() => {
           <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg>
         </button>
 
-        <div class="hero__tabs" role="tablist" aria-label="精选游戏">
+        <div ref="heroTabs" class="hero__tabs" @pointerdown.stop role="tablist" aria-label="精选游戏">
           <button
             v-for="(t, i) in HERO_TABS"
             :key="t.key"
@@ -610,15 +637,57 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- 快速入口 -->
-      <section class="quick" aria-label="快速入口">
-        <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
-          <span class="quick__icon"><WzIcon name="zap" :size="23" /></span>
-          <span><strong>快速匹配</strong><small>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌匹配' : '经典匹配' }}</small></span>
-        </button>
+      <!-- 个人名片 / 游客欢迎卡 -->
+      <section class="panel profile" :class="{ 'profile--guest': !loggedIn }">
+        <template v-if="loggedIn && authState.user">
+          <div class="profile__head">
+            <div class="profile__ava" aria-hidden="true"></div>
+            <div>
+              <strong>{{ authState.user.nickname }}</strong>
+              <small>UID {{ authState.user.userId }} · 余额等级 {{ vipLevel }}</small>
+            </div>
+          </div>
+          <div class="profile__coin">
+            <span>我的蛙币</span>
+            <b><span class="coin"></span><span>{{ fmt(authState.user.coin ?? 0) }}</span></b>
+          </div>
+          <button
+            type="button"
+            class="btn btn--gold btn--block"
+            :disabled="checkedInToday || claiming"
+            @click="handleCheckin"
+          >
+            <template v-if="checkedInToday">今日已签到 ✓</template>
+            <template v-else>{{ claiming ? '领取中…' : reward ? '每日签到 +' + reward : '每日签到' }} <span class="coin coin--sm"></span></template>
+          </button>
+        </template>
 
-        <form class="quick__room" autocomplete="off" @submit.prevent="submitRoomCode">
-          <span class="room-label">房号</span>
+        <template v-else>
+          <div class="profile__head">
+            <div class="profile__ava" aria-hidden="true"></div>
+            <div>
+              <strong>拾光牌桌 · 游客</strong>
+              <small>登录同步蛙币与全站战绩</small>
+            </div>
+          </div>
+          <div class="profile__guest-cta">
+            <router-link class="btn btn--gold btn--block" to="/register">注册领币</router-link>
+            <router-link class="btn btn--ghost btn--block" to="/login">登录</router-link>
+          </div>
+        </template>
+      </section>
+
+      <section class="panel quick" aria-label="斗地主好友房">
+        <div class="panel__head">
+          <h3><WzIcon name="users" :size="20" /> 斗地主好友房</h3>
+          <router-link class="panel-link" to="/rules"><WzIcon name="shield" :size="14" /> 发牌规则</router-link>
+        </div>
+        <button type="button" class="btn quick__create" :disabled="ddzzDisabled" @click="createFriendRoom">
+          <WzIcon name="plus" :size="18" /> 创建好友房
+          <small>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式' }}</small>
+        </button>
+        <div class="room-label" id="codeLabel">输入 6 位房号</div>
+        <form class="quick__room" aria-labelledby="codeLabel" autocomplete="off" @submit.prevent="submitRoomCode">
           <div class="roomcode" :class="{ 'is-error': codeError }">
             <input
               v-for="idx in 6"
@@ -626,6 +695,8 @@ onUnmounted(() => {
               :ref="(el) => setCodeInputRef(el, idx - 1)"
               :value="codeDigits[idx - 1]"
               inputmode="numeric"
+              placeholder="·"
+              @focus="($event.target as HTMLInputElement).select()"
               maxlength="1"
               :aria-label="`房号第 ${idx} 位`"
               @input="onCodeInput(idx - 1, $event)"
@@ -633,18 +704,8 @@ onUnmounted(() => {
               @paste="onCodePaste"
             />
           </div>
-          <button class="btn btn--gold btn--sm" type="submit" :disabled="busy || ddzz?.status !== 'ON' || catalogError">进房</button>
+          <button class="btn btn--gold" type="submit" :disabled="ddzzDisabled">进房 <WzIcon name="arrow-right" :size="16" /></button>
         </form>
-
-        <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="createFriendRoom">
-          <span class="quick__icon"><WzIcon name="users" :size="23" /></span>
-          <span><strong>好友房</strong><small>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌好友房' : '经典好友房' }}</small></span>
-        </button>
-
-        <button type="button" class="quick__item" @click="router.push('/rules')">
-          <span class="quick__icon"><WzIcon name="shield" :size="23" /></span>
-          <span><strong>种子验证</strong><small>查看发牌规则</small></span>
-        </button>
       </section>
 
       <div class="main-col">
@@ -652,9 +713,16 @@ onUnmounted(() => {
         <section class="section" id="lobby">
           <div class="section__head">
             <h2>游戏大厅 <small>{{ filteredGames.length }} 款</small></h2>
+            <label class="mobile-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input id="lobbyMobileSearch" v-model="lobbySearch" type="search" aria-label="搜索游戏 / 编码" placeholder="搜索游戏 / 编码" autocomplete="off" />
+            </label>
             <div class="tabs" role="tablist" aria-label="游戏分类">
               <button
-                v-for="c in CATEGORIES"
+                v-for="c in categories"
                 :key="c.key"
                 type="button"
                 role="tab"
@@ -662,21 +730,22 @@ onUnmounted(() => {
                 :class="{ 'is-active': curCat === c.key }"
                 @click="curCat = c.key"
               >
-                {{ c.label }}<i>{{ countByCategory(c) }}</i>
+                {{ c.label }}<i>{{ c.count }}</i>
               </button>
             </div>
           </div>
 
-          <div class="games">
+          <div v-if="catalogLoading" class="games" role="status" aria-label="加载中…">
+            <div v-for="n in 4" :key="n" class="game-skeleton"></div>
+          </div>
+          <div v-else-if="!catalogError && filteredGames.length" class="games">
             <article
               v-for="(g, i) in filteredGames"
               :key="g.code"
               class="game"
               :class="{ 'game--featured': g.featured, 'is-off': g.status !== 'ON' }"
               :style="{ animationDelay: `${i * 40}ms` }"
-              tabindex="0"
               @click="playGame(g.code)"
-              @keydown.enter="playGame(g.code)"
             >
               <div class="game__cover" :class="`cv-${g.code}`">
                 <div v-if="g.hasArt" class="scene game__img"></div>
@@ -698,7 +767,6 @@ onUnmounted(() => {
                 <div class="game__title">
                   <h3>{{ g.name }}</h3>
                 </div>
-                <p class="game__desc">{{ g.desc }}</p>
                 <div v-if="g.code === 'ddzz'" class="game__modes" role="group" aria-label="斗地主玩法模式">
                   <button
                     type="button"
@@ -721,12 +789,14 @@ onUnmounted(() => {
                     不洗牌模式
                   </button>
                 </div>
+                <p v-else class="game__desc">{{ g.desc }}</p>
                 <div class="game__foot">
                   <span class="game__limit">限额 <b>{{ fmt(g.minBet) }}</b> – <b>{{ fmt(g.maxBet) }}</b></span>
                   <button
                     type="button"
                     class="btn btn--gold btn--sm"
-                    :disabled="g.status !== 'ON'"
+                    :aria-label="g.name + ' · ' + (g.status === 'ON' ? '开始' : g.status === 'OFF' ? '维护' : '敬请期待')"
+                    :disabled="g.status !== 'ON' || (g.code === 'ddzz' && busy)"
                     @click.stop="playGame(g.code)"
                   >
                     {{ g.status === 'OFF' ? '维护' : g.status === 'SOON' ? '敬请期待' : '开始' }}
@@ -735,10 +805,11 @@ onUnmounted(() => {
               </div>
             </article>
           </div>
-          <p v-if="catalogError" class="empty">游戏目录暂时不可用，<button @click="loadCatalog()">重试</button></p>
-          <p v-else-if="!filteredGames.length" class="empty">
+          <p v-else-if="catalogError" class="empty">游戏目录暂时不可用，<button @click="refreshCatalog">重试</button></p>
+          <p v-else class="empty" role="status">
             <img src="../assets/lobby/mascot-search.webp" width="88" height="88" alt="" />
             没有找到匹配的游戏
+            <button v-if="lobbySearch || curCat !== 'ALL'" type="button" @click="resetFilters">清除筛选</button>
           </p>
         </section>
 
@@ -834,66 +905,6 @@ onUnmounted(() => {
 
       <!-- ========== 侧栏 ========== -->
       <aside class="side-col">
-        <!-- 个人名片 / 游客欢迎卡 -->
-        <section class="panel profile">
-          <template v-if="loggedIn && authState.user">
-            <div class="profile__head">
-              <div class="profile__ava" aria-hidden="true"></div>
-              <div>
-                <strong>{{ authState.user.nickname }}</strong>
-                <small>UID {{ authState.user.userId }} · 余额等级 {{ vipLevel }}</small>
-              </div>
-            </div>
-            <div class="profile__coin">
-              <span>我的蛙币</span>
-              <b><span class="coin"></span><span>{{ fmt(authState.user.coin ?? 0) }}</span></b>
-            </div>
-            <div class="profile__vip" title="仅按当前余额计算展示等级">
-              <div class="bar"><i :style="{ width: `${vipProgress.pct}%` }"></i></div>
-              <small>
-                {{
-                  vipProgress.remain > 0
-                    ? `距等级 ${vipProgress.next} 还需 ${fmt(vipProgress.remain)} 蛙币`
-                    : '已达最高余额等级'
-                }}
-              </small>
-            </div>
-            <div class="profile__stats">
-              <div><b>{{ settledHands.length }}</b><small>近局数</small></div>
-              <div><b>{{ winRateText }}</b><small>胜率</small></div>
-              <div><b>{{ myRank > 0 ? `#${myRank}` : maxStreak }}</b><small>{{ myRank > 0 ? '总榜排名' : '最高连胜' }}</small></div>
-            </div>
-            <button
-              type="button"
-              class="btn btn--gold btn--block"
-              :disabled="checkedInToday || claiming"
-              @click="handleCheckin"
-            >
-              <template v-if="checkedInToday">今日已签到 ✓</template>
-              <template v-else>{{ claiming ? '领取中…' : reward ? '每日签到 +' + reward : '每日签到' }} <span class="coin coin--sm"></span></template>
-            </button>
-          </template>
-
-          <template v-else>
-            <div class="profile__head">
-              <div class="profile__ava" aria-hidden="true"></div>
-              <div>
-                <strong>拾光牌桌 · 游客</strong>
-                <small>登录同步蛙币与全站战绩</small>
-              </div>
-            </div>
-            <div class="profile__stats profile__stats--guest">
-              <div><b>{{ games.length }} 款</b><small>热门玩法</small></div>
-              <div><b>6 位</b><small>好友房号</small></div>
-              <div><b>复盘</b><small>种子验证</small></div>
-            </div>
-            <div class="profile__guest-cta">
-              <router-link class="btn btn--gold btn--block" to="/register">注册领币</router-link>
-              <router-link class="btn btn--ghost btn--block" to="/login">登录</router-link>
-            </div>
-          </template>
-        </section>
-
         <!-- 排行榜 -->
         <section class="panel" id="rank">
           <div class="panel__head">
@@ -929,15 +940,33 @@ onUnmounted(() => {
             <h3><WzIcon name="history" :size="18" /> 最近战绩</h3>
             <router-link :to="loggedIn ? '/history' : '/login?redirect=/history'" class="panel-link">全部 ›</router-link>
           </div>
+          <template v-if="loggedIn">
+            <div class="profile__vip" title="仅按当前余额计算展示等级">
+              <div class="bar"><i :style="{ width: `${vipProgress.pct}%` }"></i></div>
+              <small>
+                {{
+                  vipProgress.remain > 0
+                    ? `距等级 ${vipProgress.next} 还需 ${fmt(vipProgress.remain)} 蛙币`
+                    : '已达最高余额等级'
+                }}
+              </small>
+            </div>
+            <div class="profile__stats">
+              <div><b>{{ settledHands.length }}</b><small>近局数</small></div>
+              <div><b>{{ winRateText }}</b><small>胜率</small></div>
+              <div><b>{{ myRank > 0 ? `#${myRank}` : maxStreak }}</b><small>{{ myRank > 0 ? '总榜排名' : '最高连胜' }}</small></div>
+            </div>
+          </template>
           <ul v-if="loggedIn && recentHands.length" class="records">
             <li v-for="h in recentHands" :key="h.handId">
               <span class="records__ico" style="background: #1f5a40"><WzIcon name="cards" :size="18" /></span>
               <span class="records__main">
-                <strong>{{ h.gameMode === 'NO_SHUFFLE' ? '不洗牌斗地主' : '经典斗地主' }}</strong>
+                <strong><span v-if="h.practice" class="practice-tag">练习</span>{{ h.gameMode === 'NO_SHUFFLE' ? '不洗牌斗地主' : '经典斗地主' }}</strong>
                 <small>{{ h.role === 'LANDLORD' ? '地主' : '农民' }} · ×{{ h.multiplier }} · {{ formatShortTime(h.endedAt) }}</small>
               </span>
               <span class="records__amt" :class="(h.finalScore ?? 0) >= 0 ? 'win' : 'lose'">
                 {{ (h.finalScore ?? 0) > 0 ? '+' : '' }}{{ fmt(h.finalScore ?? 0) }}
+                <small>{{ h.practice ? '分（不计蛙币）' : '蛙币' }}</small>
               </span>
             </li>
           </ul>

@@ -13,6 +13,7 @@ interface HandHistory {
   landlordSeat: number
   seat: number
   won: boolean
+  practice: boolean
   finalScore: number | null
   role: 'LANDLORD' | 'FARMER'
   startedAt: string | null
@@ -170,7 +171,9 @@ const total = computed(() => rows.value.length)
 const wins = computed(() => rows.value.filter((row) => row.won).length)
 const winRate = computed(() => (total.value ? Math.round((wins.value / total.value) * 100) : 0))
 const bestMultiplier = computed(() => rows.value.reduce((best, row) => Math.max(best, row.multiplier), 1))
-const netScore = computed(() => rows.value.reduce((sum, row) => sum + (row.finalScore ?? 0), 0))
+const netScore = computed(() => rows.value.reduce(
+  (sum, row) => row.practice ? sum : sum + (row.finalScore ?? 0), 0
+))
 
 const slotTotal = computed(() => slotRows.value.length)
 const slotWins = computed(() => slotRows.value.filter((s) => s.payoutAmount > 0).length)
@@ -408,8 +411,8 @@ onMounted(load)
           <b class="tabular">×{{ bestMultiplier }}</b>
         </article>
         <article>
-          <span>累计增减</span>
-          <b class="tabular" :class="{ minus: netScore < 0 }">{{ netScore > 0 ? '+' : '' }}{{ netScore }}</b>
+          <span>真人场净盈亏</span>
+          <b class="tabular" :class="{ minus: netScore < 0 }">{{ netScore > 0 ? '+' : '' }}{{ netScore }} 蛙币</b>
         </article>
       </div>
 
@@ -458,12 +461,15 @@ onMounted(load)
       <ul v-else class="list">
         <li v-for="row in filtered" :key="row.handId" class="ddzz-row">
           <span class="date tabular">{{ formatDate(row.endedAt ?? row.startedAt) }}</span>
-          <span class="mode-tag" :class="{ 'no-shuffle': row.gameMode === 'NO_SHUFFLE' }">{{ ddzzModeLabel(row) }}</span>
+          <span class="hand-tags">
+            <span class="mode-tag" :class="{ 'no-shuffle': row.gameMode === 'NO_SHUFFLE' }">{{ ddzzModeLabel(row) }}</span>
+            <span class="mode-tag">{{ row.practice ? '练习' : '真人局' }}</span>
+          </span>
           <span class="role-tag" :class="{ landlord: row.role === 'LANDLORD' }">{{ roleLabel(row) }}</span>
           <span class="result" :class="{ win: row.won }">{{ row.won ? '胜' : '负' }}</span>
           <span class="meta tabular">底分 {{ row.baseScore }} · 倍数 ×{{ row.multiplier }}</span>
           <span class="delta tabular" :class="{ minus: (row.finalScore ?? 0) < 0 }">
-            {{ (row.finalScore ?? 0) > 0 ? '+' : '' }}{{ row.finalScore ?? 0 }}
+            {{ (row.finalScore ?? 0) > 0 ? '+' : '' }}{{ row.finalScore ?? 0 }} {{ row.practice ? '分（不计蛙币）' : '蛙币' }}
           </span>
         </li>
       </ul>
@@ -997,6 +1003,7 @@ h1 {
   color: var(--accent-gold-hi);
 }
 
+.hand-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .mode-tag {
   justify-self: start;
   padding: 2px 7px;
@@ -1063,8 +1070,12 @@ h1 {
     grid-template-columns: 82px auto 1fr auto;
   }
   .list li.ddzz-row {
-    grid-template-columns: 82px auto auto 1fr auto;
+    grid-template-columns: 1fr auto auto;
   }
+  .ddzz-row .hand-tags, .ddzz-row .delta {
+    grid-column: 1 / -1;
+  }
+  .ddzz-row .hand-tags { grid-row: 1; }
   .list li .meta {
     grid-column: 1 / -1;
     white-space: normal;

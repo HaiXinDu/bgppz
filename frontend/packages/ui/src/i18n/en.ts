@@ -4,6 +4,15 @@
  * Must stay 100% key-aligned with ZH_TW_FULL in zh-tw.ts (verified by npm run check:i18n).
  */
 export const EN_PHRASES: Record<string, string> = {
+  "练习只计积分，钱包不变动": "Practice scores points only. Your balance stays the same.",
+  "分（不计蛙币）": "pts (no Frog Coins)",
+  "真人局": "Live game",
+  "正在同步牌桌信息...": "Syncing table details...",
+  "请先阅读并勾选《蛙币充值协议》": "Please read and check the Frog Coins Recharge Agreement first.",
+  "摊牌胜出！": "Showdown win!",
+  "庄家弃牌认负！": "Dealer folds!",
+  "抽水及封顶扣减": "Rake and payout cap adjustment",
+  "返还": "Return",
   "模拟预览": "Simulate draft",
   "分版本运行统计": "Version statistics",
   "历史版本": "Version history",
@@ -766,6 +775,9 @@ export const EN_PHRASES: Record<string, string> = {
   "超强王炸牌": "Rocket Hand",
   "充值/系统": "Recharge/System",
   "创建并邀请": "Create & Invite",
+  "斗地主好友房": "Dou Dizhu Rooms",
+  "输入 6 位房号": "Enter a 6-digit code",
+  "清除筛选": "Clear filters",
   "创建好友房": "Create Friend Room",
   "待审核申请": "Pending Requests",
   "单区上限为": "limit per spot is",

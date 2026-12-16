@@ -9,7 +9,7 @@ body {
   width: min(1540px, 100%);
   min-height: 100dvh;
   margin: 0 auto;
-  padding: 10px 16px calc(66px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px)));
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -170,11 +170,10 @@ body {
 @media (max-width: 860px) {
   .table-app {
     gap: 6px;
-    padding: 5px 6px calc(84px + env(safe-area-inset-bottom, 0px));
+    padding: 5px 6px var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px)));
   }
 }
 @media (max-width: 480px) {
-  .table-app { padding-bottom: calc(65px + env(safe-area-inset-bottom, 0px)); }
   .tbl-overlay { padding: 10px; }
   .tbl-modal { padding: 18px 14px; }
 }

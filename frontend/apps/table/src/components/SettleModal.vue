@@ -19,6 +19,7 @@ const props = defineProps<{
   isLandlord: boolean
   landlordWon: boolean
   baseScore: number
+  practice: boolean
   coin: number
   multiplier: number
   bombCount: number
@@ -134,12 +135,14 @@ onUnmounted(() => {
               {{ gameMode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式' }}
             </span>
             <span>底注 {{ baseScore }}</span>
-            <WzCoinBadge :value="coin" compact />
+            <span v-if="practice" class="practice">练习</span>
+            <WzCoinBadge v-else :value="coin" compact />
             <span class="mult">倍数 ×{{ multiplier }}</span>
             <span v-if="bombCount" class="bomb">炸弹 {{ bombCount }}</span>
             <span v-if="springTag" class="spring">{{ springTag }}</span>
           </div>
 
+          <p v-if="practice" class="practice-unit">分（不计蛙币）</p>
           <ul class="settle-list">
             <li
               v-for="(row, idx) in rows"
@@ -179,7 +182,7 @@ onUnmounted(() => {
   user-select: none;
   -webkit-user-select: none;
   touch-action: pan-y;
-  padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px)));
   transition: background 180ms ease, backdrop-filter 180ms ease;
 }
 
@@ -192,7 +195,7 @@ onUnmounted(() => {
 .settle-wrap {
   width: min(460px, 100%);
   min-width: 0;
-  max-height: calc(100dvh - 100px - env(safe-area-inset-bottom, 0px));
+  max-height: calc(100dvh - 28px - var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px))));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -365,6 +368,7 @@ onUnmounted(() => {
   font-weight: 700;
 }
 
+.practice-unit { margin: 6px 0; color: var(--text-secondary); font-size: 13px; }
 .settle-list {
   position: relative;
   z-index: 1;

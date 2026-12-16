@@ -385,7 +385,8 @@ onUnmounted(() => {
 <template>
   <main class="table-app">
     <TableHud
-      :room-code="view?.roomCode ?? ''"
+      v-if="view"
+      :room-code="view.roomCode"
       :connected="game.connected"
       :coin="game.coin"
       :practice="!!view?.practice"
@@ -414,6 +415,11 @@ onUnmounted(() => {
           'urgent-glow': myTurn && (phase === 'BIDDING' || phase === 'PLAYING') && remaining > 0 && remaining <= 4
         }"
       >
+        <div v-if="!view" class="syncing" role="status">
+          <span>正在同步牌桌信息...</span>
+          <button class="tbl-btn ghost" type="button" @click="leave">离开</button>
+        </div>
+        <template v-else>
         <Scenery />
         <TableEffects :effect="activeEffect" />
 
@@ -517,7 +523,7 @@ onUnmounted(() => {
 
         <CounterPanel :open="showCounter" :rows="counterRows" @close="showCounter = false" />
         <ChatPanel :open="showChat" @close="showChat = false" @say="say" />
-
+        </template>
       </section>
     </div>
 
@@ -532,6 +538,7 @@ onUnmounted(() => {
 
     <SettleModal
       :open="showResult"
+      :practice="!!view?.practice"
       :did-win="didWin"
       :is-landlord="isLandlord"
       :landlord-won="view?.winnerSeat === view?.landlordSeat"
@@ -563,6 +570,14 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.syncing {
+  grid-area: 1 / 1 / -1 / -1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+}
+
 .banner {
   padding: 9px 14px;
   border-radius: var(--radius-md);
@@ -711,7 +726,7 @@ onUnmounted(() => {
     border-radius: 11px;
   }
 }
-@media (max-width: 540px) and (max-height: 760px) {
+@media (max-width: 540px) and (max-height: 840px) {
   .arena { padding: 7px 9px; gap: 4px; grid-template-rows: auto auto minmax(106px, 1fr) auto auto auto; }
 }
 </style>

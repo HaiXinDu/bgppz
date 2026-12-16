@@ -433,6 +433,7 @@ onMounted(() => {
 
         <p v-if="formError" class="form-alert" role="alert">{{ formError }}</p>
 
+        <p v-if="!agreed" class="agreement-hint" role="status">请先阅读并勾选《蛙币充值协议》</p>
         <div class="modal-actions">
           <WzButton variant="ghost" :disabled="submitting" @click="closeApply">取消</WzButton>
           <WzButton variant="primary" :loading="submitting" :disabled="!agreed" @click="submitApply">
@@ -535,6 +536,7 @@ h1 { margin: 0; font-size: clamp(28px, 4vw, 38px); font-weight: 800; letter-spac
   height: 36px; padding: 0 10px; border-radius: var(--radius-sm);
   border: 1px solid var(--border-default); background: var(--bg-inset); color: var(--text-primary);
 }
+.agreement-hint { margin: 0; color: var(--accent-gold-hi); font-size: 13px; text-align: right; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
 
 @media (max-width: 560px) {

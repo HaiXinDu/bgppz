@@ -35,6 +35,13 @@ watch([isGameRoute, () => route.name, loggedIn], reportPresence)
 
 const formattedCoin = computed(() => (authState.user?.coin ?? 0).toLocaleString('zh-CN'))
 
+function goHome() {
+  closeAll()
+  activeSection.value = 'lobby'
+  lobbySearch.value = ''
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 function leave() {
   clearSession()
   menuOpen.value = false
@@ -107,7 +114,7 @@ onUnmounted(() => {
   <div class="shell" :class="{ 'shell--lobby': isLobby }">
     <header class="topbar">
       <div class="topbar__inner">
-        <router-link class="brand" to="/" aria-label="拾光牌桌首页" @click="activeSection = 'lobby'">
+        <router-link class="brand" to="/" aria-label="拾光牌桌首页" @click="goHome">
           <span class="brand__logo" aria-hidden="true"></span>
           <span class="brand__text">
             <strong>拾光牌桌</strong>
@@ -205,6 +212,7 @@ onUnmounted(() => {
             </svg>
             <input
               id="searchInput"
+              aria-label="搜索游戏 / 编码"
               :value="lobbySearch"
               type="search"
               placeholder="搜索游戏 / 编码"
@@ -513,7 +521,7 @@ onUnmounted(() => {
 }
 
 .search input::placeholder {
-  color: #6d8077;
+  color: #97b5ad;
 }
 
 .wallet {
@@ -839,12 +847,12 @@ onUnmounted(() => {
   width: min(1180px, 100%);
   flex: 1;
   margin: 0 auto;
-  padding: 0 24px calc(78px + env(safe-area-inset-bottom, 0px));
+  padding: 0 24px calc(var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px))) + 12px);
 }
 
 .shell-main--lobby {
   width: 100%;
-  padding: 0 0 calc(64px + env(safe-area-inset-bottom, 0px));
+  padding: 0 0 calc(var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px))) + 12px);
 }
 
 /* Shared Auth Form Controls */
@@ -924,6 +932,11 @@ onUnmounted(() => {
   }
 }
 
+@media (max-width: 1460px) {
+  .shell--lobby:lang(en) .nav { display: none; }
+  .shell--lobby:lang(en) .burger { display: grid; }
+}
+
 @media (max-width: 1200px) {
   .nav {
     display: none;
@@ -931,10 +944,14 @@ onUnmounted(() => {
   .burger {
     display: grid;
   }
+}
+@media (max-width: 1460px) {
   .mobile-panel {
     position: sticky;
     top: 64px;
     z-index: 45;
+    max-height: calc(100dvh - 160px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1022,13 +1039,45 @@ onUnmounted(() => {
   .shell-main:not(.shell-main--lobby) {
     padding-left: 16px;
     padding-right: 16px;
-    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--wz-compliance-h, calc(88px + env(safe-area-inset-bottom, 0px))) + 12px);
   }
+}
+@media (min-width: 1201px) and (max-width: 1320px) {
+  .shell--lobby .topbar__inner { gap: 14px; }
+  .shell--lobby .topbar__right { gap: 8px; }
+  .shell--lobby .avatar-chip .user-name { display: none; }
+}
+@media (max-width: 1020px) {
+  .shell--lobby .topbar__inner { gap: 12px; }
+  .shell--lobby .topbar__right { gap: 8px; }
+  .shell--lobby .avatar-chip .user-name, .shell--lobby .wallet__unit { display: none; }
+  .shell--lobby .wallet > .wz-btn { display: none; }
+  .shell--lobby .wallet { padding-right: 10px; }
+}
+@media (min-width: 721px) and (max-width: 930px) {
+  .shell--lobby .brand__text { display: none; }
 }
 @media (max-width: 640px) {
   .brand__text {
     display: none;
   }
+}
+@media (max-width: 720px) {
+  .shell--lobby .topbar__inner { height: 56px; gap: 6px; padding-inline: 12px; }
+  .shell--lobby .brand { gap: 6px; }
+  .shell--lobby .brand__text { display: block; }
+  .shell--lobby .brand__text strong { font-size: 17px; letter-spacing: 1px; }
+  .shell--lobby .topbar__right { gap: 6px; }
+  .shell--lobby .auth-nav-btn { padding-inline: 9px; }
+  .shell--lobby .mobile-panel { top: 56px; }
+  .shell--lobby:lang(en) .brand__text { display: none; }
+  .shell--lobby .wallet__num { max-width: 18vw; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 430px) {
+  .shell--lobby .wallet { display: none; }
+}
+@media (max-width: 380px) {
+  .shell--lobby:lang(en) .auth-nav-btn.wz-btn--gold { display: none; }
 }
 @media (max-width: 360px) {
   .topbar__inner {
