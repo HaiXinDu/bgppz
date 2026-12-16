@@ -62,8 +62,9 @@ export async function afterLogin(router: Router, redirect: unknown): Promise<voi
 /**
  * 牌桌 URL 只带 30 秒有效、只能兑换一次的 handoff code，不再携带 JWT。
  */
-export async function openTableWithHandoff(tableId?: number): Promise<void> {
-  const data = await http<{ code: string }>('/api/auth/handoff', { method: 'POST' })
+export async function openTableWithHandoff(tableId?: number, signal?: AbortSignal): Promise<void> {
+  const data = await http<{ code: string }>('/api/auth/handoff', { method: 'POST', signal })
+  if (signal?.aborted) return
   const url = new URL(TABLE_ORIGIN)
   if (tableId && tableId > 0) {
     url.searchParams.set('tableId', String(tableId))

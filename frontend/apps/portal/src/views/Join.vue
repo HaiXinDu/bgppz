@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { WzButton, WzIcon } from '@wz/ui'
 import { ApiError, http } from '../lib/http'
@@ -20,7 +20,18 @@ const code = computed(() =>
   String(Array.isArray(route.query.code) ? route.query.code[0] : route.query.code ?? '').trim()
 )
 
+let pending: AbortController | undefined
+
+function cancelJoin() {
+  pending?.abort()
+  pending = undefined
+  joining.value = false
+}
+
+onBeforeUnmount(cancelJoin)
+
 async function tryJoin(roomCode: string) {
+  cancelJoin()
   error.value = ''
   if (!/^\d{6}$/.test(roomCode)) {
     error.value = '邀请链接无效，请向房主确认 6 位房号'
@@ -30,14 +41,20 @@ async function tryJoin(roomCode: string) {
     await router.replace({ path: '/login', query: { redirect: `/join?code=${roomCode}` } })
     return
   }
+  pending = new AbortController()
+  const { signal } = pending
   joining.value = true
   try {
-    const joined = await http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode } })
-    await openTableWithHandoff(joined.tableId)
+    const joined = await http<JoinResponse>('/api/tables/join-by-code', { body: { roomCode }, signal })
+    if (!signal.aborted) await openTableWithHandoff(joined.tableId, signal)
   } catch (e) {
+    if (signal.aborted) return
     error.value = e instanceof ApiError ? e.message : '加入牌桌失败，请稍后重试'
   } finally {
-    joining.value = false
+    if (!signal.aborted) {
+      joining.value = false
+      pending = undefined
+    }
   }
 }
 
