@@ -64,7 +64,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prod
       SERVER_PORT: 8081
-      DB_URL: ${DB_URL:-jdbc:mysql://mysql:3306/wz_platform?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true}
+      DB_URL: ${DB_URL:-jdbc:mysql://mysql:3306/${DB_NAME:-wz_platform}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true}
       DB_USERNAME: ${DB_USERNAME:-wz}
       DB_PASSWORD: ${DB_PASSWORD:-}
       REDIS_HOST: redis
