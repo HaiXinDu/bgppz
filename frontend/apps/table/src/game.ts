@@ -1,3 +1,4 @@
+import { appBaseUrl } from '@wz/ui/appBase'
 import { reactive } from 'vue'
 import { Client, type StompSubscription } from '@stomp/stompjs'
 
@@ -70,10 +71,7 @@ interface JoinResponse {
   gameMode?: 'CLASSIC' | 'NO_SHUFFLE'
 }
 
-const PORTAL_ORIGIN = new URL(
-  (import.meta.env.VITE_PORTAL_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5173',
-  window.location.origin
-).href.replace(/\/$/, '')
+const PORTAL_BASE = appBaseUrl('portal', import.meta.env.VITE_PORTAL_ORIGIN, window.location.origin, import.meta.env.DEV)
 const WS_ORIGIN =
   (import.meta.env.VITE_WS_ORIGIN as string | undefined)
   ?? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
@@ -132,7 +130,7 @@ let nickname = localStorage.getItem('wz_nickname') ?? ''
 
 export function redirectToLogin(): void {
   const back = location.href
-  window.location.href = `${PORTAL_ORIGIN}/#/login?redirect=${encodeURIComponent(back)}`
+  window.location.href = `${PORTAL_BASE}#/login?redirect=${encodeURIComponent(back)}`
 }
 
 function tokenExpired(value: string): boolean {
@@ -697,13 +695,13 @@ export function leaveTable(): void {
   clearTable()
   window.setTimeout(() => {
     disconnect()
-    window.location.href = PORTAL_ORIGIN
+    window.location.href = PORTAL_BASE
   }, 150)
 }
 
 export function inviteLink(): string {
   const code = game.view?.roomCode
-  return code ? `${PORTAL_ORIGIN}/#/join?code=${encodeURIComponent(code)}` : PORTAL_ORIGIN
+  return code ? `${PORTAL_BASE}#/join?code=${encodeURIComponent(code)}` : PORTAL_BASE
 }
 
 export function isMyTurn(): boolean {

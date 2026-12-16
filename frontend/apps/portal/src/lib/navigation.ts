@@ -1,10 +1,8 @@
+import { appBaseUrl } from '@wz/ui/appBase'
 import type { Router } from 'vue-router'
 import { http } from './http'
 
-export const TABLE_ORIGIN = new URL(
-  (import.meta.env.VITE_TABLE_ORIGIN as string | undefined) ?? 'http://127.0.0.1:5174/table/',
-  window.location.origin
-).href
+export const TABLE_ORIGIN = appBaseUrl('table', import.meta.env.VITE_TABLE_ORIGIN, window.location.origin, import.meta.env.DEV)
 
 function isAllowedTableUrl(url: URL): boolean {
   const configured = new URL(TABLE_ORIGIN)
