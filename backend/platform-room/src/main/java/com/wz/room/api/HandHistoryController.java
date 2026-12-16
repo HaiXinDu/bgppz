@@ -3,6 +3,7 @@ package com.wz.room.api;
 import com.wz.common.api.ApiResult;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.hand.GameMode;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,7 +34,7 @@ public class HandHistoryController {
         long userId = requireUserId(request);
         int size = Math.min(50, Math.max(1, limit));
         String sql = """
-                SELECT gh.id AS hand_id, gh.table_id, gh.base_score, gh.multiplier,
+                SELECT gh.id AS hand_id, gh.table_id, gh.game_mode, gh.base_score, gh.multiplier,
                        gh.landlord_seat, gh.started_at, gh.ended_at,
                        gs.seat_no, gs.won, gs.final_score
                 FROM game_session gs
@@ -46,9 +47,11 @@ public class HandHistoryController {
             int seat = rs.getInt("seat_no");
             int landlord = rs.getInt("landlord_seat");
             Object won = rs.getObject("won");
+            String gameMode = GameMode.parseOrDefault(rs.getString("game_mode")).name();
             return new HandHistoryView(
                     rs.getLong("hand_id"),
                     rs.getLong("table_id"),
+                    gameMode,
                     rs.getInt("base_score"),
                     rs.getInt("multiplier"),
                     landlord,
@@ -74,7 +77,7 @@ public class HandHistoryController {
         return timestamp == null ? null : timestamp.toLocalDateTime().toString();
     }
 
-    public record HandHistoryView(long handId, long tableId, int baseScore, int multiplier,
+    public record HandHistoryView(long handId, long tableId, String gameMode, int baseScore, int multiplier,
                                   int landlordSeat, int seat, boolean won, Integer finalScore,
                                   String role, String startedAt, String endedAt) {
     }

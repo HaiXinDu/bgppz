@@ -4,6 +4,7 @@ import com.wz.ai.winrate.WinRateTable;
 import com.wz.ai.winrate.WinRateTableLoader;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.card.Deck;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.deal.policy.DealPolicy;
 import com.wz.deal.policy.DealPolicyResolver;
 import com.wz.deal.policy.KillSwitch;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -285,5 +287,123 @@ class DealPipelineTest {
         assertThat(failure.get()).isNull();
         assertThat(completed.get()).isEqualTo(threads * perThread);
         assertThat(costMillis).isLessThan(30_000L);
+    }
+
+    @Test
+    @DisplayName("不洗牌模式：54张牌完整、确定性可复现、且与经典模式不同")
+    void noShuffleIntegrityDeterminismAndDifference() {
+        DealPipeline pipeline = pipeline();
+        String serverSeed = CommitReveal.newServerSeed();
+
+        DealResult noShuffle1 = pipeline.deal(DealRequest.plain(9001L, 1, serverSeed, GameMode.NO_SHUFFLE));
+        DealResult noShuffle2 = pipeline.deal(DealRequest.plain(9001L, 1, serverSeed, GameMode.NO_SHUFFLE));
+        DealResult classic = pipeline.deal(DealRequest.plain(9001L, 1, serverSeed, GameMode.CLASSIC));
+
+        assertThat(noShuffle1.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        assertThat(noShuffle1.hands()).hasSize(3);
+        noShuffle1.hands().forEach(hand -> assertThat(hand).hasSize(17));
+        assertThat(noShuffle1.bottom()).hasSize(3);
+        assertThat(allCodes(noShuffle1)).isEqualTo(Deck.full().stream().map(Card::code).sorted().toList());
+
+        assertThat(layout(noShuffle1)).isEqualTo(layout(noShuffle2));
+        assertThat(layout(noShuffle1)).isNotEqualTo(layout(classic));
+    }
+
+    @Test
+    @DisplayName("不洗牌模式：命中置换策略后按 NO_SHUFFLE 复盘完全一致")
+    void noShuffleReplayWithPolicySwaps() {
+        DealPipeline pipeline = pipeline();
+        DealPolicy policy = new DealPolicy(11L, "不洗牌复盘", "ddzz", "USER", "9011",
+                0.60, 0.78, 6, 20, 1, 1000, 10, true);
+
+        DealResult original = pipeline.deal(new DealRequest(
+                9002L, 3, CommitReveal.newServerSeed(), policy, 0, GameMode.NO_SHUFFLE));
+        DealResult replayed = pipeline.replay(
+                original.tableId(), original.roundNo(), original.serverSeed(),
+                original.swaps(), GameMode.NO_SHUFFLE);
+
+        assertThat(replayed.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        assertThat(layout(replayed)).isEqualTo(layout(original));
+        assertThat(allCodes(replayed)).isEqualTo(Deck.full().stream().map(Card::code).sorted().toList());
+    }
+
+    @Test
+    @DisplayName("不洗牌模式：500 局统计平均炸弹数显著高于经典模式 2 倍以上")
+    void noShuffleProducesMoreThanDoubleBombs() {
+        DealPipeline pipeline = pipeline();
+        int rounds = 500;
+        long classicBombs = 0;
+        long noShuffleBombs = 0;
+
+        for (int i = 1; i <= rounds; i++) {
+            String seed = CommitReveal.deckSeed("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    70000L, i) != null
+                    ? java.util.HexFormat.of().formatHex(
+                            CommitReveal.deckSeed("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                                    70000L, i))
+                    : CommitReveal.newServerSeed();
+            DealResult c = pipeline.deal(DealRequest.plain(70000L, i, seed, GameMode.CLASSIC));
+            DealResult n = pipeline.deal(DealRequest.plain(70000L, i, seed, GameMode.NO_SHUFFLE));
+            classicBombs += countBombs(c);
+            noShuffleBombs += countBombs(n);
+        }
+
+        double classicAvg = (double) classicBombs / rounds;
+        double noShuffleAvg = (double) noShuffleBombs / rounds;
+        System.out.printf("500-hand bomb stats: CLASSIC=%.3f (%d), NO_SHUFFLE=%.3f (%d)%n",
+                classicAvg, classicBombs, noShuffleAvg, noShuffleBombs);
+        assertThat(noShuffleAvg).isGreaterThan(classicAvg * 2.0);
+    }
+
+    @Test
+    @DisplayName("不洗牌模式：Golden Vector 确定性校验与输出")
+    void noShuffleGoldenVector() {
+        DealPipeline pipeline = pipeline();
+        String seed = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        DealResult deal = pipeline.deal(DealRequest.plain(100001L, 1, seed, GameMode.NO_SHUFFLE));
+        DealResult replayed = pipeline.replay(100001L, 1, seed, List.of(), GameMode.NO_SHUFFLE);
+
+        List<List<String>> sortedHands = new ArrayList<>();
+        for (List<Card> hand : deal.hands()) {
+            sortedHands.add(hand.stream().sorted(Comparator.naturalOrder()).map(Card::code).toList());
+        }
+        List<String> sortedBottom = deal.bottom().stream()
+                .sorted(Comparator.naturalOrder())
+                .map(Card::code)
+                .toList();
+
+        assertThat(layout(replayed)).containsExactly(
+                sortedHands.get(0), sortedHands.get(1), sortedHands.get(2), sortedBottom);
+        assertThat(sortedHands.get(0)).containsExactly(
+                "C4", "H4", "S4", "C5", "D5", "H5", "S5", "D6", "H6", "S6", "D7", "C8", "D9", "CK", "S2", "JB", "JR");
+        assertThat(sortedHands.get(1)).containsExactly(
+                "D4", "C6", "C7", "H7", "S7", "S8", "H10", "CJ", "DJ", "SJ", "CQ", "SQ", "DK", "HK", "SK", "CA", "SA");
+        assertThat(sortedHands.get(2)).containsExactly(
+                "C3", "D3", "H3", "S3", "D8", "C9", "H9", "S9", "D10", "S10", "HJ", "DQ", "DA", "HA", "C2", "D2", "H2");
+        assertThat(sortedBottom).containsExactly("H8", "C10", "HQ");
+
+        System.out.println("GOLDEN_VECTOR_HAND_0=" + sortedHands.get(0));
+        System.out.println("GOLDEN_VECTOR_HAND_1=" + sortedHands.get(1));
+        System.out.println("GOLDEN_VECTOR_HAND_2=" + sortedHands.get(2));
+        System.out.println("GOLDEN_VECTOR_BOTTOM=" + sortedBottom);
+    }
+
+    private static int countBombs(DealResult result) {
+        int bombs = 0;
+        for (List<Card> hand : result.hands()) {
+            int[] rankCounts = new int[Card.RANK_BIG_JOKER + 1];
+            for (Card card : hand) {
+                rankCounts[card.rank()]++;
+            }
+            for (int r = Card.CHAIN_MIN_RANK; r <= Card.RANK_TWO; r++) {
+                if (rankCounts[r] == 4) {
+                    bombs++;
+                }
+            }
+            if (rankCounts[Card.RANK_SMALL_JOKER] == 1 && rankCounts[Card.RANK_BIG_JOKER] == 1) {
+                bombs++;
+            }
+        }
+        return bombs;
     }
 }

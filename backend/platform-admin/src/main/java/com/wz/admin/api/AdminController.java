@@ -17,6 +17,7 @@ import com.wz.admin.repo.HandAdminRepository;
 import com.wz.admin.repo.PolicyRepository;
 import com.wz.auth.repo.UserRepository;
 import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.room.config.RoomConfig;
 import com.wz.score.game.GameCodes;
 import jakarta.servlet.http.HttpServletRequest;
@@ -207,12 +208,13 @@ public class AdminController {
             throw new BizException(ErrorCode.BAD_REQUEST, "对局 ID 必须是数字");
         }
         List<Map<String, Object>> hands = jdbcTemplate.queryForList(
-                "SELECT table_id, round_no, status, landlord_seat FROM game_hand WHERE id = ?", handId);
+                "SELECT table_id, round_no, game_mode, status, landlord_seat FROM game_hand WHERE id = ?", handId);
         if (hands.isEmpty()) {
             throw new BizException(ErrorCode.NOT_FOUND, "对局不存在");
         }
         long tableId = ((Number) hands.get(0).get("table_id")).longValue();
         int roundNo = ((Number) hands.get(0).get("round_no")).intValue();
+        GameMode mode = GameMode.parseOrDefault((String) hands.get(0).get("game_mode"));
         String handStatus = String.valueOf(hands.get(0).get("status"));
         Object landlordValue = hands.get(0).get("landlord_seat");
 
@@ -235,12 +237,13 @@ public class AdminController {
             throw new BizException(ErrorCode.INTERNAL, "置换日志解析失败");
         }
 
-        DealResult result = dealPipeline.replay(tableId, roundNo, seed, swaps);
+        DealResult result = dealPipeline.replay(tableId, roundNo, seed, swaps, mode);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("handId", handId);
         body.put("landlordSeat", landlordValue == null ? -1 : ((Number) landlordValue).intValue());
         body.put("tableId", tableId);
         body.put("roundNo", roundNo);
+        body.put("gameMode", mode.name());
         body.put("status", handStatus);
         body.put("seed", seed);
         body.put("commit", result.serverSeedCommit());

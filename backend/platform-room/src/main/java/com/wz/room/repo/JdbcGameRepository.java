@@ -43,9 +43,9 @@ public class JdbcGameRepository implements GameRepository {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
 
         jdbcTemplate.update(
-                "INSERT INTO game_hand (id, table_id, round_no, status, base_score, multiplier, started_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                handId, tableId, roundNo, "DEALING", baseScore, 1, now);
+                "INSERT INTO game_hand (id, table_id, round_no, game_mode, status, base_score, multiplier, started_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                handId, tableId, roundNo, deal.gameMode().name(), "DEALING", baseScore, 1, now);
 
         String swapJson = toJson(deal.swaps());
         boolean synthetic = policyId != null && !deal.swaps().isEmpty();

@@ -35,6 +35,10 @@ const emit = defineEmits<{
       </div>
 
       <ul class="verify-checks">
+        <li class="pass">
+          <span>发牌模式</span>
+          <em>{{ report.gameMode === 'NO_SHUFFLE' ? '不洗牌模式 · 聚簇切块洗牌' : '经典模式 · 标准 Fisher-Yates 洗牌' }}</em>
+        </li>
         <li :class="{ pass: report.commitValid }">
           <span>SHA-256 种子承诺校验</span>
           <em>

@@ -16,6 +16,10 @@ export function formatNumber(value: number | null | undefined): string {
   return value.toLocaleString('zh-CN')
 }
 
+export function ddzzModeLabel(mode?: string | null): string {
+  return mode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式'
+}
+
 export function statusLabel(status?: string | null): string {
   switch (status) {
     case 'ACTIVE': return '正常'

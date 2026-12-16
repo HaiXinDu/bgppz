@@ -2,6 +2,7 @@
 import BrushTitle from './BrushTitle.vue'
 import { onUnmounted, ref, watch } from 'vue'
 import { WzCoinBadge } from '@wz/ui'
+import type { DdzzGameMode } from '../verifyDeal'
 
 export interface SettleRow {
   seat: number
@@ -22,6 +23,7 @@ const props = defineProps<{
   multiplier: number
   bombCount: number
   springTag: string
+  gameMode?: DdzzGameMode
   hasServerSeed: boolean
   rows: SettleRow[]
 }>()
@@ -128,6 +130,9 @@ onUnmounted(() => {
           </p>
 
           <div class="settle-chips tabular">
+            <span :class="gameMode === 'NO_SHUFFLE' ? 'mode-no-shuffle' : 'mode-classic'">
+              {{ gameMode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式' }}
+            </span>
             <span>底注 {{ baseScore }}</span>
             <WzCoinBadge :value="coin" compact />
             <span class="mult">倍数 ×{{ multiplier }}</span>
@@ -345,6 +350,18 @@ onUnmounted(() => {
 .settle-chips > span.spring {
   border-color: rgba(255, 178, 212, 0.55);
   color: #ffd1e3;
+  font-weight: 700;
+}
+
+.settle-chips > span.mode-classic {
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+
+.settle-chips > span.mode-no-shuffle {
+  border-color: rgba(245, 196, 105, 0.55);
+  background: linear-gradient(135deg, rgba(214, 72, 62, 0.28), rgba(245, 196, 105, 0.2));
+  color: #ffe3a3;
   font-weight: 700;
 }
 

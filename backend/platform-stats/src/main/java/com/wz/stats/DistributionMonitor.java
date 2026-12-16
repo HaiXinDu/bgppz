@@ -57,36 +57,44 @@ public class DistributionMonitor {
 
     public int run() {
         Timestamp since = Timestamp.valueOf(LocalDateTime.now().minusDays(WINDOW_DAYS));
-
-        List<Double> global = jdbcTemplate.queryForList(
-                "SELECT expected_winrate FROM game_session "
-                        + "WHERE expected_winrate IS NOT NULL AND is_synthetic = 0 AND user_id > 0 AND started_at >= ? "
-                        + "ORDER BY id DESC LIMIT " + GLOBAL_SAMPLE_CAP,
-                Double.class, since);
-        if (global.size() < MIN_SAMPLES * 2) {
-            log.debug("全局样本不足（{}），跳过分布监控", global.size());
-            return 0;
-        }
-        double[] baseline = global.stream().mapToDouble(Double::doubleValue).toArray();
-
-        List<Long> users = jdbcTemplate.queryForList(
-                "SELECT user_id FROM game_session "
-                        + "WHERE expected_winrate IS NOT NULL AND user_id > 0 AND started_at >= ? "
-                        + "GROUP BY user_id HAVING COUNT(*) >= ?",
-                Long.class, since, MIN_SAMPLES);
-
         int alerts = 0;
-        for (Long userId : users) {
-            List<Double> samples = jdbcTemplate.queryForList(
-                    "SELECT expected_winrate FROM game_session "
-                            + "WHERE user_id = ? AND expected_winrate IS NOT NULL AND started_at >= ?",
-                    Double.class, userId, since);
-            double[] values = samples.stream().mapToDouble(Double::doubleValue).toArray();
-            double d = KsStatistics.statistic(values, baseline);
-            double p = KsStatistics.pValue(d, values.length, baseline.length);
-            if (p < ALERT_P) {
-                saveAlert(userId, values.length, d, p, since);
-                alerts++;
+
+        for (String mode : List.of("CLASSIC", "NO_SHUFFLE")) {
+            List<Double> global = jdbcTemplate.queryForList(
+                    "SELECT s.expected_winrate FROM game_session s "
+                            + "JOIN game_hand h ON h.id = s.hand_id "
+                            + "WHERE h.game_mode = ? AND s.expected_winrate IS NOT NULL "
+                            + "AND s.is_synthetic = 0 AND s.user_id > 0 AND s.started_at >= ? "
+                            + "ORDER BY s.id DESC LIMIT " + GLOBAL_SAMPLE_CAP,
+                    Double.class, mode, since);
+            if (global.size() < MIN_SAMPLES * 2) {
+                log.debug("模式 {} 全局样本不足（{}），跳过分布监控", mode, global.size());
+                continue;
+            }
+            double[] baseline = global.stream().mapToDouble(Double::doubleValue).toArray();
+
+            List<Long> users = jdbcTemplate.queryForList(
+                    "SELECT s.user_id FROM game_session s "
+                            + "JOIN game_hand h ON h.id = s.hand_id "
+                            + "WHERE h.game_mode = ? AND s.expected_winrate IS NOT NULL "
+                            + "AND s.user_id > 0 AND s.started_at >= ? "
+                            + "GROUP BY s.user_id HAVING COUNT(*) >= ?",
+                    Long.class, mode, since, MIN_SAMPLES);
+
+            for (Long userId : users) {
+                List<Double> samples = jdbcTemplate.queryForList(
+                        "SELECT s.expected_winrate FROM game_session s "
+                                + "JOIN game_hand h ON h.id = s.hand_id "
+                                + "WHERE h.game_mode = ? AND s.user_id = ? "
+                                + "AND s.expected_winrate IS NOT NULL AND s.started_at >= ?",
+                        Double.class, mode, userId, since);
+                double[] values = samples.stream().mapToDouble(Double::doubleValue).toArray();
+                double d = KsStatistics.statistic(values, baseline);
+                double p = KsStatistics.pValue(d, values.length, baseline.length);
+                if (p < ALERT_P) {
+                    saveAlert(userId, values.length, d, p, since);
+                    alerts++;
+                }
             }
         }
         return alerts;

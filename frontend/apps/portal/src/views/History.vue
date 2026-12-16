@@ -7,6 +7,7 @@ import { ApiError, http } from '../lib/http'
 interface HandHistory {
   handId: number
   tableId: number
+  gameMode?: 'CLASSIC' | 'NO_SHUFFLE'
   baseScore: number
   multiplier: number
   landlordSeat: number
@@ -119,6 +120,7 @@ interface LedgerEntry {
 
 type Mode = 'ddzz' | 'slot' | 'lottery' | 'roulette' | 'mahjong' | 'blackjack' | 'baccarat' | 'holdem' | 'ledger'
 type Filter = 'ALL' | 'LANDLORD' | 'FARMER'
+type ModeFilter = 'ALL' | 'CLASSIC' | 'NO_SHUFFLE'
 type LedgerFilter = 'ALL' | 'ddzz' | 'slot' | 'lottery' | 'roulette' | 'mahjong' | 'blackjack' | 'baccarat' | 'holdem' | 'platform'
 
 const mode = ref<Mode>('ddzz')
@@ -135,6 +137,7 @@ const walletBalance = ref<number | null>(null)
 const loading = ref(true)
 const error = ref('')
 const filter = ref<Filter>('ALL')
+const modeFilter = ref<ModeFilter>('ALL')
 const ledgerFilter = ref<LedgerFilter>('ALL')
 
 const modes: { key: Mode; label: string }[] = [
@@ -149,10 +152,14 @@ const modes: { key: Mode; label: string }[] = [
   { key: 'ledger', label: '蛙币流水' }
 ]
 
-const filtered = computed(() => {
-  if (filter.value === 'ALL') return rows.value
-  return rows.value.filter((row) => row.role === filter.value)
-})
+const filtered = computed(() =>
+  rows.value.filter((row) => {
+    const roleMatch = filter.value === 'ALL' || row.role === filter.value
+    const rowMode = row.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'
+    const modeMatch = modeFilter.value === 'ALL' || rowMode === modeFilter.value
+    return roleMatch && modeMatch
+  })
+)
 
 const filteredLedger = computed(() => {
   if (ledgerFilter.value === 'ALL') return ledgerRows.value
@@ -208,6 +215,12 @@ const filters: { key: Filter; label: string }[] = [
   { key: 'ALL', label: '全部' },
   { key: 'LANDLORD', label: '地主' },
   { key: 'FARMER', label: '农民' }
+]
+
+const modeFilters: { key: ModeFilter; label: string }[] = [
+  { key: 'ALL', label: '全部模式' },
+  { key: 'CLASSIC', label: '经典模式' },
+  { key: 'NO_SHUFFLE', label: '不洗牌模式' }
 ]
 
 const ledgerFilters: { key: LedgerFilter; label: string }[] = [
@@ -307,6 +320,10 @@ function roleLabel(row: HandHistory) {
   return row.role === 'LANDLORD' ? '地主' : '农民'
 }
 
+function ddzzModeLabel(row: HandHistory) {
+  return row.gameMode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式'
+}
+
 function formatDate(value: string | null) {
   if (!value) return '—'
   const date = new Date(value)
@@ -375,18 +392,34 @@ onMounted(load)
       </div>
 
       <div class="toolbar">
-        <div class="tabs" role="tablist" aria-label="战绩筛选">
-          <button
-            v-for="item in filters"
-            :key="item.key"
-            type="button"
-            role="tab"
-            :aria-selected="filter === item.key"
-            :class="{ active: filter === item.key }"
-            @click="filter = item.key"
-          >
-            {{ item.label }}
-          </button>
+        <div class="toolbar-filters">
+          <div class="tabs" role="tablist" aria-label="战绩筛选">
+            <button
+              v-for="item in filters"
+              :key="item.key"
+              type="button"
+              role="tab"
+              :aria-selected="filter === item.key"
+              :class="{ active: filter === item.key }"
+              @click="filter = item.key"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <div class="tabs" role="tablist" aria-label="玩法模式筛选">
+            <button
+              v-for="item in modeFilters"
+              :key="item.key"
+              type="button"
+              role="tab"
+              :aria-selected="modeFilter === item.key"
+              :class="{ active: modeFilter === item.key }"
+              @click="modeFilter = item.key"
+            >
+              {{ item.label }}
+            </button>
+          </div>
         </div>
         <button class="refresh" type="button" :disabled="loading" @click="load">
           <WzIcon name="refresh" :size="13" />
@@ -401,8 +434,9 @@ onMounted(load)
         :title="rows.length ? '该筛选下暂无记录' : '还没有已结算的斗地主牌局'"
       />
       <ul v-else class="list">
-        <li v-for="row in filtered" :key="row.handId">
+        <li v-for="row in filtered" :key="row.handId" class="ddzz-row">
           <span class="date tabular">{{ formatDate(row.endedAt ?? row.startedAt) }}</span>
+          <span class="mode-tag" :class="{ 'no-shuffle': row.gameMode === 'NO_SHUFFLE' }">{{ ddzzModeLabel(row) }}</span>
           <span class="role-tag" :class="{ landlord: row.role === 'LANDLORD' }">{{ roleLabel(row) }}</span>
           <span class="result" :class="{ win: row.won }">{{ row.won ? '胜' : '负' }}</span>
           <span class="meta tabular">底分 {{ row.baseScore }} · 倍数 ×{{ row.multiplier }}</span>
@@ -822,6 +856,20 @@ h1 {
   margin: 18px 0 10px;
   color: var(--text-secondary);
   font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
 }
 
 .tabs {
@@ -893,6 +941,10 @@ h1 {
   font-size: 12.5px;
 }
 
+.list li.ddzz-row {
+  grid-template-columns: 92px auto 64px 42px minmax(0, 1fr) auto;
+}
+
 .list li.ledger-row {
   grid-template-columns: 92px 72px minmax(0, 1fr) auto;
 }
@@ -920,6 +972,24 @@ h1 {
 .role-tag.landlord {
   border-color: var(--border-gold);
   background: rgba(245, 196, 105, 0.12);
+  color: var(--accent-gold-hi);
+}
+
+.mode-tag {
+  justify-self: start;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mode-tag.no-shuffle {
+  border-color: rgba(245, 196, 105, 0.45);
+  background: linear-gradient(90deg, rgba(245, 196, 105, 0.16), rgba(229, 72, 77, 0.12));
   color: var(--accent-gold-hi);
 }
 
@@ -969,6 +1039,9 @@ h1 {
   .list li,
   .list li.ledger-row {
     grid-template-columns: 82px auto 1fr auto;
+  }
+  .list li.ddzz-row {
+    grid-template-columns: 82px auto auto 1fr auto;
   }
   .list li .meta {
     grid-column: 1 / -1;

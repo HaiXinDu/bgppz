@@ -1,6 +1,7 @@
 package com.wz.room.service;
 
 import com.wz.ai.bot.BotLevel;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.room.model.Table;
 import org.springframework.stereotype.Component;
 
@@ -27,21 +28,26 @@ public class TableRegistry {
     private final Map<Long, Table> tables = new ConcurrentHashMap<>();
 
     public synchronized Table create(int baseScore) {
-        return create(baseScore, false, BotLevel.NORMAL, false);
+        return create(baseScore, false, BotLevel.NORMAL, false, GameMode.CLASSIC);
     }
 
     public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel) {
-        return create(baseScore, matchable, botLevel, false);
+        return create(baseScore, matchable, botLevel, false, GameMode.CLASSIC);
     }
 
     public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel, boolean practice) {
+        return create(baseScore, matchable, botLevel, practice, GameMode.CLASSIC);
+    }
+
+    public synchronized Table create(int baseScore, boolean matchable, BotLevel botLevel,
+                                     boolean practice, GameMode gameMode) {
         if (tables.size() >= MAX_ACTIVE_TABLES) {
             throw new com.wz.common.exception.BizException(
                     com.wz.common.api.ErrorCode.ILLEGAL_STATE, "当前在线牌桌数量已达上限，请稍后再试");
         }
         long id = nextId();
         String roomCode = nextRoomCode();
-        Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel, practice);
+        Table table = new Table(id, roomCode, baseScore, 3, matchable, botLevel, practice, gameMode);
         tables.put(id, table);
         return table;
     }

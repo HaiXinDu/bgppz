@@ -302,6 +302,7 @@ async function copyVerifyParams() {
     {
       tableId: current.tableId,
       roundNo: current.roundNo ?? 1,
+      gameMode: current.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC',
       seedCommit: current.seedCommit,
       serverSeed: current.serverSeed,
       swaps: current.swaps ?? []
@@ -387,6 +388,7 @@ onUnmounted(() => {
       :connected="game.connected"
       :coin="game.coin"
       :practice="!!view?.practice"
+      :game-mode="view?.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'"
       :phase="phase"
       :result-hidden="resultHidden"
       :has-server-seed="!!view?.serverSeed"
@@ -537,6 +539,7 @@ onUnmounted(() => {
       :multiplier="multiplier"
       :bomb-count="bombCount"
       :spring-tag="springTag"
+      :game-mode="view?.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'"
       :has-server-seed="!!view?.serverSeed"
       :rows="settleRows"
       @ready="toggleReady"

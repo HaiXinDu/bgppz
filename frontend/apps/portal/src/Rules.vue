@@ -9,8 +9,8 @@ const steps = [
     text: '同时用 HMAC-SHA256(serverSeed, tableId + ":" + roundNo) 派生该局牌堆种子，不同局之间无法互相推算。'
   },
   {
-    title: '确定性洗牌',
-    text: '用牌堆种子驱动 Fisher-Yates 洗牌，随机数来自 SHA-256 计数器模式并做拒绝采样，杜绝取模偏差。'
+    title: '确定性洗牌（双模式）',
+    text: '用牌堆种子驱动 SHA-256 计数器模式并做拒绝采样的随机源，杜绝取模偏差。经典模式（CLASSIC）执行标准 Fisher-Yates 洗牌；不洗牌模式（NO_SHUFFLE）执行聚簇切块洗牌（按点数聚簇并打乱同点花色 → 4~6 张切块洗牌 → 环形随机切牌 → 10 次轻度交换），牌型更集中、节奏更爽快，同样完全由 deckSeed 确定性驱动。'
   },
   {
     title: '发牌',
@@ -18,7 +18,7 @@ const steps = [
   },
   {
     title: '全量留痕与复盘验牌',
-    text: 'serverSeed 与置换记录 swaps 会完整落库，在结算弹窗「一键验牌」或后台复盘工具中可按算法重算整桌牌面并核对 commit。'
+    text: 'serverSeed、gameMode 与置换记录 swaps 会完整落库，在结算弹窗「一键验牌」或后台复盘工具中可按对应模式算法重算整桌牌面并核对 commit。'
   }
 ]
 
@@ -53,7 +53,7 @@ const neverHappens = [
     <section class="rules-sec">
       <h2>二、如何自己验证</h2>
       <p>
-        对局落库的 <code>tableId</code>、<code>roundNo</code>、<code>serverSeed</code>、
+        对局落库的 <code>tableId</code>、<code>roundNo</code>、<code>gameMode</code>、<code>serverSeed</code>、
         <code>commit</code> 与 <code>swaps</code> 可按下面步骤完整复现整局初始牌面：
       </p>
       <pre class="code mono"><code>// 1. 校验承诺未被篡改
@@ -61,13 +61,21 @@ sha256(serverSeed) === commit
 
 // 2. 派生牌堆种子
 deckSeed = HMAC-SHA256(serverSeed, `${tableId}:${roundNo}`)
+//    随机数 = SHA-256(deckSeed || counter) 按大端切 31 位，拒绝采样
 
-// 3. 用 deckSeed 做 Fisher-Yates 洗牌
-//    随机数 = SHA-256(deckSeed || counter) 按大端切 32 位，拒绝采样
+// 3. 按玩法模式确定性洗牌
+//    - CLASSIC（经典模式）：标准 54 张牌执行 Fisher-Yates 洗牌
+//    - NO_SHUFFLE（不洗牌模式 · 聚簇切块洗牌）：
+//      (a) 按点数 3..2 聚簇并分别打乱同点 4 张花色，大小王 JB/JR 组内打乱拼尾
+//      (b) 从头切为 4~6 张牌块（剩余 > 6 时用 4 + rng.nextInt(3) 决定块长）
+//      (c) 对牌块列表做 Fisher-Yates 洗牌后展平为 54 张
+//      (d) 环形随机切牌：cut = rng.nextInt(54)，从 cut 偏移循环拼接
+//      (e) 10 次轻度交换：循环 10 次交换 rng.nextInt(54) 与 rng.nextInt(54)
+
 // 4. 按顺序取 17/17/17/3 张
 // 5. 若该局有置换，按 swaps 逐条交换</code></pre>
       <p class="note">
-        斗地主牌桌与各娱乐场馆页面已内置本地 SHA-256 验算面板，每局结算后点击「一键验牌」或「本地 SHA-256 验算」即可直接核对。
+        斗地主牌桌与各娱乐场馆页面已内置本地 SHA-256 验算面板，每局结算后点击「一键验牌」或「本地 SHA-256 验算」即可自动识别经典模式或不洗牌模式并完成核对。
       </p>
     </section>
 

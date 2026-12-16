@@ -129,6 +129,7 @@ export interface ReplayResult {
   handId: string
   tableId: number
   roundNo: number
+  gameMode?: string
   status: string
   landlordSeat: number
   seed: string
@@ -180,6 +181,7 @@ export interface HandRow {
   id: string
   table_id: string
   round_no: number
+  game_mode?: string
   status: string
   landlord_seat: number | null
   multiplier: number
@@ -371,6 +373,7 @@ export interface UserHandRow {
   id: string
   table_id: string
   round_no: number
+  game_mode?: string
   status: string
   multiplier: number
   started_at: string
@@ -393,6 +396,7 @@ export interface OnlineTable {
   status: string
   roundNo: number
   baseScore: number
+  gameMode?: string
   seats: Array<{
     seat: number
     occupied: boolean

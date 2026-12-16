@@ -1,5 +1,7 @@
 package com.wz.room;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
 import com.wz.ai.bot.BotContext;
 import com.wz.ai.bot.BotLevel;
@@ -8,6 +10,7 @@ import com.wz.ai.winrate.WinRateTable;
 import com.wz.deal.DealPipeline;
 import com.wz.deal.policy.KillSwitch;
 import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.ddzz.hand.HandState;
 import com.wz.ddzz.play.Play;
 import com.wz.room.config.RoomSettings;
@@ -20,6 +23,7 @@ import com.wz.room.service.DealPolicyProvider;
 import com.wz.room.service.TableBroadcaster;
 import com.wz.room.service.TableRegistry;
 import com.wz.room.service.TableService;
+import com.wz.room.snapshot.TableSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -592,6 +596,125 @@ class TableServiceTest {
                 .filter(s -> s.aiBot() && s.nickname().startsWith("机器人"))
                 .count();
         assertThat(botCount).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("快速匹配按玩法模式隔离，同底分不同模式不合桌，同模式合并入同一张桌")
+    void quickJoinIsolatesGameMode() {
+        TableService.JoinResult classic1 = service.quickJoin(8101L, "C1", 1, "sc1", GameMode.CLASSIC);
+        TableService.JoinResult noShuffle1 = service.quickJoin(8102L, "N1", 1, "sn1", GameMode.NO_SHUFFLE);
+        TableService.JoinResult noShuffle2 = service.quickJoin(8103L, "N2", 1, "sn2", GameMode.NO_SHUFFLE);
+        TableService.JoinResult classic2 = service.quickJoin(8104L, "C2", 1, "sc2", GameMode.CLASSIC);
+
+        assertThat(classic1.view().gameMode()).isEqualTo("CLASSIC");
+        assertThat(noShuffle1.view().gameMode()).isEqualTo("NO_SHUFFLE");
+        assertThat(noShuffle1.view().tableId()).isNotEqualTo(classic1.view().tableId());
+        assertThat(noShuffle2.view().tableId()).isEqualTo(noShuffle1.view().tableId());
+        assertThat(classic2.view().tableId()).isEqualTo(classic1.view().tableId());
+    }
+
+    @Test
+    @DisplayName("练习场与好友房支持不洗牌模式并可完整打到结算")
+    void practiceAndFriendRoomSupportNoShuffle() {
+        TableService.JoinResult practice = service.startPractice(8201L, "练", 1, BotLevel.NORMAL, GameMode.NO_SHUFFLE);
+        assertThat(practice.view().gameMode()).isEqualTo("NO_SHUFFLE");
+        Table practiceTable = find(practice.view().tableId());
+        assertThat(practiceTable.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        service.ready(practiceTable.id(), practice.seat(), 8201L, true);
+        playToSettle(practiceTable);
+        assertThat(service.view(practiceTable.id()).status()).isEqualTo("SETTLE");
+        assertThat(service.view(practiceTable.id()).gameMode()).isEqualTo("NO_SHUFFLE");
+
+        TableService.JoinResult friend = service.createFriendRoom(8202L, "友1", 2, GameMode.NO_SHUFFLE);
+        assertThat(friend.view().gameMode()).isEqualTo("NO_SHUFFLE");
+        Table friendTable = find(friend.view().tableId());
+        assertThat(friendTable.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        service.joinByCode(friend.view().roomCode(), 8203L, "友2", "sf2");
+        service.joinByCode(friend.view().roomCode(), 8204L, "友3", "sf3");
+        for (int seat = 0; seat < 3; seat++) {
+            service.ready(friendTable.id(), seat, uid(friendTable, seat), true);
+        }
+        assertThat(friendTable.hand().deal().gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        playToSettle(friendTable);
+        assertThat(service.view(friendTable.id()).status()).isEqualTo("SETTLE");
+    }
+
+    @Test
+    @DisplayName("TableSnapshot JSON 往返与缺省 gameMode 兼容恢复")
+    void snapshotJsonRoundTripAndLegacyFallback() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Table table = service.createTable(1, GameMode.NO_SHUFFLE);
+        for (int i = 0; i < 3; i++) {
+            service.join(table.id(), 8300L + i, "U" + i, "s" + i);
+        }
+        for (int i = 0; i < 3; i++) {
+            service.ready(table.id(), i, uid(table, i), true);
+        }
+        service.bid(table.id(), 0, uid(table, 0), 3);
+        String firstCard = table.hand().state().handOf(0).get(0).code();
+        service.play(table.id(), 0, uid(table, 0), List.of(firstCard));
+
+        TableSnapshot snapshot = TableSnapshot.of(table);
+        String json = mapper.writeValueAsString(snapshot);
+        assertThat(json).contains("\"gameMode\":\"NO_SHUFFLE\"");
+
+        TableSnapshot decoded = mapper.readValue(json, TableSnapshot.class);
+        assertThat(decoded.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+
+        TestableTableService freshNoShuffle = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        freshNoShuffle.restore(decoded);
+        Table restored = freshNoShuffle.tables().get(0);
+        assertThat(restored.gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        assertThat(restored.hand().deal().gameMode()).isEqualTo(GameMode.NO_SHUFFLE);
+        for (int seat = 0; seat < 3; seat++) {
+            assertThat(restored.hand().state().handOf(seat))
+                    .isEqualTo(table.hand().state().handOf(seat));
+        }
+
+        // Legacy JSON missing gameMode defaults to CLASSIC
+        com.fasterxml.jackson.databind.node.ObjectNode legacyTree =
+                (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(json);
+        legacyTree.remove("gameMode");
+        TableSnapshot legacyDecoded = mapper.treeToValue(legacyTree, TableSnapshot.class);
+        assertThat(legacyDecoded.gameMode()).isEqualTo(GameMode.CLASSIC);
+
+        Table classicTable = threeBots(8400);
+        service.bid(classicTable.id(), 0, uid(classicTable, 0), 3);
+        TableSnapshot classicSnap = TableSnapshot.of(classicTable);
+        com.fasterxml.jackson.databind.node.ObjectNode classicLegacyTree =
+                (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(classicSnap);
+        classicLegacyTree.remove("gameMode");
+        TableSnapshot restoredLegacySnap = mapper.treeToValue(classicLegacyTree, TableSnapshot.class);
+        assertThat(restoredLegacySnap.gameMode()).isEqualTo(GameMode.CLASSIC);
+
+        TestableTableService freshClassic = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        freshClassic.restore(restoredLegacySnap);
+        Table restoredClassic = freshClassic.tables().get(0);
+        assertThat(restoredClassic.gameMode()).isEqualTo(GameMode.CLASSIC);
+        for (int seat = 0; seat < 3; seat++) {
+            assertThat(restoredClassic.hand().state().handOf(seat))
+                    .isEqualTo(classicTable.hand().state().handOf(seat));
+        }
+    }
+
+    @Test
+    @DisplayName("GameMode.parse 解析合法与非法模式值")
+    void gameModeParseValidAndInvalid() {
+        assertThat(GameMode.parse(null)).isEqualTo(GameMode.CLASSIC);
+        assertThat(GameMode.parse("")).isEqualTo(GameMode.CLASSIC);
+        assertThat(GameMode.parse("   ")).isEqualTo(GameMode.CLASSIC);
+        assertThat(GameMode.parse("classic")).isEqualTo(GameMode.CLASSIC);
+        assertThat(GameMode.parse("NO_SHUFFLE")).isEqualTo(GameMode.NO_SHUFFLE);
+        assertThat(GameMode.parse(" noShuffle ")).isEqualTo(GameMode.NO_SHUFFLE);
+        assertThat(GameMode.parseOrDefault("UNKNOWN")).isEqualTo(GameMode.CLASSIC);
+        assertThat(GameMode.parseOrDefault("no_shuffle")).isEqualTo(GameMode.NO_SHUFFLE);
+
+        assertThatThrownBy(() -> GameMode.parse("TURBO"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).getErrorCode())
+                .isEqualTo(ErrorCode.BAD_REQUEST);
     }
 
     private Table find(long tableId) {
