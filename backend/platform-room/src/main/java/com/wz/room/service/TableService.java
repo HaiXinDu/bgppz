@@ -312,6 +312,10 @@ public class TableService {
         public static TableEvent chat(int seat, String text) {
             return new TableEvent("CHAT", Map.of("seat", seat, "text", text));
         }
+
+        public static TableEvent sticker(int seat, String id) {
+            return new TableEvent("STICKER", Map.of("seat", seat, "id", id));
+        }
     }
 
     public List<Table> tables() {

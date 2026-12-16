@@ -3,6 +3,7 @@ import { WzIcon } from '@wz/ui'
 
 defineProps<{
   grouped: boolean
+  chatOpen: boolean
   phase: string
   canReady: boolean
   isReady: boolean
@@ -42,9 +43,9 @@ const emit = defineEmits<{
         <WzIcon name="cards" :size="13" />
         <span>记牌器</span>
       </button>
-      <button class="tool" type="button" @click="emit('toggleChat')">
+      <button class="tool chat-trigger" type="button" :aria-expanded="chatOpen" title="奶娃表情与快捷语" @click="emit('toggleChat')">
         <WzIcon name="chat" :size="13" />
-        <span>快捷语</span>
+        <span>表情</span>
       </button>
       <button v-if="phase === 'PLAYING' && !isTrustee" class="tool" type="button" @click="emit('askTrustee')">
         <WzIcon name="bot" :size="13" />

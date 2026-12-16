@@ -6,9 +6,15 @@ async function showHand(page: Page) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto((process.env.TABLE_E2E ?? 'http://127.0.0.1:5174') + '/table/')
   await page.locator('.arena').waitFor()
-  await page.evaluate(async () => {
-    const modulePath = '/table/src/game.ts'
-    const { game } = await import(modulePath)
+  await expect(page.locator('.syncing')).toBeVisible()
+  await expect(page.locator('.mode-chip')).toHaveCount(0)
+  // Vite 热更新会为模块加时间戳。沿用页面加载的地址，避免创建第二份游戏状态。
+  const gameState = await page.evaluateHandle(async () => {
+    const modulePath = performance.getEntriesByType('resource')
+      .find(entry => new URL(entry.name).pathname === '/table/src/game.ts')?.name ?? '/table/src/game.ts'
+    return (await import(modulePath)).game
+  })
+  await gameState.evaluate(game => {
     const hand = [
       'JR', 'JB', 'H2', 'S2', 'HA', 'SK', 'DK', 'CQ', 'HJ', 'SJ',
       'D10', 'C10', 'H9', 'S8', 'C7', 'D6', 'H5', 'S4', 'C4', 'H3'
@@ -29,6 +35,7 @@ async function showHand(page: Page) {
     })
   })
   await expect(page.locator('.hand .card')).toHaveCount(20)
+  return gameState
 }
 
 test('满手牌的每张牌角与操作栏在不同屏幕上均可见', async ({ page }) => {
@@ -69,7 +76,7 @@ test('跨行选择顺子后可出牌，重选能恢复牌面', async ({ page }) 
 
 test('切换牌桌、理牌、双击取消和结算', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await showHand(page)
+  const gameState = await showHand(page)
   const capture = async (name: string) => {
     if (!process.env.TABLE_SHOTS) return
     await page.waitForTimeout(360)
@@ -93,20 +100,19 @@ test('切换牌桌、理牌、双击取消和结算', async ({ page }) => {
   await expect(page.locator('.hand .selected')).toHaveCount(0)
   await page.setViewportSize({ width: 390, height: 844 })
   await capture('phone')
-  await page.evaluate(async () => {
-    const modulePath = '/table/src/game.ts'
-    const { game } = await import(modulePath)
+  await gameState.evaluate(game => {
     game.status = 'SETTLE'
     game.view = { ...game.view, status: 'SETTLE', spring: '春天', winnerSeat: 0, deltas: [60, -30, -30] }
   })
   await expect(page.locator('.settle .pts').first()).toHaveText('+60')
   await expect(page.locator('.settle-crest .portrait')).toBeVisible()
+  await expect(page.locator('.settle .practice-unit')).toHaveText('分（不计蛙币）')
   await capture('won')
 })
 
 test('滑选时会自动取出顺子，出牌事件切换对应字效', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await showHand(page)
+  const gameState = await showHand(page)
   const corner = (index: number) => page.locator('.hand .corner.top').nth(index).boundingBox()
   const start = (await corner(8))!
   const end = (await corner(14))!
@@ -119,9 +125,7 @@ test('滑选时会自动取出顺子，出牌事件切换对应字效', async ({
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.getByRole('button', { name: '重选' }).click()
   for (const [type, kind] of [[6, 'pair-straight'], [7, 'plane'], [12, 'bomb'], [13, 'rocket']] as const) {
-    await page.evaluate(async playType => {
-      const path = '/table/src/game.ts'
-      const { game } = await import(path)
+    await gameState.evaluate((game, playType) => {
       const cards = playType === 13 ? ['JR', 'JB'] : playType === 12 ? ['S7', 'H7', 'D7', 'C7']
         : playType === 7 ? ['H4', 'C4', 'S4', 'H3', 'C3', 'S3'] : ['H6', 'D6', 'C5', 'D5', 'C4', 'D4']
       game.hand = game.hand.filter((code: string) => !cards.includes(code))
@@ -143,7 +147,7 @@ test('英文手机牌桌首屏可直接操作全部工具', async ({ page }) => 
   await showHand(page)
   await expect(page.locator('.wz-compliance')).toContainText('console. Please')
   const tools = page.locator('.utilities button')
-  await expect(tools).toHaveText(['Sort Hand', 'Card Counter', 'Quick Chat', 'Auto-play'])
+  await expect(tools).toHaveText(['Sort Hand', 'Card Counter', 'Stickers', 'Auto-play'])
   await expect.poll(() => tools.evaluateAll(buttons => {
     const top = document.querySelector('.wz-compliance')!.getBoundingClientRect().top
     return buttons.filter(button => {

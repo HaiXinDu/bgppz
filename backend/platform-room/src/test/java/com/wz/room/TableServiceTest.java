@@ -31,6 +31,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -76,6 +77,50 @@ class TableServiceTest {
             service.ready(table.id(), index, uid(table, index), true);
         }
         return table;
+    }
+
+    @Test
+    void stickersRespectSeatOwnershipAndCooldownWithoutBlockingChat() {
+        var table = service.createTable(1);
+        service.join(table.id(), 101, "A", "s1");
+        service.join(table.id(), 102, "B", "s2");
+        assertThatThrownBy(() -> service.chat(table.id(), 1, 101, "naiwa_like"))
+                .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> service.chat(table.id(), 0, 101, "naiwa_unknown"))
+                .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.BAD_REQUEST));
+
+        service.chat(table.id(), 0, 101, "naiwa_like");
+        service.chat(table.id(), 1, 102, "naiwa_laugh");
+        service.chat(table.id(), 0, 101, "倒茶");
+        service.chat(table.id(), 0, 101, "👍");
+        service.join(table.id(), 101, "A", "reconnected");
+        service.advance(2_999);
+        assertThatThrownBy(() -> service.chat(table.id(), 0, 101, "naiwa_think"))
+                .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS));
+        service.advance(1);
+        service.chat(table.id(), 0, 101, "naiwa_think");
+        service.leave(table.id(), 0, 101);
+        service.join(table.id(), 103, "C", "s3");
+        service.chat(table.id(), 0, 103, "naiwa_idle");
+    }
+
+    @Test
+    void allFiveStickersBroadcastOnlyToTheCurrentTableAndNeverTouchCoins() {
+        var broadcaster = org.mockito.Mockito.mock(TableBroadcaster.class);
+        var ledger = org.mockito.Mockito.mock(com.wz.score.CoinLedger.class);
+        var live = new TableService(registry, new DealPipeline(WinRateTable.empty()),
+                DealPolicyProvider.empty(), KillSwitch.alwaysOn(), GameRepository.noop(),
+                broadcaster, ledger, com.wz.room.snapshot.TableSnapshotStore.noop(),
+                com.wz.room.cluster.TableLock.none(), new RoomSettings());
+        for (var id : List.of("naiwa_like", "naiwa_think", "naiwa_shrug", "naiwa_laugh", "naiwa_idle")) {
+            var table = live.createTable(1);
+            var joined = live.join(table.id(), 101, "A", "s1");
+            org.mockito.Mockito.clearInvocations(broadcaster, ledger);
+            live.chat(table.id(), joined.seat(), 101, id);
+            org.mockito.Mockito.verify(broadcaster).broadcast(table.id(),
+                    new TableService.TableEvent("STICKER", Map.of("seat", joined.seat(), "id", id)));
+            org.mockito.Mockito.verifyNoMoreInteractions(broadcaster, ledger);
+        }
     }
 
     private static long uid(Table table, int seat) {

@@ -31,6 +31,7 @@ import {
   redirectToLogin,
   requestHint,
   sendChat,
+  STICKER_COOLDOWN_MS,
   startTrustee,
   toggleReady,
   type ActionView,
@@ -43,6 +44,10 @@ import { verifyTableDeal, type DealVerificationReport } from './verifyDeal'
 const tick = ref(Date.now())
 const showCounter = ref(false)
 const showChat = ref(false)
+const stickerCooldown = computed(() => {
+  const ms = Math.min(STICKER_COOLDOWN_MS, game.stickerReadyAt - tick.value)
+  return Math.max(0, Math.ceil(ms / 1000))
+})
 const resultHidden = ref(false)
 const showVerify = ref(false)
 let timer: number | undefined
@@ -320,8 +325,7 @@ async function copyVerifyParams() {
 }
 
 function say(text: string) {
-  sendChat(text)
-  showChat.value = false
+  if (sendChat(text)) showChat.value = false
 }
 
 function askTrustee() {
@@ -342,6 +346,11 @@ function leave() {
 
 function onKeydown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null
+  if (showChat.value) {
+    if (event.key === 'Escape') showChat.value = false
+    return
+  }
+  if (target?.closest('.chat-trigger') && (event.key === 'Enter' || event.key === ' ')) return
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (showResult.value || showVerify.value || document.querySelector('dialog[open]')) return
 
@@ -509,8 +518,9 @@ onUnmounted(() => {
           :highest-bid="highestBid"
           :current-actor-name="seatName(view?.currentSeat)"
           :remaining="remaining"
-          @toggle-counter="showCounter = !showCounter"
-          @toggle-chat="showChat = !showChat"
+          :chat-open="showChat"
+          @toggle-counter="showChat = false; showCounter = !showCounter"
+          @toggle-chat="showCounter = false; showChat = !showChat"
           @ask-trustee="askTrustee"
           @toggle-ready="toggleReady"
           @cancel-trustee="cancelTrustee"
@@ -522,7 +532,7 @@ onUnmounted(() => {
         />
 
         <CounterPanel :open="showCounter" :rows="counterRows" @close="showCounter = false" />
-        <ChatPanel :open="showChat" @close="showChat = false" @say="say" />
+        <ChatPanel v-if="showChat" :cooldown="stickerCooldown" @close="showChat = false" @say="say" />
         </template>
       </section>
     </div>

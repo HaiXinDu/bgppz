@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { cast } from '../ambience'
 import { computed } from 'vue'
-import type { SeatView } from '../game'
+import WzNaiwaSticker from '@wz/ui/components/WzNaiwaSticker.vue'
+import { game, type SeatView } from '../game'
+import { sfxChat, soundMuted } from '../sound'
 import { isBotSeat, ringOffset } from '../utils/tableHelpers'
 
 const props = defineProps<{
@@ -17,6 +19,12 @@ const props = defineProps<{
 }>()
 
 const actor = computed(() => props.role === '地主' ? 3 : props.seat?.seat ?? 0)
+const active = computed(() => props.seat?.occupied ? game.stickers[props.seat.seat] : undefined)
+
+function finishSticker() {
+  if (props.seat) delete game.stickers[props.seat.seat]
+}
+
 const alarmLabel = computed(() => {
   if (props.side === 'mine' || !props.seat?.occupied) return ''
   if (props.seat.handSize === 1) return '报单!'
@@ -41,6 +49,8 @@ const bubbleTone = computed(() => {
       {
         acting,
         'is-landlord': role === '地主',
+        'long-play': (game.view?.lastPlay.length ?? 0) > 4,
+        'wide-play': (game.view?.lastPlay.length ?? 0) > 8,
         'low-cards': side !== 'mine' && !!seat?.occupied && seat.handSize > 0 && seat.handSize <= 3
       }
     ]"
@@ -70,6 +80,10 @@ const bubbleTone = computed(() => {
         <template v-else>空</template>
       </span>
       <span v-if="role" class="role" :class="{ landlord: role === '地主' }">{{ role }}</span>
+      <transition name="sticker">
+        <WzNaiwaSticker v-if="active" :key="active.sequence" :sticker="active.sticker"
+          :muted="soundMuted || !game.stickerSound" @like="sfxChat" @end="finishSticker" />
+      </transition>
     </div>
 
     <div class="p-meta">
@@ -347,6 +361,64 @@ const bubbleTone = computed(() => {
   border-radius: 2px;
   background: linear-gradient(160deg, #ffe3a3, #c8913a);
   opacity: 0.8;
+}
+
+.naiwa-sticker {
+  position: absolute;
+  z-index: 4;
+  aspect-ratio: 1;
+}
+.mine .naiwa-sticker {
+  left: var(--seat-width);
+  bottom: calc(100% + 24px);
+  width: clamp(72px, 12vh, 112px);
+}
+.sticker-leave-active { transition: opacity 150ms ease, transform 150ms ease; }
+.sticker-leave-to { opacity: 0; transform: scale(.8); }
+
+/* 牌桌两侧空间不足时，在头像内播放，保留倒计时环和身份标签。 */
+.opponent:has(.naiwa-sticker) .portrait { visibility: var(--portrait-visibility, hidden); }
+.opponent .role { z-index: 1; }
+.opponent .naiwa-sticker {
+  inset: var(--sticker-inset, 9%);
+  width: var(--sticker-width, 82%);
+  z-index: 0;
+  border-radius: var(--sticker-radius, 50%);
+  overflow: hidden;
+}
+.left { --beside: 0 auto auto calc(50% + 84px); }
+.right { --beside: 0 calc(50% + 84px) auto auto; }
+@media (min-width: 861px) and (max-width: 1149px) and (min-height: 561px) {
+  .opponent:not(.long-play) {
+    --portrait-visibility: visible;
+    --sticker-radius: 0;
+    --sticker-inset: var(--beside);
+    --sticker-width: clamp(84px, 9vw, 134px);
+  }
+}
+@media (min-width: 1150px) and (min-height: 561px) {
+  .opponent:not(.wide-play) {
+    --portrait-visibility: visible;
+    --sticker-radius: 0;
+    --sticker-inset: var(--beside);
+    --sticker-width: clamp(84px, 9vw, 134px);
+  }
+}
+@media (max-width: 860px) {
+  .mine .naiwa-sticker { left: -36px; bottom: calc(100% + 3px); width: clamp(48px, 15vw, 76px); }
+}
+@media (max-width: 860px) and (min-height: 830px) {
+  .left { --below: calc(100% + 10px) auto auto -6px; }
+  .right { --below: calc(100% + 10px) -48px auto auto; }
+  .opponent:not(.long-play) {
+    --portrait-visibility: visible;
+    --sticker-radius: 0;
+    --sticker-inset: var(--below);
+    --sticker-width: clamp(56px, 16vw, 96px);
+  }
+}
+@media (min-width: 620px) and (max-height: 560px) {
+  .mine .naiwa-sticker { left: 46px; bottom: calc(100% + 4px); width: min(11vh, 54px); }
 }
 
 .bubble {

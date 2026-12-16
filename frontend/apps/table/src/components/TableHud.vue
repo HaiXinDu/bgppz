@@ -308,7 +308,7 @@ const emit = defineEmits<{
   .hud:lang(en) .conn, .hud:lang(en) .field-chip, .hud:lang(en) .wz-coin-badge { padding-inline: 4px; }
 }
 @media (max-width: 365px) {
-  .brand-text small { display: none; }
+  .brand-text { display: none; }
 }
 @media (max-width: 365px), (min-width: 620px) and (max-width: 740px) and (max-height: 560px) {
   .hud-right { gap: 3px; }

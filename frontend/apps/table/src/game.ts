@@ -1,5 +1,6 @@
 import { appBaseUrl } from '@wz/ui/appBase'
-import { reactive } from 'vue'
+import { findSticker, type NaiwaSticker } from '@wz/ui/naiwa'
+import { reactive, watch } from 'vue'
 import { Client, type StompSubscription } from '@stomp/stompjs'
 
 export interface SeatView {
@@ -166,9 +167,38 @@ export const game = reactive({
   hintIndex: 0,
   hintKey: '',
   bubbles: {} as Record<number, { text: string; until: number }>,
+  stickers: {} as Partial<Record<number, { sticker: NaiwaSticker; sequence: number }>>,
+  stickerReadyAt: 0,
+  stickerSound: localStorage.getItem('ddzz-sticker-sound') !== '0',
+  hideOtherStickers: localStorage.getItem('ddzz-hide-stickers') === '1',
   lockedCommits: {} as Record<string, string>,
   serverOffset: 0
 })
+
+watch(() => game.stickerSound, enabled => {
+  localStorage.setItem('ddzz-sticker-sound', enabled ? '1' : '0')
+})
+
+watch(() => game.hideOtherStickers, hidden => {
+  if (hidden) {
+    for (const seat of Object.keys(game.stickers).map(Number)) {
+      if (seat !== game.seat) delete game.stickers[seat]
+    }
+  }
+  localStorage.setItem('ddzz-hide-stickers', hidden ? '1' : '0')
+})
+
+let stickerSequence = 0
+export const STICKER_COOLDOWN_MS = 3000
+
+function receiveSticker(seat: number, id: string) {
+  if (!Number.isInteger(seat) || !game.view?.seats[seat]?.occupied) return
+  if (seat !== game.seat && game.hideOtherStickers) return
+  const sticker = findSticker(id)
+  if (!sticker) return
+  if (seat === game.seat) game.stickerReadyAt = Date.now() + STICKER_COOLDOWN_MS
+  game.stickers[seat] = { sticker, sequence: ++stickerSequence }
+}
 
 function applyToken(incoming: string) {
   token = incoming
@@ -348,6 +378,8 @@ function clearTable() {
   game.message = ''
   game.dissolved = false
   game.bubbles = {}
+  game.stickers = {}
+  game.stickerReadyAt = 0
   clearBubbleTimers()
   resetHint()
   lastTableFingerprint = ''
@@ -389,6 +421,7 @@ function subscribeTable(tableId: number) {
   tableSubscription?.unsubscribe()
   lastTableFingerprint = ''
   tableSubscription = client.subscribe(`/topic/table/${tableId}`, (frame) => {
+    if (tableId !== game.tableId) return
     const rawBody = frame.body
     if (rawBody === lastTableFingerprint) {
       return
@@ -400,6 +433,7 @@ function subscribeTable(tableId: number) {
       return
     }
     if (event.type === 'DISSOLVED') {
+      game.stickers = {}
       game.dissolved = true
       game.error = '牌桌已被管理员解散'
       return
@@ -413,6 +447,11 @@ function subscribeTable(tableId: number) {
       }, 3000)
       return
     }
+    if (event.type === 'STICKER') {
+      const payload = event.payload as { seat: number; id: string }
+      if (payload) receiveSticker(payload.seat, payload.id)
+      return
+    }
     if (event.type === 'CHAT') {
       const payload = event.payload as { seat: number; text: string }
       showBubble(payload.seat, payload.text)
@@ -422,6 +461,11 @@ function subscribeTable(tableId: number) {
       lastTableFingerprint = rawBody
       const previous = game.view
       game.view = event.payload as TableView
+      for (const seat of game.view.seats) {
+        if (!seat.occupied || previous?.seats[seat.seat]?.nickname !== seat.nickname) {
+          delete game.stickers[seat.seat]
+        }
+      }
       if (typeof game.view.serverTime === 'number' && game.view.serverTime > 0) {
         game.serverOffset = game.view.serverTime - Date.now()
       }
@@ -574,6 +618,7 @@ export async function connect(): Promise<void> {
       game.reconnecting = true
     },
     onWebSocketClose: () => {
+      game.stickers = {}
       game.connected = false
       game.reconnecting = true
     },
@@ -597,6 +642,7 @@ function isJoinFailure(message: string): boolean {
  * 牌桌已不存在 / 已开局 / 已满时自动换一张桌，避免玩家卡死在空页面。
  */
 export function disconnect(): void {
+  game.stickers = {}
   window.clearInterval(presenceTimer)
   tableSubscription?.unsubscribe()
   tableSubscription = null
@@ -680,8 +726,12 @@ export function startTrustee(): void {
   send('/app/table/trustee', { tableId: game.tableId, seat: game.seat })
 }
 
-export function sendChat(text: string): void {
-  send('/app/table/chat', { tableId: game.tableId, seat: game.seat, text })
+export function sendChat(text: string): boolean {
+  const sticker = findSticker(text)
+  if (sticker && Date.now() < game.stickerReadyAt) return false
+  if (!send('/app/table/chat', { tableId: game.tableId, seat: game.seat, text })) return false
+  if (sticker) game.stickerReadyAt = Date.now() + STICKER_COOLDOWN_MS
+  return true
 }
 
 export function cancelTrustee(): void {

@@ -27,6 +27,8 @@ public final class Seat {
     private int score;
     private int timeoutCount;
     private int totalGames;
+    // 表情只在本桌实时播放，冷却随座位释放，不写入牌局快照。
+    private long stickerReadyAt;
     private final Deque<Long> recentPolicyHits = new ArrayDeque<>();
     private final Map<Long, Integer> todayPolicyHits = new HashMap<>();
     private LocalDate policyHitDate = beijingDate();
@@ -48,6 +50,7 @@ public final class Seat {
     }
 
     public void vacate() {
+        stickerReadyAt = 0;
         this.userId = null;
         this.nickname = null;
         this.sessionId = null;
@@ -66,6 +69,14 @@ public final class Seat {
 
     public int no() {
         return no;
+    }
+
+    public boolean trySendSticker(long now) {
+        if (now < stickerReadyAt) {
+            return false;
+        }
+        stickerReadyAt = now + 3_000;
+        return true;
     }
 
     public Long userId() {

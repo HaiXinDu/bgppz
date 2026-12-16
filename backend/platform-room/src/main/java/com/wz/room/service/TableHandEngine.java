@@ -58,6 +58,8 @@ final class TableHandEngine {
     private static final String SOURCE_TIMEOUT = "TIMEOUT";
     private static final int HINT_LIMIT = 8;
 
+    private static final Set<String> STICKERS = Set.of(
+            "naiwa_like", "naiwa_think", "naiwa_shrug", "naiwa_laugh", "naiwa_idle");
     private static final Set<String> QUICK_CHATS = Set.of(
             "快点吧，我等的花儿都谢了",
             "你是 GG 还是 MM",
@@ -215,6 +217,13 @@ final class TableHandEngine {
     }
 
     void chat(Table table, int seatNo, String text) {
+        if (text != null && STICKERS.contains(text)) {
+            if (!table.seat(seatNo).trySendSticker(clock.getAsLong())) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "每 3 秒可发送一次表情");
+            }
+            broadcaster.broadcast(table.id(), TableService.TableEvent.sticker(seatNo, text));
+            return;
+        }
         if (text == null || !QUICK_CHATS.contains(text)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "快捷语不可用");
         }
