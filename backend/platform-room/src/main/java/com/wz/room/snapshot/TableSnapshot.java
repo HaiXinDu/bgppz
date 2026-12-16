@@ -1,6 +1,7 @@
 package com.wz.room.snapshot;
 
 import com.wz.ai.bot.BotLevel;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.deal.Swap;
 import com.wz.room.model.HandRuntime;
 import com.wz.room.model.Seat;
@@ -19,7 +20,21 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                             List<SeatSnapshot> seats, Long handId, String serverSeed,
                             List<Swap> swaps, List<ActionRecord> actions, long deadline,
                             boolean matchable, boolean practice, long waitingSince,
-                            BotLevel botLevel, long savedAt) {
+                            BotLevel botLevel, long savedAt, GameMode gameMode) {
+
+    public TableSnapshot {
+        gameMode = gameMode == null ? GameMode.CLASSIC : gameMode;
+    }
+
+    public TableSnapshot(long tableId, String roomCode, int baseScore, int roundNo,
+                         List<SeatSnapshot> seats, Long handId, String serverSeed,
+                         List<Swap> swaps, List<ActionRecord> actions, long deadline,
+                         boolean matchable, boolean practice, long waitingSince,
+                         BotLevel botLevel, long savedAt) {
+        this(tableId, roomCode, baseScore, roundNo, seats, handId, serverSeed,
+                swaps, actions, deadline, matchable, practice, waitingSince, botLevel, savedAt,
+                GameMode.CLASSIC);
+    }
 
     public static TableSnapshot of(Table table) {
         long now = System.currentTimeMillis();
@@ -28,12 +43,14 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
         if (hand == null) {
             return new TableSnapshot(table.id(), table.roomCode(), table.baseScore(),
                     table.roundNo(), seatSnapshots, null, null, List.of(), List.of(), 0,
-                    table.matchable(), table.practice(), table.waitingSince(), table.botLevel(), now);
+                    table.matchable(), table.practice(), table.waitingSince(), table.botLevel(),
+                    now, table.gameMode());
         }
         return new TableSnapshot(table.id(), table.roomCode(), table.baseScore(), table.roundNo(),
                 seatSnapshots, hand.handId(), hand.deal().serverSeed(),
                 hand.deal().swaps(), hand.actions(), hand.turnDeadline(),
-                table.matchable(), table.practice(), table.waitingSince(), table.botLevel(), now);
+                table.matchable(), table.practice(), table.waitingSince(), table.botLevel(),
+                now, table.gameMode());
     }
 
     public record SeatSnapshot(int no, Long userId, String nickname, String sessionId,

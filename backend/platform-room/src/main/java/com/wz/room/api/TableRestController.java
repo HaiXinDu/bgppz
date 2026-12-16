@@ -4,6 +4,7 @@ import com.wz.ai.bot.BotLevel;
 import com.wz.common.api.ApiResult;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.room.cluster.TableLock;
 import com.wz.room.model.Table;
 import com.wz.room.model.TableView;
@@ -33,8 +34,10 @@ public class TableRestController {
     }
 
     @PostMapping
-    public ApiResult<TableView> create(@RequestParam(defaultValue = "1") int baseScore) {
-        Table table = tableService.createTable(baseScore(baseScore));
+    public ApiResult<TableView> create(@RequestParam(defaultValue = "1") int baseScore,
+                                       @RequestParam(required = false) String gameMode) {
+        GameMode mode = GameMode.parse(gameMode);
+        Table table = tableService.createTable(baseScore(baseScore), mode);
         return ApiResult.ok(tableService.view(table.id()));
     }
 
@@ -46,8 +49,9 @@ public class TableRestController {
                                              HttpServletRequest http) {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
+        GameMode mode = GameMode.parse(request == null ? null : request.gameMode());
         for (int attempt = 0; attempt < 5; attempt++) {
-            long tableId = tableService.matchTableId(baseScore);
+            long tableId = tableService.matchTableId(baseScore, mode);
             try {
                 TableService.JoinResult result = tableLock.withLock(tableId, () ->
                         tableService.join(tableId, userId, nickname(http), null));
@@ -88,6 +92,7 @@ public class TableRestController {
                                             HttpServletRequest http) {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
+        GameMode mode = GameMode.parse(request == null ? null : request.gameMode());
         String requested = request == null || request.level() == null
                 ? "NORMAL" : request.level().trim().toUpperCase();
         BotLevel level = switch (requested) {
@@ -96,7 +101,7 @@ public class TableRestController {
             default -> BotLevel.NORMAL;
         };
         TableService.JoinResult result = tableService.startPractice(
-                userId, nickname(http), baseScore, level);
+                userId, nickname(http), baseScore, level, mode);
         return ApiResult.ok(JoinResponse.of(result));
     }
 
@@ -108,8 +113,9 @@ public class TableRestController {
                                               HttpServletRequest http) {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
+        GameMode mode = GameMode.parse(request == null ? null : request.gameMode());
         TableService.JoinResult result = tableService.createFriendRoom(
-                userId, nickname(http), baseScore);
+                userId, nickname(http), baseScore, mode);
         return ApiResult.ok(JoinResponse.of(result));
     }
 
@@ -120,6 +126,7 @@ public class TableRestController {
                         "tableId", table.id(),
                         "roomCode", table.roomCode(),
                         "baseScore", table.baseScore(),
+                        "gameMode", table.gameMode().name(),
                         "status", table.status().name(),
                         "matchable", table.matchable(),
                         "seated", table.occupiedCount(),
@@ -151,20 +158,30 @@ public class TableRestController {
         return requested == null ? 1 : requested;
     }
 
-    public record QuickJoinRequest(Integer baseScore) {
+    public record QuickJoinRequest(Integer baseScore, String gameMode) {
+        public QuickJoinRequest(Integer baseScore) {
+            this(baseScore, null);
+        }
     }
 
     public record JoinByCodeRequest(String roomCode) {
     }
 
-    public record PracticeRequest(Integer baseScore, String level) {
+    public record PracticeRequest(Integer baseScore, String level, String gameMode) {
+        public PracticeRequest(Integer baseScore, String level) {
+            this(baseScore, level, null);
+        }
     }
 
-    public record JoinResponse(long tableId, String roomCode, int seat) {
+    public record JoinResponse(long tableId, String roomCode, int seat, String gameMode) {
+
+        public JoinResponse(long tableId, String roomCode, int seat) {
+            this(tableId, roomCode, seat, GameMode.CLASSIC.name());
+        }
 
         static JoinResponse of(TableService.JoinResult result) {
             TableView view = result.view();
-            return new JoinResponse(view.tableId(), view.roomCode(), result.seat());
+            return new JoinResponse(view.tableId(), view.roomCode(), result.seat(), view.gameMode());
         }
     }
 }

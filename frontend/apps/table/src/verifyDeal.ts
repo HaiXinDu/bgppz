@@ -1,9 +1,12 @@
 import type { SwapView, TableView } from './game'
 
+export type DdzzGameMode = 'CLASSIC' | 'NO_SHUFFLE'
+
 export interface DealVerificationReport {
   ok: boolean
   tableId: number
   roundNo: number
+  gameMode: DdzzGameMode
   seedCommit: string
   serverSeed: string
   computedCommit: string
@@ -21,6 +24,9 @@ export interface DealVerificationReport {
 
 const SUITS = ['S', 'H', 'C', 'D'] as const
 const RANKS = ['3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2'] as const
+const NO_SHUFFLE_CHUNK_MIN = 4
+const NO_SHUFFLE_CHUNK_MAX = 6
+const NO_SHUFFLE_LIGHT_SWAPS = 10
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -210,28 +216,77 @@ function sameMultiset(a: string[], b: string[]): boolean {
   return sa.every((val, idx) => val === sb[idx])
 }
 
+function fisherYates<T>(arr: T[], rng: DeterministicRandom): void {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = rng.nextInt(i + 1)
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+}
+
+export function shuffleNoShuffle(rng: DeterministicRandom): string[] {
+  const ordered: string[] = []
+  for (const rank of RANKS) {
+    const group = SUITS.map((s) => `${s}${rank}`)
+    fisherYates(group, rng)
+    ordered.push(...group)
+  }
+  const jokers = ['JB', 'JR']
+  fisherYates(jokers, rng)
+  ordered.push(...jokers)
+
+  const chunks: string[][] = []
+  let idx = 0
+  while (idx < ordered.length) {
+    const rem = ordered.length - idx
+    const size =
+      rem <= NO_SHUFFLE_CHUNK_MAX
+        ? rem
+        : NO_SHUFFLE_CHUNK_MIN + rng.nextInt(NO_SHUFFLE_CHUNK_MAX - NO_SHUFFLE_CHUNK_MIN + 1)
+    chunks.push(ordered.slice(idx, idx + size))
+    idx += size
+  }
+
+  fisherYates(chunks, rng)
+  const flat = chunks.flat()
+
+  const cut = rng.nextInt(flat.length)
+  const deck: string[] = new Array(flat.length)
+  for (let i = 0; i < flat.length; i++) {
+    deck[i] = flat[(cut + i) % flat.length]
+  }
+
+  for (let k = 0; k < NO_SHUFFLE_LIGHT_SWAPS; k++) {
+    const a = rng.nextInt(deck.length)
+    const b = rng.nextInt(deck.length)
+    ;[deck[a], deck[b]] = [deck[b], deck[a]]
+  }
+  return deck
+}
+
 export function replayDeal(
   serverSeedHex: string,
   tableId: number,
   roundNo: number,
-  swaps: SwapView[] = []
+  swaps: SwapView[] = [],
+  gameMode: DdzzGameMode = 'CLASSIC'
 ): { computedCommit: string; hands: string[][]; bottom: string[] } {
   const seedBytes = hexToBytes(serverSeedHex)
   const computedCommit = bytesToHex(sha256(seedBytes))
   const deckSeed = hmacSha256(seedBytes, new TextEncoder().encode(`${tableId}:${roundNo}`))
 
-  const deck: string[] = []
-  for (const suit of SUITS) {
-    for (const rank of RANKS) {
-      deck.push(`${suit}${rank}`)
-    }
-  }
-  deck.push('JB', 'JR')
-
   const rng = new DeterministicRandom(deckSeed)
-  for (let i = deck.length - 1; i > 0; i--) {
-    const j = rng.nextInt(i + 1)
-    ;[deck[i], deck[j]] = [deck[j], deck[i]]
+  let deck: string[]
+  if (gameMode === 'NO_SHUFFLE') {
+    deck = shuffleNoShuffle(rng)
+  } else {
+    deck = []
+    for (const suit of SUITS) {
+      for (const rank of RANKS) {
+        deck.push(`${suit}${rank}`)
+      }
+    }
+    deck.push('JB', 'JR')
+    fisherYates(deck, rng)
   }
 
   const hands = [deck.slice(0, 17), deck.slice(17, 34), deck.slice(34, 51)]
@@ -268,12 +323,14 @@ export function verifyTableDeal(
   const serverSeed = view.serverSeed ?? ''
   const roundNo = view.roundNo ?? 1
   const swaps = view.swaps ?? []
+  const gameMode: DdzzGameMode = view.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'
 
   if (!seedCommit || !serverSeed) {
     return {
       ok: false,
       tableId: view.tableId,
       roundNo,
+      gameMode,
       seedCommit,
       serverSeed,
       computedCommit: '',
@@ -291,7 +348,7 @@ export function verifyTableDeal(
   }
 
   try {
-    const replayed = replayDeal(serverSeed, view.tableId, roundNo, swaps)
+    const replayed = replayDeal(serverSeed, view.tableId, roundNo, swaps, gameMode)
     const commitValid = replayed.computedCommit.toLowerCase() === seedCommit.trim().toLowerCase()
     const preLockedMatch = preLockedCommit
       ? preLockedCommit.trim().toLowerCase() === seedCommit.trim().toLowerCase()
@@ -319,6 +376,7 @@ export function verifyTableDeal(
       ok,
       tableId: view.tableId,
       roundNo,
+      gameMode,
       seedCommit,
       serverSeed,
       computedCommit: replayed.computedCommit,
@@ -337,6 +395,7 @@ export function verifyTableDeal(
       ok: false,
       tableId: view.tableId,
       roundNo,
+      gameMode,
       seedCommit,
       serverSeed,
       computedCommit: '',

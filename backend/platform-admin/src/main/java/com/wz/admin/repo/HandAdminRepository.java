@@ -30,6 +30,7 @@ public class HandAdminRepository {
                 SELECT CAST(h.id AS CHAR)       AS id,
                        CAST(h.table_id AS CHAR) AS table_id,
                        h.round_no,
+                       h.game_mode,
                        h.status,
                        h.landlord_seat,
                        h.multiplier,
@@ -40,14 +41,14 @@ public class HandAdminRepository {
                        COALESCE(SUM(s.is_synthetic), 0) AS synthetic_count,
                        GROUP_CONCAT(u.nickname ORDER BY s.seat_no SEPARATOR '、') AS players
                 FROM (
-                    SELECT id, table_id, round_no, status, landlord_seat, multiplier, base_score, started_at, ended_at
+                    SELECT id, table_id, round_no, game_mode, status, landlord_seat, multiplier, base_score, started_at, ended_at
                     FROM game_hand
                     ORDER BY started_at DESC
                     LIMIT ? OFFSET ?
                 ) h
                          LEFT JOIN game_session s ON s.hand_id = h.id
                          LEFT JOIN app_user u ON u.id = s.user_id
-                GROUP BY h.id, h.table_id, h.round_no, h.status, h.landlord_seat, h.multiplier,
+                GROUP BY h.id, h.table_id, h.round_no, h.game_mode, h.status, h.landlord_seat, h.multiplier,
                          h.base_score, h.started_at, h.ended_at
                 ORDER BY h.started_at DESC
                 """, safeLimit, safeOffset);
@@ -78,6 +79,7 @@ public class HandAdminRepository {
                 SELECT CAST(h.id AS CHAR)       AS id,
                        CAST(h.table_id AS CHAR) AS table_id,
                        h.round_no,
+                       h.game_mode,
                        h.status,
                        h.multiplier,
                        h.started_at,

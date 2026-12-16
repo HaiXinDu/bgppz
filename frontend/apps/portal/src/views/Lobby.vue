@@ -38,9 +38,12 @@ interface JoinResponse {
   seat: number
 }
 
+type DdzzMode = 'CLASSIC' | 'NO_SHUFFLE'
+
 interface HandRow {
   handId: number
   tableId: number
+  gameMode?: DdzzMode
   baseScore: number
   multiplier: number
   seat: number
@@ -86,6 +89,7 @@ const busy = ref(false)
 
 // Games & filters
 const ddzz = computed(() => games.value.find(game => game.code === 'ddzz'))
+const ddzzMode = ref<DdzzMode>('CLASSIC')
 const curCat = ref('ALL')
 
 // Health
@@ -240,15 +244,15 @@ async function enterTable(joinCall: () => Promise<JoinResponse>) {
 }
 
 function quickStart() {
-  return enterTable(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: ddzz.value?.minBet } }))
+  return enterTable(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: ddzz.value?.minBet, gameMode: ddzzMode.value } }))
 }
 
 function practice(level: 'EASY' | 'NORMAL' | 'HARD' = 'NORMAL') {
-  return enterTable(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: ddzz.value?.minBet, level } }))
+  return enterTable(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: ddzz.value?.minBet, level, gameMode: ddzzMode.value } }))
 }
 
 function createFriendRoom() {
-  return enterTable(() => http<JoinResponse>('/api/tables/friend-room', { body: { baseScore: ddzz.value?.minBet } }))
+  return enterTable(() => http<JoinResponse>('/api/tables/friend-room', { body: { baseScore: ddzz.value?.minBet, gameMode: ddzzMode.value } }))
 }
 
 function playGame(code: string) {
@@ -465,12 +469,32 @@ onUnmounted(() => {
             <div class="slide__bg"><img :src="heroDdzz" fetchpriority="high" alt="" /></div>
             <div class="slide__body">
               <span class="pill">拾光精选</span>
-              <h1>经典斗地主<span class="seal">三人</span></h1>
-              <p>三人叫分，抢当地主。约上好友，开桌见分晓。</p>
+              <h1>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌斗地主' : '经典斗地主' }}<span class="seal">{{ ddzzMode === 'NO_SHUFFLE' ? '高能' : '三人' }}</span></h1>
+              <p>{{ ddzzMode === 'NO_SHUFFLE' ? '牌型聚簇连发，炸弹飞机频出，局局高倍过瘾。' : '三人叫分，抢当地主。约上好友，开桌见分晓。' }}</p>
               <div class="slide__meta">
                 <span v-if="online('ddzz')"><i class="dot dot--live"></i><b class="mono">{{ online('ddzz') }}</b> 人近期在线</span>
                 <span>底分 <b>{{ ddzz?.minBet ?? "—" }}</b></span>
                 <span><WzIcon name="shield" :size="15" /> 发牌可验证</span>
+              </div>
+              <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
+                <button
+                  type="button"
+                  class="hero-mode__btn"
+                  :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
+                  :aria-pressed="ddzzMode === 'CLASSIC'"
+                  @click="ddzzMode = 'CLASSIC'"
+                >
+                  经典模式
+                </button>
+                <button
+                  type="button"
+                  class="hero-mode__btn"
+                  :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
+                  :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
+                  @click="ddzzMode = 'NO_SHUFFLE'"
+                >
+                  不洗牌模式
+                </button>
               </div>
               <div class="slide__cta">
                 <button type="button" class="btn btn--gold btn--lg cta" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
@@ -572,7 +596,7 @@ onUnmounted(() => {
       <section class="quick" aria-label="快速入口">
         <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
           <span class="quick__icon"><WzIcon name="zap" :size="23" /></span>
-          <span><strong>快速匹配</strong><small>斗地主匹配</small></span>
+          <span><strong>快速匹配</strong><small>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌匹配' : '经典匹配' }}</small></span>
         </button>
 
         <form class="quick__room" autocomplete="off" @submit.prevent="submitRoomCode">
@@ -596,7 +620,7 @@ onUnmounted(() => {
 
         <button type="button" class="quick__item" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="createFriendRoom">
           <span class="quick__icon"><WzIcon name="users" :size="23" /></span>
-          <span><strong>好友房</strong><small>创建并邀请</small></span>
+          <span><strong>好友房</strong><small>{{ ddzzMode === 'NO_SHUFFLE' ? '不洗牌好友房' : '经典好友房' }}</small></span>
         </button>
 
         <button type="button" class="quick__item" @click="router.push('/rules')">
@@ -657,6 +681,28 @@ onUnmounted(() => {
                   <h3>{{ g.name }}</h3>
                 </div>
                 <p class="game__desc">{{ g.desc }}</p>
+                <div v-if="g.code === 'ddzz'" class="game__modes" role="group" aria-label="斗地主玩法模式">
+                  <button
+                    type="button"
+                    class="game__mode-pill"
+                    :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
+                    :aria-pressed="ddzzMode === 'CLASSIC'"
+                    @click.stop="ddzzMode = 'CLASSIC'"
+                    @keydown.enter.stop
+                  >
+                    经典模式
+                  </button>
+                  <button
+                    type="button"
+                    class="game__mode-pill"
+                    :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
+                    :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
+                    @click.stop="ddzzMode = 'NO_SHUFFLE'"
+                    @keydown.enter.stop
+                  >
+                    不洗牌模式
+                  </button>
+                </div>
                 <div class="game__foot">
                   <span class="game__limit">限额 <b>{{ fmt(g.minBet) }}</b> – <b>{{ fmt(g.maxBet) }}</b></span>
                   <button
@@ -869,7 +915,7 @@ onUnmounted(() => {
             <li v-for="h in recentHands" :key="h.handId">
               <span class="records__ico" style="background: #1f5a40"><WzIcon name="cards" :size="18" /></span>
               <span class="records__main">
-                <strong>经典斗地主</strong>
+                <strong>{{ h.gameMode === 'NO_SHUFFLE' ? '不洗牌斗地主' : '经典斗地主' }}</strong>
                 <small>{{ h.role === 'LANDLORD' ? '地主' : '农民' }} · ×{{ h.multiplier }} · {{ formatShortTime(h.endedAt) }}</small>
               </span>
               <span class="records__amt" :class="(h.finalScore ?? 0) >= 0 ? 'win' : 'lose'">

@@ -35,6 +35,7 @@ export interface TableView {
   status: string
   baseScore: number
   practice?: boolean
+  gameMode?: 'CLASSIC' | 'NO_SHUFFLE'
   seats: SeatView[]
   currentSeat: number
   landlordSeat: number
@@ -67,6 +68,7 @@ interface JoinResponse {
   tableId: number
   roomCode: string
   seat: number
+  gameMode?: 'CLASSIC' | 'NO_SHUFFLE'
 }
 
 const PORTAL_ORIGIN = new URL(
@@ -307,9 +309,11 @@ async function quickJoin(): Promise<JoinResponse> {
   const game = catalog.data?.find(g => g.gameCode === 'ddzz')
   if (!game?.enabled || game.comingSoon) throw new Error('斗地主暂未开放')
   const baseScore = game.minBet
-  return post<JoinResponse>('/api/tables/quick-join', { baseScore }).catch((error) => {
+  const rawMode = new URLSearchParams(location.search).get('mode')?.trim().toUpperCase()
+  const gameMode: 'CLASSIC' | 'NO_SHUFFLE' = rawMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'
+  return post<JoinResponse>('/api/tables/quick-join', { baseScore, gameMode }).catch((error) => {
     if (error instanceof Error && error.message.includes('牌桌已满')) {
-      return post<JoinResponse>('/api/tables/quick-join', { baseScore })
+      return post<JoinResponse>('/api/tables/quick-join', { baseScore, gameMode })
     }
     throw error
   })

@@ -4,6 +4,8 @@ import { ref } from 'vue'
 import { scene, scenes, voices, speak } from '../ambience'
 import wabiLogo from '../assets/wabi.png'
 
+import type { DdzzGameMode } from '../verifyDeal'
+
 const settings = ref<HTMLDialogElement>()
 const localVoice = ref(false)
 function openSettings() {
@@ -15,6 +17,7 @@ defineProps<{
   connected: boolean
   coin: number
   practice: boolean
+  gameMode?: DdzzGameMode
   phase: string
   resultHidden: boolean
   hasServerSeed: boolean
@@ -45,6 +48,10 @@ const emit = defineEmits<{
       <span class="room-chip">
         <span class="room-label">房号</span>
         <b class="code tabular">{{ roomCode }}</b>
+      </span>
+
+      <span class="mode-chip" :class="gameMode === 'NO_SHUFFLE' ? 'no-shuffle' : 'classic'">
+        {{ gameMode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式' }}
       </span>
 
       <button v-if="roomCode" class="hud-btn" type="button" @click="emit('copyInvite')">
@@ -181,6 +188,7 @@ const emit = defineEmits<{
 }
 
 .room-chip,
+.mode-chip,
 .field-chip,
 .conn {
   display: inline-flex;
@@ -225,6 +233,19 @@ const emit = defineEmits<{
 .field-chip.practice {
   border-color: rgba(91, 184, 255, 0.35);
   color: #9dd4ff;
+}
+
+.mode-chip.classic {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(6, 16, 12, 0.55);
+  color: var(--text-secondary);
+}
+
+.mode-chip.no-shuffle {
+  border-color: rgba(245, 196, 105, 0.55);
+  background: linear-gradient(135deg, rgba(214, 72, 62, 0.28), rgba(245, 196, 105, 0.2));
+  color: #ffe3a3;
+  font-weight: 700;
 }
 
 .hud-btn {
@@ -272,7 +293,7 @@ const emit = defineEmits<{
   .brand-text b { font-size: 16px; }
   .brand-text small { font-size: 11px; letter-spacing: 0; }
   .brand { gap: 5px; }
-  .room-chip, .conn, .field-chip, .hud-btn { font-size: 11px; padding: 0 6px; gap: 3px; }
+  .room-chip, .mode-chip, .conn, .field-chip, .hud-btn { font-size: 11px; padding: 0 6px; gap: 3px; }
   .hud-btn { min-width: 30px; justify-content: center; }
 }
 @media (max-width: 540px) {

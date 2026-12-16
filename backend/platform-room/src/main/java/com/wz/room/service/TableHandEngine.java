@@ -263,7 +263,8 @@ final class TableHandEngine {
                 }
             }
 
-            DealResult deal = dealPipeline.deal(new DealRequest(table.id(), round, serverSeed, matched, targetSeat));
+            DealResult deal = dealPipeline.deal(new DealRequest(
+                    table.id(), round, serverSeed, matched, targetSeat, table.gameMode()));
             int firstBidSeat = (round - 1) % 3;
             HandState state = HandState.standard(deal.hands(), deal.bottom(), firstBidSeat, table.baseScore());
 
@@ -288,8 +289,8 @@ final class TableHandEngine {
             for (Seat seat : table.seats()) {
                 settlement.sendHandIfPresent(table, seat.no());
             }
-            log.info("开局 table={} round={} handId={} policy={} swaps={} humans={}",
-                    table.id(), round, handId,
+            log.info("开局 table={} round={} mode={} handId={} policy={} swaps={} humans={}",
+                    table.id(), round, table.gameMode(), handId,
                     matched == null ? "none" : matched.id(), deal.swaps().size(), table.humanCount());
         } catch (RuntimeException e) {
             if (charged) {

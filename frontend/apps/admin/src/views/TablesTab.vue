@@ -14,7 +14,7 @@ import StatusBadge from '../components/ui/StatusBadge.vue'
 import { useAuthStore } from '../stores/auth'
 import { useDashboardStore } from '../stores/dashboard'
 import { useUiStore } from '../stores/ui'
-import { formatNumber, formatTime, mahjongWinTypeLabel, statusLabel } from '../utils/format'
+import { ddzzModeLabel, formatNumber, formatTime, mahjongWinTypeLabel, statusLabel } from '../utils/format'
 
 type LiveSubTab = 'ddzz' | 'mahjong' | 'lottery' | 'roulette'
 
@@ -248,6 +248,9 @@ defineExpose({ reload: loadAll })
           <div class="room-head">
             <div class="room-id">
               <CopyChip :value="t.roomCode" label="房号" />
+              <StatusBadge :tone="t.gameMode === 'NO_SHUFFLE' ? 'gold' : 'muted'">
+                {{ ddzzModeLabel(t.gameMode) }}
+              </StatusBadge>
               <StatusBadge :tone="t.status === 'PLAYING' ? 'win' : 'info'" dot>
                 {{ statusLabel(t.status) }}
               </StatusBadge>

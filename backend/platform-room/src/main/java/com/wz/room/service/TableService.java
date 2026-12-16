@@ -4,6 +4,7 @@ import com.wz.ai.bot.BotLevel;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.bot.BotPersonaProvider;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.deal.DealPipeline;
 import com.wz.deal.policy.KillSwitch;
 import com.wz.room.cluster.TableLock;
@@ -79,17 +80,30 @@ public class TableService {
     }
 
     public Table createTable(int baseScore) {
+        return createTable(baseScore, GameMode.CLASSIC);
+    }
+
+    public Table createTable(int baseScore, GameMode mode) {
         lifecycle.checkCatalog(baseScore);
-        return registry.create(baseScore);
+        return registry.create(baseScore, false, BotLevel.NORMAL, false, mode);
     }
 
     public synchronized JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {
-        Table table = lifecycle.matchableTable(baseScore);
+        return quickJoin(userId, nickname, baseScore, sessionId, GameMode.CLASSIC);
+    }
+
+    public synchronized JoinResult quickJoin(long userId, String nickname, int baseScore,
+                                             String sessionId, GameMode mode) {
+        Table table = lifecycle.matchableTable(baseScore, mode);
         return lifecycle.joinInternal(table, userId, nickname, sessionId);
     }
 
     public synchronized long matchTableId(int baseScore) {
-        return lifecycle.matchableTable(baseScore).id();
+        return matchTableId(baseScore, GameMode.CLASSIC);
+    }
+
+    public synchronized long matchTableId(int baseScore, GameMode mode) {
+        return lifecycle.matchableTable(baseScore, mode).id();
     }
 
     public synchronized long tableIdByCode(String roomCode) {
@@ -101,11 +115,20 @@ public class TableService {
     }
 
     public synchronized JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
-        return lifecycle.startPractice(userId, nickname, baseScore, level);
+        return startPractice(userId, nickname, baseScore, level, GameMode.CLASSIC);
+    }
+
+    public synchronized JoinResult startPractice(long userId, String nickname, int baseScore,
+                                                  BotLevel level, GameMode mode) {
+        return lifecycle.startPractice(userId, nickname, baseScore, level, mode);
     }
 
     public synchronized JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
-        return lifecycle.createFriendRoom(userId, nickname, baseScore);
+        return createFriendRoom(userId, nickname, baseScore, GameMode.CLASSIC);
+    }
+
+    public synchronized JoinResult createFriendRoom(long userId, String nickname, int baseScore, GameMode mode) {
+        return lifecycle.createFriendRoom(userId, nickname, baseScore, mode);
     }
 
     public TableView view(long tableId) {

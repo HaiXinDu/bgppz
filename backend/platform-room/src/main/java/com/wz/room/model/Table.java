@@ -1,6 +1,7 @@
 package com.wz.room.model;
 
 import com.wz.ai.bot.BotLevel;
+import com.wz.ddzz.hand.GameMode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,6 +17,7 @@ public final class Table {
     private final boolean matchable;
     private final BotLevel botLevel;
     private final boolean practice;
+    private final GameMode gameMode;
     private volatile TableStatus status = TableStatus.WAITING;
     private volatile HandRuntime hand;
     private volatile int roundNo;
@@ -23,22 +25,28 @@ public final class Table {
     private volatile long lastSyncedAt;
 
     public Table(long id, String roomCode, int baseScore, int seatCount) {
-        this(id, roomCode, baseScore, seatCount, false, BotLevel.NORMAL, false);
+        this(id, roomCode, baseScore, seatCount, false, BotLevel.NORMAL, false, GameMode.CLASSIC);
     }
 
     public Table(long id, String roomCode, int baseScore, int seatCount,
                  boolean matchable, BotLevel botLevel) {
-        this(id, roomCode, baseScore, seatCount, matchable, botLevel, false);
+        this(id, roomCode, baseScore, seatCount, matchable, botLevel, false, GameMode.CLASSIC);
     }
 
     public Table(long id, String roomCode, int baseScore, int seatCount,
                  boolean matchable, BotLevel botLevel, boolean practice) {
+        this(id, roomCode, baseScore, seatCount, matchable, botLevel, practice, GameMode.CLASSIC);
+    }
+
+    public Table(long id, String roomCode, int baseScore, int seatCount,
+                 boolean matchable, BotLevel botLevel, boolean practice, GameMode gameMode) {
         this.id = id;
         this.roomCode = roomCode;
         this.baseScore = baseScore;
         this.matchable = matchable;
         this.botLevel = botLevel == null ? BotLevel.NORMAL : botLevel;
         this.practice = practice;
+        this.gameMode = gameMode == null ? GameMode.CLASSIC : gameMode;
         this.waitingSince = System.currentTimeMillis();
         this.seats = new ArrayList<>(seatCount);
         for (int index = 0; index < seatCount; index++) {
@@ -68,6 +76,10 @@ public final class Table {
 
     public boolean practice() {
         return practice;
+    }
+
+    public GameMode gameMode() {
+        return gameMode;
     }
 
     public long lastSyncedAt() {

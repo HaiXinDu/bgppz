@@ -144,7 +144,7 @@ final class TableSettlementAndRecovery {
      */
     void restore(TableSnapshot snapshot) {
         Table table = new Table(snapshot.tableId(), snapshot.roomCode(), snapshot.baseScore(), 3,
-                snapshot.matchable(), snapshot.botLevel(), snapshot.practice());
+                snapshot.matchable(), snapshot.botLevel(), snapshot.practice(), snapshot.gameMode());
         table.setRoundNo(snapshot.roundNo());
         table.setWaitingSince(snapshot.waitingSince() > 0 ? snapshot.waitingSince() : clock.getAsLong());
 
@@ -165,7 +165,7 @@ final class TableSettlementAndRecovery {
 
         if (snapshot.serverSeed() != null && snapshot.handId() != null) {
             DealResult deal = dealPipeline.replay(table.id(), snapshot.roundNo(),
-                    snapshot.serverSeed(), snapshot.swaps());
+                    snapshot.serverSeed(), snapshot.swaps(), snapshot.gameMode());
             HandState state = HandState.standard(deal.hands(), deal.bottom(),
                     Math.floorMod(snapshot.roundNo() - 1, 3), table.baseScore());
             GameCatalogRepository catalog = catalogSupplier.get();

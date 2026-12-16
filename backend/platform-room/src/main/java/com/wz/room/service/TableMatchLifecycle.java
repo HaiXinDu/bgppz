@@ -4,6 +4,7 @@ import com.wz.ai.bot.BotLevel;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.bot.BotPersonaProvider;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.room.config.RoomSettings;
 import com.wz.room.model.HandRuntime;
 import com.wz.room.model.Seat;
@@ -94,16 +95,22 @@ final class TableMatchLifecycle {
     }
 
     Table matchableTable(int baseScore) {
+        return matchableTable(baseScore, GameMode.CLASSIC);
+    }
+
+    Table matchableTable(int baseScore, GameMode mode) {
         checkCatalog(baseScore);
+        GameMode targetMode = mode == null ? GameMode.CLASSIC : mode;
         return registry.all().stream()
                 .filter(Table::matchable)
                 .filter(table -> table.status() == TableStatus.WAITING)
                 .filter(table -> table.baseScore() == baseScore)
+                .filter(table -> table.gameMode() == targetMode)
                 .filter(table -> table.humanCount() < SEAT_COUNT)
                 .filter(Table::hasOnlineHuman)
                 .filter(table -> table.firstFreeSeat().isPresent() || table.firstBotSeat().isPresent())
                 .max(Comparator.comparingInt(Table::occupiedCount))
-                .orElseGet(() -> registry.create(baseScore, true, BotLevel.NORMAL));
+                .orElseGet(() -> registry.create(baseScore, true, BotLevel.NORMAL, false, targetMode));
     }
 
     long tableIdByCode(String roomCode) {
@@ -119,8 +126,13 @@ final class TableMatchLifecycle {
     }
 
     TableService.JoinResult startPractice(long userId, String nickname, int baseScore, BotLevel level) {
+        return startPractice(userId, nickname, baseScore, level, GameMode.CLASSIC);
+    }
+
+    TableService.JoinResult startPractice(long userId, String nickname, int baseScore,
+                                          BotLevel level, GameMode mode) {
         checkCatalog(baseScore);
-        Table table = registry.create(baseScore, false, level, true);
+        Table table = registry.create(baseScore, false, level, true, mode);
         TableService.JoinResult joined = joinInternal(table, userId, nickname, null);
         synchronized (table) {
             addBotInternal(table, "机器人·东", false);
@@ -131,8 +143,12 @@ final class TableMatchLifecycle {
     }
 
     TableService.JoinResult createFriendRoom(long userId, String nickname, int baseScore) {
+        return createFriendRoom(userId, nickname, baseScore, GameMode.CLASSIC);
+    }
+
+    TableService.JoinResult createFriendRoom(long userId, String nickname, int baseScore, GameMode mode) {
         checkCatalog(baseScore);
-        Table table = registry.create(baseScore, false, BotLevel.NORMAL, false);
+        Table table = registry.create(baseScore, false, BotLevel.NORMAL, false, mode);
         return joinInternal(table, userId, nickname, null);
     }
 

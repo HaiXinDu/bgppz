@@ -270,6 +270,7 @@ public class SysAdminController {
             row.put("status", table.status().name());
             row.put("roundNo", table.roundNo());
             row.put("baseScore", table.baseScore());
+            row.put("gameMode", table.gameMode().name());
             List<Map<String, Object>> seats = new ArrayList<>();
             for (Seat seat : table.seats()) {
                 Map<String, Object> seatView = new LinkedHashMap<>();

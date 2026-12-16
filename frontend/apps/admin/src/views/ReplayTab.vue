@@ -11,6 +11,7 @@ import {
   actionLabel,
   cardRed,
   cardText,
+  ddzzModeLabel,
   formatTime,
   playSourceLabel,
   replaySeatLabel,
@@ -140,6 +141,7 @@ defineExpose({ reload: () => loadHands(handOffset.value) })
             <tr>
               <th>局号</th>
               <th>桌号 / 轮次</th>
+              <th>模式</th>
               <th>底分 · 倍数</th>
               <th>策略命中</th>
               <th>开始时间</th>
@@ -155,6 +157,11 @@ defineExpose({ reload: () => loadHands(handOffset.value) })
             >
               <td class="mono"><strong>#{{ row.id }}</strong></td>
               <td>桌 {{ row.table_id }} · 第 {{ row.round_no }} 局</td>
+              <td>
+                <StatusBadge :tone="row.game_mode === 'NO_SHUFFLE' ? 'gold' : 'muted'">
+                  {{ ddzzModeLabel(row.game_mode) }}
+                </StatusBadge>
+              </td>
               <td>{{ row.base_score }} · ×{{ row.multiplier }}</td>
               <td>
                 <StatusBadge :tone="row.synthetic_count > 0 ? 'warn' : 'muted'">
@@ -197,6 +204,9 @@ defineExpose({ reload: () => loadHands(handOffset.value) })
       <header class="card-head">
         <div class="replay-head-meta">
           <h3>局号 #{{ replay.handId }} 完整复盘</h3>
+          <StatusBadge :tone="replay.gameMode === 'NO_SHUFFLE' ? 'gold' : 'muted'">
+            {{ ddzzModeLabel(replay.gameMode) }}
+          </StatusBadge>
           <StatusBadge tone="gold">桌号 {{ replay.tableId }} · 第 {{ replay.roundNo }} 局</StatusBadge>
           <StatusBadge :tone="replay.status === 'SETTLED' ? 'win' : 'info'" :title="replay.status">
             {{ statusLabel(replay.status) }}
