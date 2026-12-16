@@ -330,6 +330,35 @@ class TableServiceTest {
     }
 
     @Test
+    @DisplayName("恢复快照时离座玩家保持离线托管，只有系统机器人自动在线")
+    void restoredTrusteeStaysOfflineUntilReconnect() {
+        var joined = service.startPractice(1750, "A", 1, BotLevel.NORMAL);
+        long tableId = joined.view().tableId();
+        int seatNo = joined.seat();
+        service.ready(tableId, seatNo, 1750, true);
+        service.leave(tableId, seatNo, 1750);
+        TableSnapshot snapshot = TableSnapshot.of(find(tableId));
+        assertThat(snapshot.seats().get(seatNo).online()).isFalse();
+
+        var fresh = new TestableTableService(new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        fresh.restore(snapshot);
+
+        Table table = fresh.tables().get(0);
+        Seat player = table.seat(seatNo);
+        assertThat(player.left()).isTrue();
+        assertThat(player.robot()).isTrue();
+        assertThat(fresh.view(tableId).seats().get(seatNo).online()).isFalse();
+        assertThat(table.hasOnlineHuman()).isFalse();
+        assertThat(table.seats()).filteredOn(seat -> seat.userId() < 0)
+                .hasSize(2).allMatch(Seat::online);
+
+        fresh.reconnect(tableId, seatNo, 1750, "s-new");
+        assertThat(player.online()).isTrue();
+        assertThat(player.robot()).isFalse();
+        assertThat(player.left()).isFalse();
+    }
+
+    @Test
     @DisplayName("重连会取消离开与托管标记")
     void reconnectCancelsLeave() {
         TableService.JoinResult joined = service.startPractice(1800, "A", 1, BotLevel.NORMAL);

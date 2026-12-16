@@ -157,8 +157,10 @@ final class TableSettlementAndRecovery {
             seat.setReady(seatSnapshot.ready());
             seat.setLeft(seatSnapshot.left());
             seat.setDisguised(seatSnapshot.disguised());
+            // 托管不代表在线；重启后真人要等重新连接，系统机器人才直接在线。
+            boolean systemBot = seatSnapshot.robot() && seatSnapshot.userId() < 0;
             seat.restore(seatSnapshot.score(), seatSnapshot.timeoutCount(),
-                    seatSnapshot.totalGames(), seatSnapshot.robot(), seatSnapshot.robot());
+                    seatSnapshot.totalGames(), seatSnapshot.robot(), systemBot);
             seat.restorePolicyState(seatSnapshot.recentPolicyIds(), seatSnapshot.todayPolicyHits(),
                     seatSnapshot.policyHitDate());
         }
