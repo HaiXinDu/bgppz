@@ -5,13 +5,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SeatPolicyStateTest {
+
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     @Test
     @DisplayName("策略命中统计遵循调用方指定的冷却窗口")
@@ -31,12 +33,12 @@ class SeatPolicyStateTest {
     @DisplayName("恢复旧自然日快照时清理每日命中计数")
     void restoresAndRotatesDailyQuota() {
         Seat seat = new Seat(0);
-        String yesterday = LocalDate.now(ZoneOffset.UTC).minusDays(1).toString();
+        String yesterday = LocalDate.now(BEIJING).minusDays(1).toString();
 
         seat.restorePolicyState(List.of(10L), Map.of(10L, 3), yesterday);
 
         assertThat(seat.todayHits(10L)).isZero();
-        assertThat(seat.policyHitDate()).isEqualTo(LocalDate.now(ZoneOffset.UTC).toString());
+        assertThat(seat.policyHitDate()).isEqualTo(LocalDate.now(BEIJING).toString());
         assertThat(seat.recentPolicyIds()).containsExactly(10L);
     }
 
@@ -55,7 +57,7 @@ class SeatPolicyStateTest {
     @DisplayName("快照恢复保留当天策略命中计数")
     void restoresCurrentDayQuota() {
         Seat seat = new Seat(0);
-        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        String today = LocalDate.now(BEIJING).toString();
 
         seat.restorePolicyState(List.of(), Map.of(10L, 2), today);
 

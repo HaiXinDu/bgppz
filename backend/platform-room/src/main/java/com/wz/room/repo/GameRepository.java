@@ -11,6 +11,11 @@ public interface GameRepository {
 
     long saveHand(long tableId, int roundNo, int baseScore, DealResult deal, Long policyId, long[] userIds);
 
+    default long saveHand(long tableId, int roundNo, int baseScore, DealResult deal,
+                          Long policyId, int targetSeat, long[] userIds) {
+        return saveHand(tableId, roundNo, baseScore, deal, policyId, userIds);
+    }
+
     void saveBid(long handId, int seq, int seat, int score, String source);
 
     void savePlay(long handId, int seq, int seat, Play play, String source);

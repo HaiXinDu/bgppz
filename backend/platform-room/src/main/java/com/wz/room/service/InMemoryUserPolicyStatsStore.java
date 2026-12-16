@@ -4,7 +4,7 @@ import com.wz.deal.policy.DealPolicy;
 import com.wz.deal.policy.PolicyContext;
 
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class InMemoryUserPolicyStatsStore implements UserPolicyStatsStore {
 
     private static final int MAX_HISTORY = 1_000;
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     private final Map<Long, UserCounter> counters = new ConcurrentHashMap<>();
 
@@ -42,7 +43,7 @@ public final class InMemoryUserPolicyStatsStore implements UserPolicyStatsStore 
         private int totalGames;
         private final Deque<Long> recentHits = new ArrayDeque<>();
         private final Map<Long, Integer> todayHits = new HashMap<>();
-        private LocalDate hitDate = LocalDate.now(ZoneOffset.UTC);
+        private LocalDate hitDate = LocalDate.now(BEIJING);
 
         synchronized PolicyContext snapshot(List<DealPolicy> policies) {
             rotateIfNeeded();
@@ -83,7 +84,7 @@ public final class InMemoryUserPolicyStatsStore implements UserPolicyStatsStore 
         }
 
         private void rotateIfNeeded() {
-            LocalDate today = LocalDate.now(ZoneOffset.UTC);
+            LocalDate today = LocalDate.now(BEIJING);
             if (!today.equals(hitDate)) {
                 todayHits.clear();
                 hitDate = today;

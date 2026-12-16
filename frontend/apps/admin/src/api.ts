@@ -65,6 +65,7 @@ export interface Policy {
   id: number
   name: string
   gameCode: string
+  gameMode?: string
   targetType: string
   targetValue: string
   targetWinrateMin: number
@@ -76,6 +77,15 @@ export interface Policy {
   dailyQuota: number
   priority: number
   active: boolean
+}
+
+export interface PolicyHitStats {
+  policyId: number
+  todayHits: number
+  sevenDayHits: number
+  settledHits: number
+  targetWins: number
+  actualWinrate: number | null
 }
 
 export interface PolicyPlayerOption {
@@ -99,9 +109,11 @@ export interface PreviewResult {
   killSwitchEnabled: boolean
   userId: number
   totalGames: number
+  gameMode?: string
   hit: boolean
   policyId?: number
   policyName?: string
+  policyGameMode?: string
   targetWinrate?: number[]
   hitRate?: number
   maxSwaps?: number

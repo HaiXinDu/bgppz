@@ -8,6 +8,7 @@ import {
   formatFreqText,
   formatPolicyTarget,
   parseUserIds,
+  policyModeLabel,
   strengthLevelLabel,
   toPct
 } from '../utils/format'
@@ -61,10 +62,12 @@ function blankForm() {
   return {
     name: '',
     gameCode: 'ddzz',
+    gameMode: 'ALL' as 'ALL' | 'CLASSIC' | 'NO_SHUFFLE',
     targetType: 'NEWBIE' as 'NEWBIE' | 'USER' | 'USER_GROUP',
     targetValue: '5',
     winrateMinPct: 58,
     winrateMaxPct: 68,
+    hitRate: 1,
     maxSwaps: 4,
     cooldownWindow: 10,
     cooldownMax: 10,
@@ -93,13 +96,17 @@ function hydrate(policy: Policy | null) {
   }
   const normalizedTarget =
     policy.targetType === 'USER' || policy.targetType === 'USER_GROUP' ? policy.targetType : 'NEWBIE'
+  const normalizedMode =
+    policy.gameMode === 'CLASSIC' || policy.gameMode === 'NO_SHUFFLE' ? policy.gameMode : 'ALL'
   Object.assign(form, {
     name: policy.name,
     gameCode: policy.gameCode || 'ddzz',
+    gameMode: normalizedMode,
     targetType: normalizedTarget,
     targetValue: policy.targetValue,
     winrateMinPct: toPct(policy.targetWinrateMin),
     winrateMaxPct: toPct(policy.targetWinrateMax),
+    hitRate: typeof policy.hitRate === 'number' && Number.isFinite(policy.hitRate) ? policy.hitRate : 1,
     maxSwaps: policy.maxSwaps,
     cooldownWindow: policy.cooldownWindow,
     cooldownMax: policy.cooldownMax,
@@ -194,6 +201,7 @@ const autoName = computed(() => {
 })
 
 const summaryText = computed(() => {
+  const modeLabel = policyModeLabel(form.gameMode)
   const target = formatPolicyTarget(
     { targetType: form.targetType, targetValue: form.targetValue },
     dashboard.policyPlayerCache
@@ -201,7 +209,7 @@ const summaryText = computed(() => {
   const level = strengthLevelLabel((Number(form.winrateMinPct) || 0) / 100, (Number(form.winrateMaxPct) || 0) / 100)
   const freq = formatFreqText(Number(form.cooldownWindow) || 1, Number(form.cooldownMax) || 0)
   const state = form.status === 'ACTIVE' ? '保存后立即生效。' : '当前为停用状态，暂不生效。'
-  return `对「${target}」触发「${level}」（目标胜率 ${form.winrateMinPct}%~${form.winrateMaxPct}%，最多换 ${form.maxSwaps} 张），${freq}，日配额 ${form.dailyQuota}。${state}`
+  return `在「${modeLabel}」下对「${target}」触发「${level}」（目标胜率 ${form.winrateMinPct}%~${form.winrateMaxPct}%，最多换 ${form.maxSwaps} 张），${freq}，日配额 ${form.dailyQuota}。${state}`
 })
 
 function selectStrength(tier: StrengthTier) {
@@ -247,10 +255,12 @@ async function submit() {
   const payload = {
     name: (form.name.trim() || autoName.value).slice(0, 64),
     gameCode: form.gameCode.trim(),
+    gameMode: form.gameMode,
     targetType: form.targetType,
     targetValue: form.targetValue.trim(),
     winrateMin: Number((Number(form.winrateMinPct) / 100).toFixed(4)),
     winrateMax: Number((Number(form.winrateMaxPct) / 100).toFixed(4)),
+    hitRate: form.hitRate,
     maxSwaps: Math.trunc(Number(form.maxSwaps)),
     cooldownWindow: Math.trunc(Number(form.cooldownWindow)),
     cooldownMax: Math.trunc(Number(form.cooldownMax)),
@@ -315,6 +325,21 @@ async function submit() {
           <button type="button" class="seg-tab" :class="{ on: form.targetType === 'USER_GROUP' }" @click="form.targetType = 'USER_GROUP'">
             用户分组
           </button>
+        </div>
+
+        <div class="mode-field">
+          <span class="field-caption">适用模式</span>
+          <div class="seg-tabs" role="group" aria-label="适用模式">
+            <button type="button" class="seg-tab" :class="{ on: form.gameMode === 'ALL' }" @click="form.gameMode = 'ALL'">
+              全部模式
+            </button>
+            <button type="button" class="seg-tab" :class="{ on: form.gameMode === 'CLASSIC' }" @click="form.gameMode = 'CLASSIC'">
+              经典模式
+            </button>
+            <button type="button" class="seg-tab" :class="{ on: form.gameMode === 'NO_SHUFFLE' }" @click="form.gameMode = 'NO_SHUFFLE'">
+              不洗牌模式
+            </button>
+          </div>
         </div>
 
         <div v-if="form.targetType === 'NEWBIE'" class="inline-picker">
@@ -427,7 +452,7 @@ async function submit() {
           <label>冷却窗口局数<input v-model.number="form.cooldownWindow" type="number" min="1" /></label>
           <label>窗口最多触发<input v-model.number="form.cooldownMax" type="number" min="0" /></label>
           <label>每日触发配额<input v-model.number="form.dailyQuota" type="number" min="0" /></label>
-          <label>优先级（越大越先匹配）<input v-model.number="form.priority" type="number" min="0" /></label>
+          <label>优先级（数字越小优先级越高）<input v-model.number="form.priority" type="number" min="0" /></label>
         </div>
       </section>
 
@@ -502,6 +527,20 @@ async function submit() {
   margin: 0;
   font-size: 13px;
   color: var(--text-primary);
+}
+
+.mode-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.field-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .inline-picker,

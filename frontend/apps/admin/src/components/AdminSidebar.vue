@@ -101,8 +101,8 @@ function handleSelect(tab: Tab) {
     >
       <div class="ss-row">
         <span>发牌干预</span>
-        <em class="ss-chip" :class="{ paused: dashboard.stats.killSwitchEnabled }">
-          <i></i>{{ dashboard.stats.killSwitchEnabled ? '已暂停' : '运行中' }}
+        <em class="ss-chip" :class="{ paused: !dashboard.stats.killSwitchEnabled }">
+          <i></i>{{ dashboard.stats.killSwitchEnabled ? '运行中' : '已暂停' }}
         </em>
       </div>
       <div class="ss-row">

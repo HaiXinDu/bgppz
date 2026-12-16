@@ -39,7 +39,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.IntFunction;
@@ -85,6 +84,7 @@ final class TableHandEngine {
     private final LongSupplier clock;
     private final Supplier<RoundRules> roundRulesSupplier;
     private final IntFunction<GameConfig> catalogChecker;
+    private final Supplier<UserPolicyStatsStore> userPolicyStatsStore;
 
     TableHandEngine(DealPipeline dealPipeline,
                     DealPolicyProvider policyProvider,
@@ -96,6 +96,21 @@ final class TableHandEngine {
                     LongSupplier clock,
                     Supplier<RoundRules> roundRulesSupplier,
                     IntFunction<GameConfig> catalogChecker) {
+        this(dealPipeline, policyProvider, killSwitch, repository, broadcaster, coinLedger,
+                settlement, clock, roundRulesSupplier, catalogChecker, () -> null);
+    }
+
+    TableHandEngine(DealPipeline dealPipeline,
+                    DealPolicyProvider policyProvider,
+                    KillSwitch killSwitch,
+                    GameRepository repository,
+                    TableBroadcaster broadcaster,
+                    CoinLedger coinLedger,
+                    TableSettlementAndRecovery settlement,
+                    LongSupplier clock,
+                    Supplier<RoundRules> roundRulesSupplier,
+                    IntFunction<GameConfig> catalogChecker,
+                    Supplier<UserPolicyStatsStore> userPolicyStatsStore) {
         this.dealPipeline = dealPipeline;
         this.policyProvider = policyProvider;
         this.killSwitch = killSwitch;
@@ -106,6 +121,7 @@ final class TableHandEngine {
         this.clock = clock;
         this.roundRulesSupplier = roundRulesSupplier;
         this.catalogChecker = catalogChecker;
+        this.userPolicyStatsStore = userPolicyStatsStore == null ? () -> null : userPolicyStatsStore;
     }
 
     void bid(Table table, Seat seat, int score) {
@@ -246,22 +262,26 @@ final class TableHandEngine {
             int round = table.nextRound();
             String serverSeed = CommitReveal.newServerSeed();
 
-            DealPolicyResolver resolver = new DealPolicyResolver(
-                    rules.values().required("policyEnabled").asBoolean() ? policyProvider.activePolicies() : List.of(),
-                    killSwitch);
-            DealPolicy matched = null;
-            int targetSeat = -1;
+            List<DealPolicy> activePolicies = rules.values().required("policyEnabled").asBoolean()
+                    ? policyProvider.activePolicies()
+                    : List.of();
+            DealPolicyResolver resolver = new DealPolicyResolver(activePolicies, killSwitch);
+            UserPolicyStatsStore statsStore = userPolicyStatsStore.get();
+            List<SeatPolicyCandidate> candidates = new ArrayList<>();
             for (Seat seat : table.seats()) {
-                if (seat.userId() == null || seat.userId() < 0) {
+                if (seat.userId() == null || seat.userId() <= 0) {
                     continue;
                 }
-                Optional<DealPolicy> policy = resolver.resolve(seat.userId(), contextOf(seat));
-                if (policy.isPresent()) {
-                    matched = policy.get();
-                    targetSeat = seat.no();
-                    break;
-                }
+                PolicyContext context = contextOf(seat, statsStore, activePolicies);
+                resolver.resolve(seat.userId(), context, table.gameMode())
+                        .ifPresent(policy -> candidates.add(new SeatPolicyCandidate(seat.no(), policy)));
             }
+            SeatPolicyCandidate winner = candidates.stream()
+                    .min(Comparator.comparingInt((SeatPolicyCandidate c) -> c.policy().priority())
+                            .thenComparingInt(c -> Math.floorMod(round + c.seatNo(), 3)))
+                    .orElse(null);
+            DealPolicy matched = winner == null ? null : winner.policy();
+            int targetSeat = winner == null ? -1 : winner.seatNo();
 
             DealResult deal = dealPipeline.deal(new DealRequest(
                     table.id(), round, serverSeed, matched, targetSeat, table.gameMode()));
@@ -273,7 +293,7 @@ final class TableHandEngine {
                 userIds[seat.no()] = seat.userId() == null ? 0L : seat.userId();
             }
             long handId = repository.saveHand(table.id(), round, table.baseScore(), deal,
-                    matched == null ? null : matched.id(), userIds);
+                    matched == null ? null : matched.id(), targetSeat, userIds);
             roundRules.bind(GameCodes.DDZZ, handId, rules);
             state.limitPayout(rules.maxPayout());
             HandRuntime runtime = new HandRuntime(handId, state, deal, deadlineFor(table, state));
@@ -283,7 +303,11 @@ final class TableHandEngine {
             for (Seat seat : table.seats()) {
                 seat.setReady(seat.robot());
                 seat.increaseGames();
-                seat.recordPolicy(seat.no() == targetSeat && matched != null ? matched.id() : -1L);
+                long seatPolicyId = seat.no() == targetSeat && matched != null ? matched.id() : -1L;
+                seat.recordPolicy(seatPolicyId);
+                if (statsStore != null && seat.userId() != null && seat.userId() > 0) {
+                    statsStore.recordGame(seat.userId(), seatPolicyId);
+                }
             }
 
             for (Seat seat : table.seats()) {
@@ -435,13 +459,20 @@ final class TableHandEngine {
         return seat.robot() ? SOURCE_BOT : SOURCE_TIMEOUT;
     }
 
-    private PolicyContext contextOf(Seat seat) {
+    private PolicyContext contextOf(Seat seat, UserPolicyStatsStore statsStore,
+                                    List<DealPolicy> activePolicies) {
+        if (statsStore != null && seat.userId() != null && seat.userId() > 0) {
+            return statsStore.contextOf(seat.userId(), activePolicies);
+        }
         Map<Long, Integer> recent = new HashMap<>();
         Map<Long, Integer> today = new HashMap<>();
-        for (DealPolicy policy : policyProvider.activePolicies()) {
+        for (DealPolicy policy : activePolicies) {
             recent.put(policy.id(), seat.recentHits(policy.id(), policy.cooldownWindow()));
             today.put(policy.id(), seat.todayHits(policy.id()));
         }
         return new PolicyContext(seat.totalGames(), recent, today);
+    }
+
+    private record SeatPolicyCandidate(int seatNo, DealPolicy policy) {
     }
 }

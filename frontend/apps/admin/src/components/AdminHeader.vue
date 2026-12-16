@@ -82,12 +82,12 @@ const syncLabel = computed(() => {
         v-if="auth.can('system:config') && dashboard.stats"
         type="button"
         class="btn mini"
-        :class="dashboard.stats.killSwitchEnabled ? 'primary' : 'danger'"
+        :class="dashboard.stats.killSwitchEnabled ? 'danger' : 'primary'"
         :disabled="dashboard.killSwitchBusy"
         @click="dashboard.toggleKillSwitch()"
       >
         <WzIcon name="zap" :size="13" />
-        <span>{{ dashboard.stats.killSwitchEnabled ? '恢复发牌干预' : '一键关闭干预' }}</span>
+        <span>{{ dashboard.stats.killSwitchEnabled ? '一键暂停干预' : '恢复发牌干预' }}</span>
       </button>
 
       <WzLangSwitch />

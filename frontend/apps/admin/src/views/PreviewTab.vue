@@ -5,14 +5,18 @@ import KpiStrip, { type KpiItem } from '../components/ui/KpiStrip.vue'
 import StatusBadge from '../components/ui/StatusBadge.vue'
 import { useDashboardStore } from '../stores/dashboard'
 import { useUiStore } from '../stores/ui'
-import { toPct } from '../utils/format'
+import { ddzzModeLabel, policyModeLabel, toPct } from '../utils/format'
 
 const dashboard = useDashboardStore()
 const ui = useUiStore()
 
 const preview = ref<PreviewResult | null>(null)
 const batchResults = ref<PreviewResult[]>([])
-const form = reactive({ userId: '', totalGames: 0 })
+const form = reactive({
+  userId: '',
+  totalGames: 0,
+  gameMode: 'CLASSIC' as 'CLASSIC' | 'NO_SHUFFLE'
+})
 const error = ref('')
 const busy = ref(false)
 const batchBusy = ref(false)
@@ -41,7 +45,7 @@ async function runPreview() {
   busy.value = true
   try {
     preview.value = await api<PreviewResult>(
-      `/api/admin/policies/preview?userId=${encodeURIComponent(valid.uid)}&totalGames=${valid.totalGames}`
+      `/api/admin/policies/preview?userId=${encodeURIComponent(valid.uid)}&totalGames=${valid.totalGames}&gameMode=${encodeURIComponent(form.gameMode)}`
     )
   } catch (e) {
     ui.notify(e instanceof Error ? e.message : String(e), 'error')
@@ -59,7 +63,7 @@ async function runBatchCurve() {
     batchResults.value = await Promise.all(
       checkpoints.map((games) =>
         api<PreviewResult>(
-          `/api/admin/policies/preview?userId=${encodeURIComponent(valid.uid)}&totalGames=${games}`
+          `/api/admin/policies/preview?userId=${encodeURIComponent(valid.uid)}&totalGames=${games}&gameMode=${encodeURIComponent(form.gameMode)}`
         )
       )
     )
@@ -71,16 +75,17 @@ async function runBatchCurve() {
 }
 
 function previewKpis(result: PreviewResult): KpiItem[] {
+  const modeText = ddzzModeLabel(result.gameMode ?? form.gameMode)
   const items: KpiItem[] = [
     {
       label: '全局总开关',
-      value: result.killSwitchEnabled ? '已关闭干预' : '运行中',
-      tone: result.killSwitchEnabled ? 'loss' : 'win'
+      value: result.killSwitchEnabled ? '运行中' : '已暂停',
+      tone: result.killSwitchEnabled ? 'win' : 'loss'
     },
     {
       label: '模拟目标',
       value: `用户 #${result.userId}`,
-      sub: `模拟局数：已打 ${result.totalGames} 局`
+      sub: `模拟模式：${modeText} · 已打 ${result.totalGames} 局`
     }
   ]
   if (result.hit) {
@@ -88,7 +93,7 @@ function previewKpis(result: PreviewResult): KpiItem[] {
       {
         label: '命中策略',
         value: result.policyName || `#${result.policyId}`,
-        sub: `策略 #${result.policyId} · 最多换 ${result.maxSwaps ?? 0} 张`,
+        sub: `策略 #${result.policyId} · ${policyModeLabel(result.policyGameMode)} · 最多换 ${result.maxSwaps ?? 0} 张`,
         tone: 'gold'
       },
       {
@@ -104,7 +109,7 @@ function previewKpis(result: PreviewResult): KpiItem[] {
     items.push({
       label: '命中结果',
       value: '纯随机发牌',
-      sub: result.killSwitchEnabled ? '全局总开关处于关闭状态' : '当前条件下无匹配的生效策略'
+      sub: result.killSwitchEnabled ? '当前条件下无匹配的生效策略' : '全部干预策略已阻断'
     })
   }
   return items
@@ -148,6 +153,13 @@ onMounted(async () => {
           模拟已打局数
           <input v-model.number="form.totalGames" class="tabular" type="number" min="0" />
         </label>
+        <label>
+          斗地主模式
+          <select v-model="form.gameMode">
+            <option value="CLASSIC">经典模式</option>
+            <option value="NO_SHUFFLE">不洗牌模式</option>
+          </select>
+        </label>
       </div>
 
       <p v-if="error" class="alert" style="margin-top: 12px">{{ error }}</p>
@@ -164,7 +176,12 @@ onMounted(async () => {
 
     <section v-if="preview" class="card highlight-card">
       <header class="card-head">
-        <h3>单点模拟结果</h3>
+        <div class="card-title-group">
+          <h3>单点模拟结果</h3>
+          <StatusBadge :tone="(preview.gameMode ?? form.gameMode) === 'NO_SHUFFLE' ? 'gold' : 'info'">
+            {{ ddzzModeLabel(preview.gameMode ?? form.gameMode) }}
+          </StatusBadge>
+        </div>
         <StatusBadge :tone="preview.hit ? 'win' : 'muted'" dot>
           {{ preview.hit ? '命中发牌策略' : '纯随机发牌（未命中）' }}
         </StatusBadge>
@@ -176,7 +193,9 @@ onMounted(async () => {
       <header class="card-head">
         <div>
           <h3>多阶段局数命中轨迹 · 用户 #{{ batchResults[0].userId }}</h3>
-          <p class="card-sub">直观验证新手保护期切出点与高优先级策略覆盖范围</p>
+          <p class="card-sub">
+            模拟模式：{{ ddzzModeLabel(batchResults[0].gameMode ?? form.gameMode) }} · 直观验证新手保护期切出点与高优先级策略覆盖范围
+          </p>
         </div>
       </header>
 
@@ -187,6 +206,7 @@ onMounted(async () => {
               <th>已打局数节点</th>
               <th>命中状态</th>
               <th>命中策略</th>
+              <th>适用模式</th>
               <th>胜率目标</th>
               <th class="num">最大换牌数</th>
             </tr>
@@ -200,6 +220,12 @@ onMounted(async () => {
                 </StatusBadge>
               </td>
               <td>{{ row.hit ? `${row.policyName} (#${row.policyId})` : '—' }}</td>
+              <td>
+                <StatusBadge v-if="row.hit" :tone="row.policyGameMode === 'NO_SHUFFLE' ? 'gold' : row.policyGameMode === 'CLASSIC' ? 'info' : 'muted'">
+                  {{ policyModeLabel(row.policyGameMode) }}
+                </StatusBadge>
+                <span v-else class="txt-muted">—</span>
+              </td>
               <td>
                 {{ row.hit && row.targetWinrate ? `${toPct(row.targetWinrate[0])}% ~ ${toPct(row.targetWinrate[1])}%` : '—' }}
               </td>

@@ -1,5 +1,7 @@
 package com.wz.deal.policy;
 
+import com.wz.ddzz.hand.GameMode;
+
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -27,11 +29,17 @@ public final class DealPolicyResolver {
     }
 
     public Optional<DealPolicy> resolve(long userId, PolicyContext context) {
+        return resolve(userId, context, GameMode.CLASSIC);
+    }
+
+    public Optional<DealPolicy> resolve(long userId, PolicyContext context, GameMode gameMode) {
         if (!killSwitch.enabled()) {
             return Optional.empty();
         }
-        return policies.stream()
-                .filter(policy -> policy.active())
+        GameMode effectiveMode = gameMode == null ? GameMode.CLASSIC : gameMode;
+        List<DealPolicy> candidates = policies.stream()
+                .filter(DealPolicy::active)
+                .filter(policy -> policy.matchesGameMode(effectiveMode))
                 .filter(policy -> policy.cooldownWindow() > 0
                         && policy.cooldownMax() >= 0 && policy.cooldownMax() <= policy.cooldownWindow())
                 .filter(policy -> policy.dailyQuota() >= 0)
@@ -42,9 +50,14 @@ public final class DealPolicyResolver {
                 .filter(policy -> context.recentHits(policy.id()) < policy.cooldownMax())
                 .filter(policy -> context.todayHits(policy.id()) < policy.dailyQuota())
                 .filter(policy -> policy.targetWinrateMin() < policy.targetWinrateMax())
-                .filter(policy -> policy.hitRate() >= 1.0
-                        || (policy.hitRate() > 0.0 && random.getAsDouble() < policy.hitRate()))
-                .sorted(Comparator.comparingInt(DealPolicy::priority))
-                .findFirst();
+                .sorted(Comparator.comparingInt(DealPolicy::priority).thenComparingLong(DealPolicy::id))
+                .toList();
+        for (DealPolicy policy : candidates) {
+            if (policy.hitRate() >= 1.0
+                    || (policy.hitRate() > 0.0 && random.getAsDouble() < policy.hitRate())) {
+                return Optional.of(policy);
+            }
+        }
+        return Optional.empty();
     }
 }

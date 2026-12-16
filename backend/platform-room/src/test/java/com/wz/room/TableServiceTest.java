@@ -8,6 +8,7 @@ import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.RuleBotStrategy;
 import com.wz.ai.winrate.WinRateTable;
 import com.wz.deal.DealPipeline;
+import com.wz.deal.policy.DealPolicy;
 import com.wz.deal.policy.KillSwitch;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.hand.GameMode;
@@ -23,6 +24,7 @@ import com.wz.room.service.DealPolicyProvider;
 import com.wz.room.service.TableBroadcaster;
 import com.wz.room.service.TableRegistry;
 import com.wz.room.service.TableService;
+import com.wz.room.service.UserPolicyStatsStore;
 import com.wz.room.snapshot.TableSnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -717,6 +719,189 @@ class TableServiceTest {
                 .isEqualTo(ErrorCode.BAD_REQUEST);
     }
 
+    @Test
+    @DisplayName("同优先级多真人同桌按轮次轮转目标座位，消除 0 号位独占偏置")
+    void multiHumanPolicySelectionRotatesTargetSeatAcrossRounds() {
+        DealPolicy allPolicy = new DealPolicy(101L, "全服轮转", "ddzz", DealPolicy.MODE_ALL,
+                "ALL", null, 0.55, 0.70, 1.0, 4, 20, 20, 100, 10, true);
+        PolicyRecordingRepository repo = new PolicyRecordingRepository();
+        TestableTableService policyService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()),
+                () -> List.of(allPolicy), repo);
+
+        Table table = policyService.createTable(1, GameMode.CLASSIC);
+        for (int i = 0; i < 3; i++) {
+            policyService.join(table.id(), 9100L + i, "H" + i, "sh" + i);
+        }
+
+        java.util.List<Integer> hitSeats = new java.util.ArrayList<>();
+        for (int r = 1; r <= 3; r++) {
+            for (int i = 0; i < 3; i++) {
+                policyService.ready(table.id(), i, 9100L + i, true);
+            }
+            hitSeats.add(repo.savedHands.get(repo.savedHands.size() - 1).targetSeat());
+            playToSettle(policyService, table);
+        }
+
+        // round 1 -> seat 2 ((1+2)%3==0), round 2 -> seat 1 ((2+1)%3==0), round 3 -> seat 0 ((3+0)%3==0)
+        assertThat(hitSeats).containsExactly(2, 1, 0);
+        assertThat(repo.savedHands).allSatisfy(h -> assertThat(h.policyId()).isEqualTo(101L));
+    }
+
+    @Test
+    @DisplayName("非 0 号位命中更高优先级策略时覆盖 0 号位")
+    void higherPrioritySeatOverridesSeatZero() {
+        DealPolicy seatZeroLowPriority = new DealPolicy(201L, "低优", "ddzz", DealPolicy.MODE_ALL,
+                "USER", "9200", 0.55, 0.70, 1.0, 4, 20, 5, 100, 50, true);
+        DealPolicy seatTwoHighPriority = new DealPolicy(202L, "高优", "ddzz", DealPolicy.MODE_ALL,
+                "USER", "9202", 0.55, 0.70, 1.0, 4, 20, 5, 100, 5, true);
+        PolicyRecordingRepository repo = new PolicyRecordingRepository();
+        TestableTableService policyService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()),
+                () -> List.of(seatZeroLowPriority, seatTwoHighPriority), repo);
+
+        Table table = policyService.createTable(1, GameMode.CLASSIC);
+        for (int i = 0; i < 3; i++) {
+            policyService.join(table.id(), 9200L + i, "P" + i, "sp" + i);
+        }
+        for (int i = 0; i < 3; i++) {
+            policyService.ready(table.id(), i, 9200L + i, true);
+        }
+
+        SavedHand saved = repo.savedHands.get(0);
+        assertThat(saved.policyId()).isEqualTo(202L);
+        assertThat(saved.targetSeat()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("开局策略按 CLASSIC/NO_SHUFFLE/ALL 模式精确过滤")
+    void startHandFiltersPoliciesByTableGameMode() {
+        DealPolicy classicOnly = new DealPolicy(301L, "经典专用", "ddzz", DealPolicy.MODE_CLASSIC,
+                "USER", "9301", 0.55, 0.70, 1.0, 4, 20, 5, 100, 10, true);
+        DealPolicy noShuffleOnly = new DealPolicy(302L, "不洗牌专用", "ddzz", DealPolicy.MODE_NO_SHUFFLE,
+                "USER", "9301", 0.55, 0.70, 1.0, 4, 20, 5, 100, 10, true);
+        DealPolicy fallbackAll = new DealPolicy(303L, "通用兜底", "ddzz", DealPolicy.MODE_ALL,
+                "USER", "9302", 0.55, 0.70, 1.0, 4, 20, 5, 100, 50, true);
+        PolicyRecordingRepository repo = new PolicyRecordingRepository();
+        TestableTableService policyService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()),
+                () -> List.of(classicOnly, noShuffleOnly, fallbackAll), repo);
+
+        Table classicTable = policyService.createTable(1, GameMode.CLASSIC);
+        policyService.join(classicTable.id(), 9301L, "U1", "sc1");
+        policyService.join(classicTable.id(), 9302L, "U2", "sc2");
+        policyService.join(classicTable.id(), 9303L, "U3", "sc3");
+        for (int i = 0; i < 3; i++) {
+            policyService.ready(classicTable.id(), i, 9301L + i, true);
+        }
+
+        Table noShuffleTable = policyService.createTable(1, GameMode.NO_SHUFFLE);
+        policyService.join(noShuffleTable.id(), 9301L, "U1", "sn1");
+        policyService.join(noShuffleTable.id(), 9302L, "U2", "sn2");
+        policyService.join(noShuffleTable.id(), 9303L, "U3", "sn3");
+        for (int i = 0; i < 3; i++) {
+            policyService.ready(noShuffleTable.id(), i, 9301L + i, true);
+        }
+
+        Table allOnlyTable = policyService.createTable(1, GameMode.NO_SHUFFLE);
+        policyService.join(allOnlyTable.id(), 9302L, "U2", "sa2");
+        policyService.join(allOnlyTable.id(), 9304L, "U4", "sa4");
+        policyService.join(allOnlyTable.id(), 9305L, "U5", "sa5");
+        for (int i = 0; i < 3; i++) {
+            policyService.ready(allOnlyTable.id(), i, allOnlyTable.seat(i).userId(), true);
+        }
+
+        assertThat(repo.savedHands).hasSize(3);
+        assertThat(repo.savedHands.get(0).policyId()).isEqualTo(301L);
+        assertThat(repo.savedHands.get(1).policyId()).isEqualTo(302L);
+        assertThat(repo.savedHands.get(2).policyId()).isEqualTo(303L);
+    }
+
+    @Test
+    @DisplayName("注入 UserPolicyStatsStore 后跨桌累计局数与冷却/日配额持久生效")
+    void userPolicyStatsStorePersistsCooldownAcrossTables() {
+        DealPolicy newbieOnce = new DealPolicy(401L, "新手1次", "ddzz", DealPolicy.MODE_ALL,
+                "NEWBIE", "5", 0.55, 0.70, 1.0, 4, 10, 1, 10, 10, true);
+        PolicyRecordingRepository repo = new PolicyRecordingRepository();
+        TestableTableService policyService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()),
+                () -> List.of(newbieOnce), repo);
+        policyService.setUserPolicyStatsStore(UserPolicyStatsStore.inMemory());
+
+        // 第一张桌（练习桌）：9401 首次开局命中 401
+        TableService.JoinResult first = policyService.startPractice(9401L, "N1", 1, BotLevel.NORMAL);
+        Table table1 = policyService.tables().stream()
+                .filter(t -> t.id() == first.view().tableId()).findFirst().orElseThrow();
+        policyService.ready(table1.id(), first.seat(), 9401L, true);
+        assertThat(repo.savedHands.get(0).policyId()).isEqualTo(401L);
+        assertThat(repo.savedHands.get(0).targetSeat()).isEqualTo(first.seat());
+
+        // 换到全新第二张桌：Seat 状态全新，但 UserPolicyStatsStore 记住冷却窗口已满，不得再命中
+        TableService.JoinResult second = policyService.startPractice(9401L, "N1", 1, BotLevel.NORMAL);
+        Table table2 = policyService.tables().stream()
+                .filter(t -> t.id() == second.view().tableId()).findFirst().orElseThrow();
+        policyService.ready(table2.id(), second.seat(), 9401L, true);
+        assertThat(repo.savedHands.get(1).policyId()).isNull();
+        assertThat(repo.savedHands.get(1).targetSeat()).isEqualTo(-1);
+    }
+
+    private void playToSettle(TableService targetService, Table table) {
+        RuleBotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 42L);
+        for (int steps = 0; steps < 600; steps++) {
+            TableView view = targetService.view(table.id());
+            if ("SETTLE".equals(view.status())) {
+                return;
+            }
+            int seat = view.currentSeat();
+            if ("BIDDING".equals(view.status())) {
+                targetService.bid(table.id(), seat, uid(table, seat), 3);
+                continue;
+            }
+            HandState state = table.hand().state();
+            int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+            Play choice = bot.choose(new BotContext(seat, state.handOf(seat), state.lastPlay(),
+                    state.lastPlaySeat(), state.landlordSeat(), sizes));
+            if (choice.isPass()) {
+                targetService.pass(table.id(), seat, uid(table, seat));
+            } else {
+                targetService.play(table.id(), seat, uid(table, seat),
+                        choice.cards().stream().map(Card::code).toList());
+            }
+        }
+    }
+
+    private record SavedHand(Long policyId, int targetSeat) {
+    }
+
+    private static final class PolicyRecordingRepository implements GameRepository {
+        private final java.util.List<SavedHand> savedHands = new java.util.ArrayList<>();
+
+        @Override
+        public long saveHand(long tableId, int roundNo, int baseScore, com.wz.deal.DealResult deal,
+                             Long policyId, long[] userIds) {
+            return saveHand(tableId, roundNo, baseScore, deal, policyId, -1, userIds);
+        }
+
+        @Override
+        public long saveHand(long tableId, int roundNo, int baseScore, com.wz.deal.DealResult deal,
+                             Long policyId, int targetSeat, long[] userIds) {
+            savedHands.add(new SavedHand(policyId, targetSeat));
+            return savedHands.size();
+        }
+
+        @Override
+        public void saveBid(long handId, int seq, int seat, int score, String source) {
+        }
+
+        @Override
+        public void savePlay(long handId, int seq, int seat, Play play, String source) {
+        }
+
+        @Override
+        public void settleHand(long handId, int landlordSeat, int winnerSeat, int multiplier, int[] deltas) {
+        }
+    }
+
     private Table find(long tableId) {
         return service.tables().stream()
                 .filter(table -> table.id() == tableId)
@@ -733,8 +918,19 @@ class TableServiceTest {
         }
 
         private TestableTableService(TableRegistry registry, DealPipeline pipeline, RoomSettings settings) {
-            super(registry, pipeline, DealPolicyProvider.empty(), KillSwitch.alwaysOn(),
-                    GameRepository.noop(), TableBroadcaster.noop(),
+            this(registry, pipeline, DealPolicyProvider.empty(), GameRepository.noop(), settings);
+        }
+
+        private TestableTableService(TableRegistry registry, DealPipeline pipeline,
+                                     DealPolicyProvider policyProvider, GameRepository repository) {
+            this(registry, pipeline, policyProvider, repository, new RoomSettings());
+        }
+
+        private TestableTableService(TableRegistry registry, DealPipeline pipeline,
+                                     DealPolicyProvider policyProvider, GameRepository repository,
+                                     RoomSettings settings) {
+            super(registry, pipeline, policyProvider, KillSwitch.alwaysOn(),
+                    repository, TableBroadcaster.noop(),
                     com.wz.score.CoinLedger.noop(),
                     com.wz.room.snapshot.TableSnapshotStore.noop(),
                     com.wz.room.cluster.TableLock.none(), settings);

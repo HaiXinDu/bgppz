@@ -5,7 +5,7 @@ export interface KpiItem {
   sub?: string
   delta?: string
   deltaTone?: 'win' | 'loss' | 'muted'
-  tone?: 'default' | 'gold' | 'win' | 'loss' | 'warn' | 'info'
+  tone?: 'default' | 'muted' | 'gold' | 'win' | 'loss' | 'warn' | 'info'
   clickable?: boolean
 }
 

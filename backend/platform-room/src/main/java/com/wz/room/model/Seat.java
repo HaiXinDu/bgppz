@@ -1,7 +1,7 @@
 package com.wz.room.model;
 
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -13,6 +13,7 @@ public final class Seat {
     private static final int DEFAULT_COOLDOWN_WINDOW = 20;
     private static final int MAX_COOLDOWN_HISTORY = 1_000;
     private static final String DATE_PATTERN = "yyyy-MM-dd";
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     private final int no;
     private Long userId;
@@ -28,7 +29,7 @@ public final class Seat {
     private int totalGames;
     private final Deque<Long> recentPolicyHits = new ArrayDeque<>();
     private final Map<Long, Integer> todayPolicyHits = new HashMap<>();
-    private LocalDate policyHitDate = utcDate();
+    private LocalDate policyHitDate = beijingDate();
 
     public Seat(int no) {
         this.no = no;
@@ -197,7 +198,7 @@ public final class Seat {
     private void clearPolicyState() {
         recentPolicyHits.clear();
         todayPolicyHits.clear();
-        policyHitDate = utcDate();
+        policyHitDate = beijingDate();
     }
 
     public java.util.List<Long> recentPolicyIds() {
@@ -231,25 +232,25 @@ public final class Seat {
     }
 
     private void rotatePolicyDayIfNeeded() {
-        LocalDate today = utcDate();
+        LocalDate today = beijingDate();
         if (!today.equals(policyHitDate)) {
             todayPolicyHits.clear();
             policyHitDate = today;
         }
     }
 
-    private static LocalDate utcDate() {
-        return LocalDate.now(ZoneOffset.UTC);
+    private static LocalDate beijingDate() {
+        return LocalDate.now(BEIJING);
     }
 
     private static LocalDate parseDateOrToday(String value) {
         if (value == null || value.isBlank()) {
-            return utcDate();
+            return beijingDate();
         }
         try {
             return LocalDate.parse(value, DateTimeFormatter.ofPattern(DATE_PATTERN));
         } catch (RuntimeException ignored) {
-            return utcDate();
+            return beijingDate();
         }
     }
 

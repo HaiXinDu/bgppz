@@ -10,15 +10,22 @@ import org.springframework.stereotype.Repository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Repository
 public class PolicyRepository {
 
-    private static final String COLUMNS = "id, name, game_code, target_type, target_value, "
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
+
+    private static final String COLUMNS = "id, name, game_code, game_mode, target_type, target_value, "
             + "target_winrate_min, target_winrate_max, hit_rate, max_swaps, cooldown_window, cooldown_max, "
             + "daily_quota, priority, status";
 
@@ -58,11 +65,11 @@ public class PolicyRepository {
         long id = nextId();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         jdbcTemplate.update(
-                "INSERT INTO deal_policy (id, name, game_code, target_type, target_value, objective, "
+                "INSERT INTO deal_policy (id, name, game_code, game_mode, target_type, target_value, objective, "
                         + "target_winrate_min, target_winrate_max, hit_rate, max_swaps, cooldown_window, cooldown_max, "
                         + "daily_quota, priority, status, created_by, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, 'TARGET_WINRATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, draft.name(), draft.gameCode(), draft.targetType(), draft.targetValue(),
+                        + "VALUES (?, ?, ?, ?, ?, ?, 'TARGET_WINRATE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                id, draft.name(), draft.gameCode(), draft.gameMode(), draft.targetType(), draft.targetValue(),
                 draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
                 draft.active() ? "ACTIVE" : "PAUSED", actor, now, now);
@@ -72,10 +79,10 @@ public class PolicyRepository {
 
     public void update(long id, DealPolicy draft, String actor) {
         jdbcTemplate.update(
-                "UPDATE deal_policy SET name = ?, game_code = ?, target_type = ?, target_value = ?, "
+                "UPDATE deal_policy SET name = ?, game_code = ?, game_mode = ?, target_type = ?, target_value = ?, "
                         + "target_winrate_min = ?, target_winrate_max = ?, hit_rate = ?, max_swaps = ?, cooldown_window = ?, "
                         + "cooldown_max = ?, daily_quota = ?, priority = ?, status = ?, updated_at = ? WHERE id = ?",
-                draft.name(), draft.gameCode(), draft.targetType(), draft.targetValue(),
+                draft.name(), draft.gameCode(), draft.gameMode(), draft.targetType(), draft.targetValue(),
                 draft.targetWinrateMin(), draft.targetWinrateMax(), draft.hitRate(), draft.maxSwaps(),
                 draft.cooldownWindow(), draft.cooldownMax(), draft.dailyQuota(), draft.priority(),
                 draft.active() ? "ACTIVE" : "PAUSED", Timestamp.valueOf(LocalDateTime.now()), id);
@@ -89,15 +96,24 @@ public class PolicyRepository {
     }
 
     /**
-     * 重叠检测：同游戏下目标人群有交集就禁止同时生效。
+     * 重叠检测：同游戏且适用模式下目标人群有交集就禁止同时生效。
      * NEWBIE 都从第 0 局起算，任意两条必然重叠；USER 则按 id 集合求交集。
      */
     public Optional<DealPolicy> findConflict(DealPolicy candidate) {
         return findActive().stream()
                 .filter(policy -> policy.id() != candidate.id())
                 .filter(policy -> policy.gameCode().equals(candidate.gameCode()))
+                .filter(policy -> modesOverlap(policy.gameMode(), candidate.gameMode()))
                 .filter(policy -> targetsOverlap(policy, candidate))
                 .findFirst();
+    }
+
+    private boolean modesOverlap(String leftMode, String rightMode) {
+        String left = leftMode == null || leftMode.isBlank() ? DealPolicy.MODE_ALL : leftMode;
+        String right = rightMode == null || rightMode.isBlank() ? DealPolicy.MODE_ALL : rightMode;
+        return DealPolicy.MODE_ALL.equals(left)
+                || DealPolicy.MODE_ALL.equals(right)
+                || left.equals(right);
     }
 
     private boolean targetsOverlap(DealPolicy left, DealPolicy right) {
@@ -189,11 +205,69 @@ public class PolicyRepository {
         return id;
     }
 
+    /**
+     * 按北京时间统计各策略今日命中、近 7 天命中及目标座位实测胜率。
+     */
+    public List<PolicyHitStats> hitStats() {
+        LocalDate bjToday = LocalDate.now(BEIJING);
+        Timestamp todayStart = Timestamp.from(bjToday.atStartOfDay(BEIJING).toInstant());
+        Timestamp sevenDayStart = Timestamp.from(bjToday.minusDays(6).atStartOfDay(BEIJING).toInstant());
+
+        Map<Long, long[]> countsByPolicy = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT policy_id, "
+                        + "SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS today_hits, "
+                        + "COUNT(*) AS seven_day_hits "
+                        + "FROM game_hand "
+                        + "WHERE policy_id IS NOT NULL AND started_at >= ? "
+                        + "GROUP BY policy_id",
+                rs -> {
+                    long policyId = rs.getLong("policy_id");
+                    long[] counts = countsByPolicy.computeIfAbsent(policyId, k -> new long[4]);
+                    counts[0] = rs.getLong("today_hits");
+                    counts[1] = rs.getLong("seven_day_hits");
+                },
+                todayStart, sevenDayStart);
+
+        jdbcTemplate.query(
+                "SELECT h.policy_id, "
+                        + "COUNT(*) AS settled_hits, "
+                        + "SUM(CASE WHEN s.won = 1 THEN 1 ELSE 0 END) AS target_wins "
+                        + "FROM game_hand h "
+                        + "JOIN game_session s ON s.hand_id = h.id AND s.seat_no = h.policy_target_seat "
+                        + "WHERE h.policy_id IS NOT NULL AND h.policy_target_seat IS NOT NULL "
+                        + "AND h.started_at >= ? AND s.won IS NOT NULL "
+                        + "GROUP BY h.policy_id",
+                rs -> {
+                    long policyId = rs.getLong("policy_id");
+                    long[] counts = countsByPolicy.computeIfAbsent(policyId, k -> new long[4]);
+                    counts[2] = rs.getLong("settled_hits");
+                    counts[3] = rs.getLong("target_wins");
+                },
+                sevenDayStart);
+
+        List<PolicyHitStats> results = new ArrayList<>(countsByPolicy.size());
+        for (Map.Entry<Long, long[]> entry : countsByPolicy.entrySet()) {
+            long[] counts = entry.getValue();
+            long settledHits = counts[2];
+            long targetWins = counts[3];
+            Double actualWinrate = settledHits > 0 ? (double) targetWins / settledHits : null;
+            results.add(new PolicyHitStats(
+                    entry.getKey(), counts[0], counts[1], settledHits, targetWins, actualWinrate));
+        }
+        return results;
+    }
+
+    public record PolicyHitStats(long policyId, long todayHits, long sevenDayHits,
+                                 long settledHits, long targetWins, Double actualWinrate) {
+    }
+
     private static DealPolicy map(ResultSet rs, int rowNum) throws SQLException {
         return new DealPolicy(
                 rs.getLong("id"),
                 rs.getString("name"),
                 rs.getString("game_code"),
+                rs.getString("game_mode"),
                 rs.getString("target_type"),
                 rs.getString("target_value"),
                 rs.getDouble("target_winrate_min"),

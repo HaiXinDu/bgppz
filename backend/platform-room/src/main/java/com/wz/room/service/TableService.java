@@ -46,6 +46,9 @@ public class TableService {
     @Autowired(required = false)
     private BotPersonaProvider botPersonaProvider;
 
+    @Autowired(required = false)
+    private UserPolicyStatsStore userPolicyStatsStore;
+
     private final TableRegistry registry;
     private final TableLock tableLock;
     private final TableSettlementAndRecovery settlement;
@@ -65,7 +68,8 @@ public class TableService {
                 this::now, () -> this.catalog, () -> this.roundRules);
         this.handEngine = new TableHandEngine(
                 dealPipeline, policyProvider, killSwitch, repository, broadcaster, coinLedger,
-                this.settlement, this::now, () -> this.roundRules, this::checkCatalog);
+                this.settlement, this::now, () -> this.roundRules, this::checkCatalog,
+                () -> this.userPolicyStatsStore);
         this.lifecycle = new TableMatchLifecycle(
                 registry, broadcaster, coinLedger, snapshotStore, roomSettings,
                 this.settlement, this.handEngine, this::now,
@@ -74,6 +78,10 @@ public class TableService {
 
     public void setBotPersonaProvider(BotPersonaProvider botPersonaProvider) {
         this.botPersonaProvider = botPersonaProvider;
+    }
+
+    public void setUserPolicyStatsStore(UserPolicyStatsStore userPolicyStatsStore) {
+        this.userPolicyStatsStore = userPolicyStatsStore;
     }
 
     private com.wz.score.game.GameConfig checkCatalog(int baseScore) {

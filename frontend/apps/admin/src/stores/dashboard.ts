@@ -19,11 +19,16 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
   const ui = useUiStore()
 
   const stats = ref<Stats | null>(null)
+  const killSwitchFallback = ref<boolean | null>(null)
   const games = ref<AdminGameItem[]>([])
   const killSwitchBusy = ref(false)
   const autoRefresh = ref(true)
   const lastSyncAt = ref<Date | null>(null)
   const refreshing = ref(false)
+
+  const killSwitchEnabled = computed<boolean | null>(() =>
+    stats.value ? stats.value.killSwitchEnabled : killSwitchFallback.value
+  )
 
   const badges = reactive<Record<BadgeKey, number>>({
     pendingRecharge: 0,
@@ -51,9 +56,23 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
     try {
       const data = await api<Stats>('/api/admin/stats')
       stats.value = data
+      killSwitchFallback.value = data.killSwitchEnabled
       badges.activePolicies = data.activePolicies
     } catch {
       // Keep previous stats on transient poll failures
+    }
+  }
+
+  async function refreshKillSwitch() {
+    if (!auth.can('policy:read')) return
+    try {
+      const data = await api<{ killSwitchEnabled: boolean }>('/api/admin/kill-switch')
+      killSwitchFallback.value = data.killSwitchEnabled
+      if (stats.value) {
+        stats.value.killSwitchEnabled = data.killSwitchEnabled
+      }
+    } catch {
+      // Ignore background failure
     }
   }
 
@@ -123,22 +142,24 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
 
   async function toggleKillSwitch() {
     if (!stats.value || killSwitchBusy.value) return
-    const turningOffIntervention = !stats.value.killSwitchEnabled
+    const pausing = stats.value.killSwitchEnabled
+    const nextEnabled = !pausing
     const ok = await ui.confirm({
-      title: turningOffIntervention ? '确认全局关闭发牌干预？' : '确认恢复发牌干预调度？',
-      message: turningOffIntervention
-        ? '关闭后，平台所有发牌策略将立即暂停生效，所有新开对局恢复 100% 纯随机发牌。'
+      title: pausing ? '确认全局暂停发牌干预？' : '确认恢复发牌干预调度？',
+      message: pausing
+        ? '暂停后，平台所有发牌策略将立即停止生效，所有新开对局恢复 100% 纯随机发牌。'
         : '恢复后，已启用的发牌策略将按优先级与频控条件重新生效。',
       detail: `当前生效策略数：${stats.value.activePolicies} 项`,
-      confirmText: turningOffIntervention ? '立即关闭干预' : '恢复干预运行',
-      tone: turningOffIntervention ? 'danger' : 'primary'
+      confirmText: pausing ? '立即暂停干预' : '恢复发牌干预',
+      tone: pausing ? 'danger' : 'primary'
     })
     if (!ok) return
 
     killSwitchBusy.value = true
     try {
-      await api(`/api/admin/kill-switch?enabled=${turningOffIntervention}`, { method: 'POST' })
-      ui.notify(turningOffIntervention ? '已全局暂停发牌干预' : '已恢复发牌干预调度')
+      await api(`/api/admin/kill-switch?enabled=${nextEnabled}`, { method: 'POST' })
+      killSwitchFallback.value = nextEnabled
+      ui.notify(pausing ? '已全局暂停发牌干预' : '已恢复发牌干预调度')
       await refreshStats()
     } catch (e) {
       ui.notify(e instanceof Error ? e.message : String(e), 'error')
@@ -210,6 +231,7 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
 
   function resetAll() {
     stats.value = null
+    killSwitchFallback.value = null
     games.value = []
     badges.pendingRecharge = 0
     badges.confirmedAlerts = 0
@@ -224,6 +246,7 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
 
   return {
     stats,
+    killSwitchEnabled,
     games,
     badges,
     killSwitchBusy,
@@ -240,6 +263,7 @@ export const useDashboardStore = defineStore('admin-dashboard', () => {
     policyPlayersLoaded,
     totalPendingWork,
     refreshStats,
+    refreshKillSwitch,
     refreshGames,
     refreshBadges,
     toggleKillSwitch,

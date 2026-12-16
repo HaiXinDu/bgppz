@@ -4,13 +4,12 @@ import com.wz.deal.policy.DealPolicy;
 import com.wz.deal.policy.PolicyContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
@@ -20,10 +19,10 @@ import java.util.Map;
  * 基于 Redis 的用户维度策略计数，确保换桌、重连、多实例下局数、冷却窗口和当日配额准确。
  */
 @Component
-@Primary
 public class RedisUserPolicyStatsStore implements UserPolicyStatsStore {
 
     private static final Logger log = LoggerFactory.getLogger(RedisUserPolicyStatsStore.class);
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
     private static final String GAMES_PREFIX = "wz:policy:games:";
     private static final String RECENT_PREFIX = "wz:policy:recent:";
     private static final String DAY_PREFIX = "wz:policy:day:";
@@ -102,7 +101,7 @@ public class RedisUserPolicyStatsStore implements UserPolicyStatsStore {
     }
 
     private String dayKey(long userId) {
-        String day = LocalDate.now(ZoneOffset.UTC).format(DAY_FMT);
+        String day = LocalDate.now(BEIJING).format(DAY_FMT);
         return DAY_PREFIX + day + ":" + userId;
     }
 }

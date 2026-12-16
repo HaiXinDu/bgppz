@@ -20,6 +20,12 @@ export function ddzzModeLabel(mode?: string | null): string {
   return mode === 'NO_SHUFFLE' ? '不洗牌模式' : '经典模式'
 }
 
+export function policyModeLabel(mode?: string | null): string {
+  if (mode === 'CLASSIC') return '经典模式'
+  if (mode === 'NO_SHUFFLE') return '不洗牌模式'
+  return '全部模式'
+}
+
 export function statusLabel(status?: string | null): string {
   switch (status) {
     case 'ACTIVE': return '正常'

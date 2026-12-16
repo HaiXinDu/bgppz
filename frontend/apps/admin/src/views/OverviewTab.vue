@@ -75,8 +75,8 @@ const kpiItems = computed<KpiItem[]>(() => {
       {
         label: '生效发牌策略',
         value: `${formatNumber(dashboard.stats.activePolicies)} 项`,
-        sub: dashboard.stats.killSwitchEnabled ? '总开关已暂停干预' : '策略引擎调度中',
-        tone: dashboard.stats.killSwitchEnabled ? 'loss' : 'gold',
+        sub: dashboard.stats.killSwitchEnabled ? '正常执行发牌策略' : '全部干预策略已阻断',
+        tone: dashboard.stats.killSwitchEnabled ? 'gold' : 'loss',
         clickable: auth.canTab('policy')
       },
       {
@@ -221,16 +221,16 @@ defineExpose({ reload: loadOverviewData })
       <div
         v-if="auth.can('stats:read') && dashboard.stats"
         class="action-pill static"
-        :class="dashboard.stats.killSwitchEnabled ? 'danger' : 'win'"
+        :class="dashboard.stats.killSwitchEnabled ? 'win' : 'danger'"
       >
         <WzIcon name="zap" :size="15" />
         <span>发牌干预引擎</span>
         <StatusBadge
-          :tone="dashboard.stats.killSwitchEnabled ? 'danger' : 'win'"
+          :tone="dashboard.stats.killSwitchEnabled ? 'win' : 'danger'"
           dot
-          :pulse="!dashboard.stats.killSwitchEnabled"
+          :pulse="dashboard.stats.killSwitchEnabled"
         >
-          {{ dashboard.stats.killSwitchEnabled ? '全局已暂停' : '正常运行中' }}
+          {{ dashboard.stats.killSwitchEnabled ? '运行中' : '已暂停' }}
         </StatusBadge>
       </div>
     </section>

@@ -129,7 +129,8 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
       const p = new URL(route.request().url()).pathname
       const map: Record<string, unknown> = {
         '/api/auth/me': { userId: 1, nickname: '运营测试', role: roles[0], roles, permissions, admin: true },
-        '/api/admin/stats': { hands: 520, sessions: 1560, syntheticSessions: 180, plays: 9800, activePolicies: 1, killSwitchEnabled: false },
+        '/api/admin/stats': { hands: 520, sessions: 1560, syntheticSessions: 180, plays: 9800, activePolicies: 1, killSwitchEnabled: true },
+        '/api/admin/kill-switch': { killSwitchEnabled: true },
         '/api/admin/trend': [{ date: '2026-12-15', hands: 120, sessions: 360, synthetic: 40, plays: 2100 }],
         '/api/admin/hands': { total: 0, items: [] },
         '/api/admin/audits': { total: 0, actions: [], items: [] },
@@ -190,6 +191,7 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
             id: 11,
             name: '新手前5局·明显好牌',
             gameCode: 'ddzz',
+            gameMode: 'ALL',
             targetType: 'NEWBIE',
             targetValue: '5',
             targetWinrateMin: 0.58,
@@ -200,6 +202,16 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
             dailyQuota: 50,
             priority: 100,
             active: true
+          }
+        ],
+        '/api/admin/policies/stats': [
+          {
+            policyId: 11,
+            todayHits: 3,
+            sevenDayHits: 18,
+            settledHits: 12,
+            targetWins: 8,
+            actualWinrate: 0.6667
           }
         ],
         '/api/admin/players': [{ id: '1008', username: 'player1', nickname: '玩家一', status: 'ACTIVE', coin: 1200 }],
@@ -246,6 +258,7 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
 
   await superPage.goto(`${ADMIN}/admin/`)
   await expect(superPage.locator('.layout')).toBeVisible()
+  await expect(superPage.getByRole('button', { name: '一键暂停干预' })).toBeVisible()
 
   // Verify Games + Bot Difficulty Rule Drawer (writable)
   await superPage.locator('aside.sidebar').getByRole('button', { name: '游戏管理' }).click()
@@ -258,6 +271,10 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
   // Verify Policy Editor Drawer (writable)
   await superPage.locator('aside.sidebar').getByRole('button', { name: '策略配置' }).click()
   await expect(superPage.getByRole('button', { name: '新建策略' })).toBeVisible()
+  await expect(superPage.getByRole('columnheader', { name: '今日命中 / 日配额' })).toBeVisible()
+  await expect(superPage.locator('tbody').getByText('全部模式')).toBeVisible()
+  await expect(superPage.locator('tbody')).toContainText('3 / 50')
+  await expect(superPage.locator('tbody')).toContainText('66.7%')
 
   // Verify Recharge Review Drawer (writable)
   await superPage.locator('aside.sidebar').getByRole('button', { name: '充值管理' }).click()
@@ -291,6 +308,9 @@ test('重构后后台：超管与只读运营在机器人规则、策略配置�
   await readPage.locator('aside.sidebar').getByRole('button', { name: '策略配置' }).click()
   await expect(readPage.getByText('已配置的发牌规则')).toBeVisible()
   await expect(readPage.getByText('新建策略')).toHaveCount(0)
+  await expect(readPage.locator('tbody').getByText('全部模式')).toBeVisible()
+  await readPage.getByRole('button', { name: '详情' }).click()
+  await expect(readPage.getByText('北京时间 00:00 重置')).toBeVisible()
 
   // Recharge page hides approve/reject buttons
   await readPage.locator('aside.sidebar').getByRole('button', { name: '充值管理' }).click()

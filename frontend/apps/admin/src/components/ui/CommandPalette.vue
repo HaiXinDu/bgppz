@@ -88,8 +88,10 @@ const entries = computed<CommandEntry[]>(() => {
     actions.push({
       id: 'act:killswitch',
       group: '快捷操作',
-      label: dashboard.stats.killSwitchEnabled ? '恢复发牌干预调度' : '一键关闭发牌干预',
-      hint: '切换平台全局发牌干预总开关',
+      label: dashboard.stats.killSwitchEnabled ? '一键暂停干预' : '恢复发牌干预',
+      hint: dashboard.stats.killSwitchEnabled
+        ? '暂停全部发牌干预策略，新开对局恢复纯随机发牌'
+        : '恢复已启用的发牌干预策略调度',
       icon: 'zap',
       action: () => void dashboard.toggleKillSwitch()
     })

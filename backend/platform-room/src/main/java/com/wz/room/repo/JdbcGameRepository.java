@@ -39,13 +39,23 @@ public class JdbcGameRepository implements GameRepository {
     @Transactional
     public long saveHand(long tableId, int roundNo, int baseScore, DealResult deal,
                          Long policyId, long[] userIds) {
+        return saveHand(tableId, roundNo, baseScore, deal, policyId, -1, userIds);
+    }
+
+    @Override
+    @Transactional
+    public long saveHand(long tableId, int roundNo, int baseScore, DealResult deal,
+                         Long policyId, int targetSeat, long[] userIds) {
         long handId = idGenerator.nextId();
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        Integer persistedTargetSeat = (policyId != null && targetSeat >= 0) ? targetSeat : null;
 
         jdbcTemplate.update(
-                "INSERT INTO game_hand (id, table_id, round_no, game_mode, status, base_score, multiplier, started_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                handId, tableId, roundNo, deal.gameMode().name(), "DEALING", baseScore, 1, now);
+                "INSERT INTO game_hand (id, table_id, round_no, game_mode, policy_id, policy_target_seat, "
+                        + "status, base_score, multiplier, started_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                handId, tableId, roundNo, deal.gameMode().name(), policyId, persistedTargetSeat,
+                "DEALING", baseScore, 1, now);
 
         String swapJson = toJson(deal.swaps());
         boolean synthetic = policyId != null && !deal.swaps().isEmpty();
@@ -53,12 +63,13 @@ public class JdbcGameRepository implements GameRepository {
         for (int seat = 0; seat < deal.hands().size(); seat++) {
             long sessionId = idGenerator.nextId();
             double expectedWinrate = dealPipeline.expectedWinrate(deal.hands().get(seat));
+            Long sessionPolicyId = (policyId != null && (targetSeat < 0 || seat == targetSeat)) ? policyId : null;
             jdbcTemplate.update(
                     "INSERT INTO game_session (id, hand_id, seat_no, user_id, deal_seed, deal_seed_commit, "
                             + "deal_policy_id, deal_swap_log, expected_winrate, is_synthetic, verify_status, started_at) "
                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     sessionId, handId, seat, userIds[seat], deal.serverSeed(), deal.serverSeedCommit(),
-                    policyId, swapJson, expectedWinrate, synthetic ? 1 : 0, "self_reported", now);
+                    sessionPolicyId, swapJson, expectedWinrate, synthetic ? 1 : 0, "self_reported", now);
         }
         return handId;
     }

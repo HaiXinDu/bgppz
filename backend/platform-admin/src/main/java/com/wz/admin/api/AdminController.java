@@ -34,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -84,6 +85,12 @@ public class AdminController {
     @RequirePermission(RbacPermissions.POLICY_READ)
     public ApiResult<List<DealPolicy>> policies() {
         return ApiResult.ok(policyRepository.findAll());
+    }
+
+    @GetMapping("/policies/stats")
+    @RequirePermission(RbacPermissions.STATS_READ)
+    public ApiResult<List<PolicyRepository.PolicyHitStats>> policyStats() {
+        return ApiResult.ok(policyRepository.hitStats());
     }
 
     @PostMapping("/policies")
@@ -138,23 +145,28 @@ public class AdminController {
     }
 
     /**
-     * 命中预览：给定用户算出当前会命中哪条策略，以及目标区间。
+     * 命中预览：给定用户与模式算出当前会命中哪条策略，以及目标区间。
      */
     @GetMapping("/policies/preview")
     @RequirePermission(RbacPermissions.POLICY_READ)
     public ApiResult<Map<String, Object>> preview(@RequestParam long userId,
-                                                  @RequestParam(defaultValue = "0") int totalGames) {
+                                                  @RequestParam(defaultValue = "0") int totalGames,
+                                                  @RequestParam(defaultValue = "CLASSIC") String gameMode) {
+        GameMode mode = GameMode.parse(gameMode);
         List<DealPolicy> active = policyRepository.findActive();
         DealPolicyResolver resolver = new DealPolicyResolver(active, killSwitch);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("killSwitchEnabled", killSwitch.enabled());
         body.put("userId", userId);
         body.put("totalGames", totalGames);
+        body.put("gameMode", mode.name());
 
-        resolver.resolve(userId, PolicyContext.of(totalGames)).ifPresentOrElse(policy -> {
+        resolver.resolve(userId, PolicyContext.of(totalGames), mode).ifPresentOrElse(policy -> {
             body.put("hit", true);
             body.put("policyId", policy.id());
             body.put("policyName", policy.name());
+            body.put("policyGameMode", policy.gameMode());
+            body.put("hitRate", policy.hitRate());
             body.put("targetWinrate", List.of(policy.targetWinrateMin(), policy.targetWinrateMax()));
             body.put("maxSwaps", policy.maxSwaps());
         }, () -> body.put("hit", false));
@@ -304,16 +316,24 @@ public class AdminController {
     @GetMapping("/stats")
     @RequirePermission(RbacPermissions.STATS_READ)
     public ApiResult<Map<String, Object>> stats() {
-        return ApiResult.ok(statsCache.get("stats", () -> {
+        Map<String, Object> cached = statsCache.get("stats", () -> {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("hands", count("SELECT COUNT(*) FROM game_hand"));
             body.put("sessions", count("SELECT COUNT(*) FROM game_session"));
             body.put("syntheticSessions", count("SELECT COUNT(*) FROM game_session WHERE is_synthetic = 1"));
             body.put("plays", count("SELECT COUNT(*) FROM play_record"));
             body.put("activePolicies", count("SELECT COUNT(*) FROM deal_policy WHERE status = 'ACTIVE'"));
-            body.put("killSwitchEnabled", killSwitch.enabled());
             return java.util.Collections.unmodifiableMap(body);
-        }));
+        });
+        Map<String, Object> body = new LinkedHashMap<>(cached);
+        body.put("killSwitchEnabled", killSwitch.enabled());
+        return ApiResult.ok(body);
+    }
+
+    @GetMapping("/kill-switch")
+    @RequirePermission(RbacPermissions.POLICY_READ)
+    public ApiResult<Map<String, Object>> killSwitchState() {
+        return ApiResult.ok(Map.of("killSwitchEnabled", killSwitch.enabled()));
     }
 
     @PostMapping("/kill-switch")
@@ -349,6 +369,14 @@ public class AdminController {
         }
         if (command.gameCode() == null || command.gameCode().isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "游戏编码不能为空");
+        }
+        if (command.gameMode() != null && !command.gameMode().isBlank()
+                && !DealPolicy.isSupportedGameMode(command.gameMode())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "非法的适用模式: " + command.gameMode());
+        }
+        if (command.hitRate() != null
+                && (!Double.isFinite(command.hitRate()) || command.hitRate() < 0.0 || command.hitRate() > 1.0)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "触发概率必须在 0~1 之间");
         }
         if (!List.of("USER", "NEWBIE", "USER_GROUP").contains(command.targetType())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "非法的目标类型");
@@ -400,28 +428,34 @@ public class AdminController {
 
     private String describe(DealPolicy policy) {
         try {
-            return objectMapper.writeValueAsString(Map.of(
-                    "name", policy.name(),
-                    "targetType", policy.targetType(),
-                    "targetValue", policy.targetValue(),
-                    "winrate", List.of(policy.targetWinrateMin(), policy.targetWinrateMax()),
-                    "maxSwaps", policy.maxSwaps(),
-                    "active", policy.active()));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("name", policy.name());
+            detail.put("gameMode", policy.gameMode());
+            detail.put("targetType", policy.targetType());
+            detail.put("targetValue", policy.targetValue());
+            detail.put("winrate", List.of(policy.targetWinrateMin(), policy.targetWinrateMax()));
+            detail.put("maxSwaps", policy.maxSwaps());
+            detail.put("active", policy.active());
+            return objectMapper.writeValueAsString(detail);
         } catch (Exception e) {
             return "{}";
         }
     }
 
-    public record PolicyCommand(String name, String gameCode, String targetType, String targetValue,
-                                double winrateMin, double winrateMax, int maxSwaps,
+    public record PolicyCommand(String name, String gameCode, String gameMode, String targetType, String targetValue,
+                                double winrateMin, double winrateMax, Double hitRate, int maxSwaps,
                                 int cooldownWindow, int cooldownMax, int dailyQuota, int priority,
                                 String status) {
 
         DealPolicy toPolicy(long id) {
-            return new DealPolicy(id, name, gameCode == null ? GameCodes.DDZZ : gameCode,
+            String mode = gameMode == null || gameMode.isBlank()
+                    ? DealPolicy.MODE_ALL
+                    : gameMode.trim().toUpperCase(Locale.ROOT);
+            double rate = hitRate == null ? 1.0 : hitRate;
+            return new DealPolicy(id, name, gameCode == null ? GameCodes.DDZZ : gameCode, mode,
                     targetType == null ? "NEWBIE" : targetType,
                     targetValue == null ? "5" : targetValue,
-                    winrateMin, winrateMax,
+                    winrateMin, winrateMax, rate,
                     maxSwaps, cooldownWindow, cooldownMax, dailyQuota, priority,
                     "ACTIVE".equals(status));
         }
