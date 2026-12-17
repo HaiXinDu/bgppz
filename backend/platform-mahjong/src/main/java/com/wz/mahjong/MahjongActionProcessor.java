@@ -63,7 +63,9 @@ final class MahjongActionProcessor {
             for (Integer seatNo : List.copyOf(game.pendingSeats())) {
                 MahjongSeat seat = table.seat(seatNo);
                 if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
-                    String action = MahjongBot.decideClaim(game, seatNo, game.pendingActionsOf(seatNo));
+                    String level = effectiveBotLevel(table, game);
+                    String action = MahjongBot.decideClaim(
+                            game, seatNo, game.pendingActionsOf(seatNo), level, seat.botStyle());
                     game.submitClaim(seatNo, action, nowMs);
                     acted = true;
                     break;
@@ -80,7 +82,8 @@ final class MahjongActionProcessor {
             int seatNo = game.currentSeat();
             MahjongSeat seat = table.seat(seatNo);
             if (seat.robot() && nowMs - game.lastActionAtMs() >= botDelayFor(seat, game.lastActionAtMs(), seatNo)) {
-                MahjongBot.TurnDecision decision = MahjongBot.decideTurn(game, seatNo);
+                String level = effectiveBotLevel(table, game);
+                MahjongBot.TurnDecision decision = MahjongBot.decideTurn(game, seatNo, level, seat.botStyle());
                 switch (decision.action()) {
                     case "ZIMO" -> game.zimo(seatNo, nowMs);
                     case "KONG" -> game.turnKong(seatNo, decision.tile(), nowMs);
@@ -202,6 +205,13 @@ final class MahjongActionProcessor {
                 settled ? game.serverSeed() : null,
                 myCoin,
                 seatViews);
+    }
+
+    private static String effectiveBotLevel(MahjongTable table, MahjongGameState game) {
+        if (game.easyBots()) {
+            return "EASY";
+        }
+        return table.botLevel();
     }
 
     private long botDelayFor(MahjongSeat seat, long lastActionAtMs, int seatNo) {

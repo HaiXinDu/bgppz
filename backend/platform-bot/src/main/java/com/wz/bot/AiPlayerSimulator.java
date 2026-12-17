@@ -1,10 +1,30 @@
 package com.wz.bot;
 
+import com.wz.ai.bot.BotContext;
+import com.wz.ai.bot.BotLevel;
+import com.wz.ai.bot.BotStrategy;
+import com.wz.ai.bot.BotStyle;
+import com.wz.ai.bot.RuleBotStrategy;
+import com.wz.ai.winrate.WinRateTable;
 import com.wz.baccarat.BaccaratService;
 import com.wz.blackjack.BlackjackService;
+import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.GameMode;
+import com.wz.ddzz.hand.HandState;
+import com.wz.ddzz.hand.HandStatus;
+import com.wz.ddzz.hand.Settlement;
+import com.wz.ddzz.play.Play;
+import com.wz.deal.CommitReveal;
+import com.wz.deal.DealPipeline;
+import com.wz.deal.DealRequest;
+import com.wz.deal.DealResult;
+import com.wz.holdem.HoldemEvaluator;
 import com.wz.holdem.HoldemService;
 import com.wz.lottery.LotteryService;
+import com.wz.mahjong.MahjongBot;
+import com.wz.mahjong.MahjongGameState;
 import com.wz.roulette.RouletteService;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
@@ -18,10 +38,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,19 +59,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * 1. 定期刷新在线心跳（wz:presence:<gameCode>），让首页及大厅在线人数自然波动；
  * 2. 按真实玩家节奏模拟游玩老虎机、轮盘、双色球、21点、百家乐、德州扑克，
  *    当某个 AI 账号余额与专用钱包额度耗尽时自动切换至其他有余额的 AI 账号；
- * 3. 与斗地主、麻将的 BotPersonaProvider 配合，让匹配牌桌中的 AI 伪装为真人对局。
+ * 3. 低频在内存驱动斗地主与麻将的多人 AI 互打自对弈（不污染真人匹配池，零和结算）；
+ * 4. 与斗地主、麻将的 BotPersonaProvider 配合，让匹配牌桌中的 AI 伪装为真人对局。
  */
 @Service
 public class AiPlayerSimulator {
 
     private static final Logger log = LoggerFactory.getLogger(AiPlayerSimulator.class);
-    private static final List<String> SIMULATED_SINGLE_GAMES = List.of(
+    private static final List<String> SIMULATED_GAMES = List.of(
             GameCodes.SLOT,
             GameCodes.ROULETTE,
             GameCodes.LOTTERY,
             GameCodes.BLACKJACK,
             GameCodes.BACCARAT,
-            GameCodes.HOLDEM
+            GameCodes.HOLDEM,
+            GameCodes.DDZZ,
+            GameCodes.MAHJONG
     );
     private static final long PRESENCE_REFRESH_INTERVAL_MS = 25_000L;
     private static final int MAX_BOT_TICKETS_PER_LOTTERY_ISSUE = 18;
@@ -68,6 +91,9 @@ public class AiPlayerSimulator {
     private final BlackjackService blackjackService;
     private final HoldemService holdemService;
     private final StringRedisTemplate redis;
+
+    private final HoldemEvaluator holdemEvaluator = new HoldemEvaluator();
+    private final DealPipeline ddzzDealPipeline = new DealPipeline(WinRateTable.empty());
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicLong lastPresenceRefreshMs = new AtomicLong(0L);
@@ -152,7 +178,7 @@ public class AiPlayerSimulator {
         int total = 0;
 
         if (burst) {
-            for (String game : SIMULATED_SINGLE_GAMES) {
+            for (String game : SIMULATED_GAMES) {
                 if (config.isGameEnabled(game) && isCatalogPlayable(game)) {
                     if (simulateGameStep(game, true)) {
                         executed.merge(game, 1, Integer::sum);
@@ -169,7 +195,7 @@ public class AiPlayerSimulator {
         }
 
         List<String> playable = new ArrayList<>();
-        for (String game : SIMULATED_SINGLE_GAMES) {
+        for (String game : SIMULATED_GAMES) {
             if (config.isGameEnabled(game) && isCatalogPlayable(game)) {
                 playable.add(game);
             }
@@ -202,11 +228,13 @@ public class AiPlayerSimulator {
         int[] weights = new int[playable.size()];
         for (int i = 0; i < playable.size(); i++) {
             int w = switch (playable.get(i)) {
-                case GameCodes.ROULETTE -> 26;
-                case GameCodes.SLOT -> 24;
-                case GameCodes.BACCARAT -> 20;
-                case GameCodes.BLACKJACK -> 18;
-                case GameCodes.HOLDEM -> 16;
+                case GameCodes.ROULETTE -> 24;
+                case GameCodes.SLOT -> 22;
+                case GameCodes.BACCARAT -> 18;
+                case GameCodes.BLACKJACK -> 16;
+                case GameCodes.HOLDEM -> 15;
+                case GameCodes.DDZZ -> 10;
+                case GameCodes.MAHJONG -> 8;
                 case GameCodes.LOTTERY -> 7;
                 default -> 10;
             };
@@ -225,6 +253,23 @@ public class AiPlayerSimulator {
     }
 
     private boolean simulateGameStep(String gameCode, boolean finishMultiStep) {
+        if (GameCodes.DDZZ.equals(gameCode)) {
+            try {
+                return playDdzzSimulation();
+            } catch (RuntimeException e) {
+                log.debug("AI 斗地主自对弈跳过: {}", e.getMessage());
+                return false;
+            }
+        }
+        if (GameCodes.MAHJONG.equals(gameCode)) {
+            try {
+                return playMahjongSimulation();
+            } catch (RuntimeException e) {
+                log.debug("AI 麻将自对弈跳过: {}", e.getMessage());
+                return false;
+            }
+        }
+
         Optional<AiPlayerPoolService.BotAccount> botOpt = poolService.pickOnlineBot(gameCode);
         if (botOpt.isEmpty()) {
             return false;
@@ -259,6 +304,212 @@ public class AiPlayerSimulator {
             return Optional.of(bot);
         }
         return poolService.switchExhaustedAccount(bot.userId(), gameCode, minNeeded);
+    }
+
+    private List<AiPlayerPoolService.BotAccount> pickFundedBots(String gameCode, int count, int minNeeded) {
+        List<AiPlayerPoolService.BotAccount> candidates = poolService.pickOnlineBots(gameCode, count + 4);
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        List<AiPlayerPoolService.BotAccount> funded = new ArrayList<>(count);
+        Set<Long> usedIds = new HashSet<>();
+        for (AiPlayerPoolService.BotAccount candidate : candidates) {
+            if (!usedIds.add(candidate.userId())) {
+                continue;
+            }
+            Optional<AiPlayerPoolService.BotAccount> active = ensureFundsOrSwitch(candidate, gameCode, minNeeded);
+            if (active.isEmpty()) {
+                continue;
+            }
+            AiPlayerPoolService.BotAccount chosen = active.get();
+            if (chosen.userId() != candidate.userId() && !usedIds.add(chosen.userId())) {
+                continue;
+            }
+            funded.add(chosen);
+            if (funded.size() >= count) {
+                return funded;
+            }
+        }
+        return funded;
+    }
+
+    /**
+     * 内存斗地主 AI 互打（3 名不同 AI 使用 HARD 策略 + 各自人设风格，不创建真人匹配桌，零和结算）。
+     */
+    boolean playDdzzSimulation() {
+        GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.DDZZ);
+        int maxBase = Math.max(cfg.minBet(), Math.min(cfg.maxBet(), 20));
+        int baseScore = pickBetAmount("NORMAL", cfg.minBet(), maxBase, 1, new int[]{1, 2, 5, 10});
+        List<AiPlayerPoolService.BotAccount> players = pickFundedBots(GameCodes.DDZZ, 3, baseScore * 6);
+        if (players.size() < 3) {
+            return false;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        GameMode mode = rng.nextInt(100) < 30 ? GameMode.NO_SHUFFLE : GameMode.CLASSIC;
+        BotStrategy[] strategies = new BotStrategy[3];
+        BotStyle[] styles = new BotStyle[3];
+        for (int s = 0; s < 3; s++) {
+            strategies[s] = new RuleBotStrategy(BotLevel.HARD, rng.nextLong());
+            styles[s] = BotStyle.parse(players.get(s).style());
+        }
+
+        HandState settledState = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String seed = CommitReveal.newServerSeed();
+            long simTableId = rng.nextLong(100_000L, 9_999_999L);
+            DealResult deal = ddzzDealPipeline.deal(new DealRequest(simTableId, attempt + 1, seed, null, -1, mode));
+            HandState state = HandState.standard(deal.hands(), deal.bottom(), rng.nextInt(3), baseScore);
+            if (cfg.maxPayout() > 0) {
+                state.limitPayout(cfg.maxPayout());
+            }
+
+            int[] playedCounts = new int[Card.RANK_BIG_JOKER + 1];
+            int steps = 0;
+            while ((state.status() == HandStatus.BIDDING || state.status() == HandStatus.PLAYING) && steps++ < 400) {
+                int seat = state.currentSeat();
+                if (state.status() == HandStatus.BIDDING) {
+                    int bid = strategies[seat].chooseBid(
+                            state.handOf(seat), state.highestBid(), state.bidsMade(), mode, styles[seat]);
+                    state.bid(seat, bid);
+                } else {
+                    int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+                    Play choice = strategies[seat].choose(new BotContext(
+                            seat, state.handOf(seat), state.lastPlay(), state.lastPlaySeat(),
+                            state.landlordSeat(), sizes, playedCounts, mode, styles[seat]));
+                    if (choice.isPass()) {
+                        state.pass(seat);
+                    } else {
+                        state.play(seat, choice.cards());
+                        for (Card card : choice.cards()) {
+                            playedCounts[card.rank()]++;
+                        }
+                    }
+                }
+            }
+            if (state.status() == HandStatus.SETTLE && state.settlement() != null) {
+                settledState = state;
+                break;
+            }
+        }
+        if (settledState == null) {
+            return false;
+        }
+
+        Settlement settlement = settledState.settlement();
+        String simId = reqId("ddzz");
+        int collected = 0;
+        List<Integer> winners = new ArrayList<>(2);
+        for (int s = 0; s < 3; s++) {
+            int delta = settlement.deltaOf(s);
+            if (delta < 0) {
+                long uid = players.get(s).userId();
+                int bal = coinLedger.balanceOf(uid);
+                int charge = Math.min(-delta, Math.max(0, bal));
+                if (charge > 0) {
+                    coinLedger.debit(uid, charge, GameCodes.DDZZ, simId + ":s" + s,
+                            "GAME_BET", "AI斗地主对局结算");
+                    collected += charge;
+                }
+            } else if (delta > 0) {
+                winners.add(s);
+            }
+        }
+        if (collected > 0 && !winners.isEmpty()) {
+            if (winners.size() == 1) {
+                int ws = winners.get(0);
+                coinLedger.credit(players.get(ws).userId(), collected, GameCodes.DDZZ, simId + ":s" + ws,
+                        "GAME_WIN", "AI斗地主对局结算");
+            } else {
+                int share0 = collected / winners.size();
+                int remainder = collected - share0 * winners.size();
+                for (int i = 0; i < winners.size(); i++) {
+                    int ws = winners.get(i);
+                    int payout = share0 + (i == 0 ? remainder : 0);
+                    if (payout > 0) {
+                        coinLedger.credit(players.get(ws).userId(), payout, GameCodes.DDZZ, simId + ":s" + ws,
+                                "GAME_WIN", "AI斗地主对局结算");
+                    }
+                }
+            }
+        }
+
+        recordMultiPlayerActivity(players, GameCodes.DDZZ);
+        return true;
+    }
+
+    /**
+     * 内存麻将 AI 互打（4 名不同 AI 使用 HARD 策略 + 各自人设风格，不污染真人匹配桌，零和结算）。
+     */
+    boolean playMahjongSimulation() {
+        GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.MAHJONG);
+        int maxBase = Math.max(cfg.minBet(), Math.min(cfg.maxBet(), 10));
+        int baseScore = pickBetAmount("NORMAL", cfg.minBet(), maxBase, 1, new int[]{1, 2, 5, 10});
+        List<AiPlayerPoolService.BotAccount> players = pickFundedBots(GameCodes.MAHJONG, 4, baseScore * 8);
+        if (players.size() < 4) {
+            return false;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        long nowMs = System.currentTimeMillis();
+        long matchId = rng.nextLong(100_000L, 999_999_999L);
+        MahjongGameState state = MahjongGameState.deal(
+                matchId, 1, baseScore, cfg.maxPayout(), rng.nextInt(4), ProvableRandom.newServerSeed(), nowMs);
+
+        int steps = 0;
+        while (!"SETTLED".equals(state.phase()) && steps++ < 400) {
+            if ("CLAIMING".equals(state.phase())) {
+                for (Integer seatNo : List.copyOf(state.pendingSeats())) {
+                    String action = MahjongBot.decideClaim(
+                            state, seatNo, state.pendingActionsOf(seatNo), "HARD", players.get(seatNo).style());
+                    state.submitClaim(seatNo, action, nowMs);
+                    if (!"CLAIMING".equals(state.phase())) {
+                        break;
+                    }
+                }
+            } else if ("PLAYING".equals(state.phase())) {
+                int seatNo = state.currentSeat();
+                MahjongBot.TurnDecision decision = MahjongBot.decideTurn(
+                        state, seatNo, "HARD", players.get(seatNo).style());
+                switch (decision.action()) {
+                    case "ZIMO" -> state.zimo(seatNo, nowMs);
+                    case "KONG" -> state.turnKong(seatNo, decision.tile(), nowMs);
+                    default -> state.discard(seatNo, decision.tile(), nowMs);
+                }
+            } else {
+                break;
+            }
+        }
+        if (!"SETTLED".equals(state.phase())) {
+            return false;
+        }
+
+        Integer winnerSeat = state.winnerSeat();
+        if (winnerSeat != null) {
+            int[] deltas = state.deltas();
+            String simId = reqId("mj");
+            int collected = 0;
+            for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
+                if (s == winnerSeat || deltas[s] >= 0) {
+                    continue;
+                }
+                long uid = players.get(s).userId();
+                int bal = coinLedger.balanceOf(uid);
+                int charge = Math.min(-deltas[s], Math.max(0, bal));
+                if (charge > 0) {
+                    coinLedger.debit(uid, charge, GameCodes.MAHJONG, simId + ":s" + s,
+                            "GAME_BET", "AI麻将对局结算");
+                    collected += charge;
+                }
+            }
+            if (collected > 0) {
+                coinLedger.credit(players.get(winnerSeat).userId(), collected, GameCodes.MAHJONG,
+                        simId + ":s" + winnerSeat, "GAME_WIN", "AI麻将对局结算");
+            }
+        }
+
+        recordMultiPlayerActivity(players, GameCodes.MAHJONG);
+        return true;
     }
 
     private boolean playSlot(AiPlayerPoolService.BotAccount bot) {
@@ -473,31 +724,255 @@ public class AiPlayerSimulator {
     private HoldemService.HandView stepHoldemDecision(AiPlayerPoolService.BotAccount bot,
                                                       HoldemService.HandView hand,
                                                       long handId) {
-        ThreadLocalRandom rng = ThreadLocalRandom.current();
-        String rank = hand.playerHandRank();
-        boolean strongMade = rank != null && !rank.equals("HIGH_CARD");
-        boolean monster = rank != null && (rank.equals("TWO_PAIR") || rank.equals("THREE_OF_A_KIND")
-                || rank.equals("STRAIGHT") || rank.equals("FLUSH") || rank.equals("FULL_HOUSE")
-                || rank.equals("FOUR_OF_A_KIND") || rank.equals("STRAIGHT_FLUSH"));
-
         int bal = coinLedger.balanceOf(bot.userId());
-        int ante = hand.anteAmount();
+        String action = decideHoldemAction(bot.style(), hand, bal, ThreadLocalRandom.current().nextInt(100));
+        return switch (action) {
+            case "BET2" -> holdemService.bet(bot.userId(), handId, 2);
+            case "BET1" -> holdemService.bet(bot.userId(), handId, 1);
+            case "FOLD" -> holdemService.fold(bot.userId(), handId);
+            default -> holdemService.check(bot.userId(), handId);
+        };
+    }
 
-        if (monster && bal >= ante * 2 && rng.nextInt(100) < 75) {
-            return holdemService.bet(bot.userId(), handId, rng.nextInt(100) < 55 ? 2 : 1);
+    /**
+     * 德州扑克 AI 决策（零作弊、按底牌质量 + 公共牌真实贡献 + 听牌评估 + 风格调节；免费过牌时绝不白白弃牌）。
+     */
+    String decideHoldemAction(String styleRaw, HoldemService.HandView hand, int balance, int roll0to99) {
+        String style = styleRaw == null ? "NORMAL" : styleRaw;
+        int ante = hand.anteAmount();
+        boolean canBet1 = hand.canBet1x() && balance >= ante;
+        boolean canBet2 = hand.canBet2x() && balance >= ante * 2;
+        boolean canCheck = hand.canCheck();
+        List<String> hole = hand.playerCards();
+        List<String> board = hand.communityCards();
+
+        if ("PREFLOP".equals(hand.street())) {
+            int preflopTier = evaluatePreflopTier(hole);
+            if (preflopTier >= 3) {
+                if (canBet2 && (!"CONSERVATIVE".equals(style) || roll0to99 < 60)) {
+                    return "BET2";
+                }
+                if (canBet1) {
+                    return "BET1";
+                }
+            } else if (preflopTier == 2) {
+                int betChance = "BOLD".equals(style) ? 85 : "CONSERVATIVE".equals(style) ? 45 : 68;
+                if (canBet1 && roll0to99 < betChance) {
+                    return "BET1";
+                }
+            } else if (preflopTier == 1) {
+                int betChance = "BOLD".equals(style) ? 32 : "CONSERVATIVE".equals(style) ? 5 : 15;
+                if (canBet1 && roll0to99 < betChance) {
+                    return "BET1";
+                }
+            }
+            return canCheck ? "CHECK" : (canBet1 && preflopTier >= 1 ? "BET1" : "FOLD");
         }
-        if (strongMade && bal >= ante && rng.nextInt(100) < (bot.style().equals("BOLD") ? 65 : 42)) {
-            return holdemService.bet(bot.userId(), handId, 1);
+
+        // 翻后评估真实手牌强度（区分公共牌公对 vs 自己击中顶对/超对/两对+/强听牌）
+        PostflopStrength strength = evaluatePostflopStrength(hole, board, hand.playerHandRank());
+        if (strength == PostflopStrength.MONSTER) {
+            if (canBet2 && roll0to99 < ("CONSERVATIVE".equals(style) ? 70 : 88)) {
+                return "BET2";
+            }
+            if (canBet1) {
+                return "BET1";
+            }
+        } else if (strength == PostflopStrength.STRONG_MADE) {
+            int bet2Chance = "BOLD".equals(style) ? 35 : "CONSERVATIVE".equals(style) ? 10 : 20;
+            if (canBet2 && roll0to99 < bet2Chance) {
+                return "BET2";
+            }
+            int bet1Chance = "BOLD".equals(style) ? 82 : "CONSERVATIVE".equals(style) ? 52 : 68;
+            if (canBet1 && roll0to99 < bet1Chance) {
+                return "BET1";
+            }
+        } else if (strength == PostflopStrength.STRONG_DRAW) {
+            int semiBluffChance = "BOLD".equals(style) ? 45 : "CONSERVATIVE".equals(style) ? 10 : 24;
+            if (canBet1 && roll0to99 < semiBluffChance) {
+                return "BET1";
+            }
+        } else if (strength == PostflopStrength.MEDIUM_MADE) {
+            int thinValueChance = "BOLD".equals(style) ? 32 : "CONSERVATIVE".equals(style) ? 8 : 18;
+            if (canBet1 && roll0to99 < thinValueChance) {
+                return "BET1";
+            }
         }
-        if ("PREFLOP".equals(hand.street()) && bal >= ante && rng.nextInt(100) < (bot.style().equals("BOLD") ? 35 : 18)) {
-            return holdemService.bet(bot.userId(), handId, 1);
+
+        // 过牌免费时绝不白扔底池权益
+        return canCheck ? "CHECK" : "FOLD";
+    }
+
+    /**
+     * 翻前起手牌分档：3=顶级(AA-JJ/AK/AQs), 2=强牌(TT-88/AJ-AT/KQ/KJ/QJs), 1=可玩投机牌, 0=弱牌。
+     */
+    private int evaluatePreflopTier(List<String> hole) {
+        if (hole == null || hole.size() < 2) {
+            return 1;
         }
-        if (("TURN".equals(hand.street()) || "RIVER".equals(hand.street()))
-                && !strongMade
-                && rng.nextInt(100) < 12) {
-            return holdemService.fold(bot.userId(), handId);
+        int r0 = holdemEvaluator.rankValue(hole.get(0));
+        int r1 = holdemEvaluator.rankValue(hole.get(1));
+        int hi = Math.max(r0, r1);
+        int lo = Math.min(r0, r1);
+        boolean suited = holdemEvaluator.suitOf(hole.get(0)) == holdemEvaluator.suitOf(hole.get(1));
+        boolean pair = hi == lo;
+        int gap = hi - lo;
+
+        if (pair) {
+            if (hi >= 11) return 3; // AA, KK, QQ, JJ
+            if (hi >= 8) return 2;  // TT, 99, 88
+            return 1;               // 77..22
         }
-        return holdemService.check(bot.userId(), handId);
+        if (hi == 14) {
+            if (lo == 13 || (lo == 12 && suited)) return 3; // AK, AQs
+            if (lo >= 10 || (suited && lo >= 8)) return 2;  // AQ, AJ, AT, A9s, A8s
+            if (suited || lo >= 7) return 1;
+            return 0;
+        }
+        if (hi == 13 && lo >= 11) {
+            return 2; // KQ, KJ
+        }
+        if (suited && hi >= 10 && lo >= 9) {
+            return 2; // QJs, QTs, JTs, KTs
+        }
+        if (suited && gap <= 2 && lo >= 5) {
+            return 1; // 同花连张/隔张
+        }
+        if (hi >= 12 && lo >= 10) {
+            return 1; // QJo, KTo, QTo
+        }
+        return 0;
+    }
+
+    private enum PostflopStrength {
+        WEAK,
+        MEDIUM_MADE,
+        STRONG_DRAW,
+        STRONG_MADE,
+        MONSTER
+    }
+
+    private PostflopStrength evaluatePostflopStrength(List<String> hole, List<String> board, String fallbackRank) {
+        if (hole == null || hole.size() < 2 || board == null || board.size() < 3) {
+            if (fallbackRank == null || "HIGH_CARD".equals(fallbackRank)) {
+                return PostflopStrength.WEAK;
+            }
+            if ("ONE_PAIR".equals(fallbackRank)) {
+                return PostflopStrength.MEDIUM_MADE;
+            }
+            return PostflopStrength.MONSTER;
+        }
+
+        List<String> all = new ArrayList<>(hole.size() + board.size());
+        all.addAll(hole);
+        all.addAll(board);
+        HoldemEvaluator.EvaluatedHand eval = holdemEvaluator.evaluateBest(all);
+
+        int[] boardRankCounts = new int[15];
+        int maxBoardRank = 0;
+        for (String card : board) {
+            int r = holdemEvaluator.rankValue(card);
+            boardRankCounts[r]++;
+            if (r > maxBoardRank) {
+                maxBoardRank = r;
+            }
+        }
+        int r0 = holdemEvaluator.rankValue(hole.get(0));
+        int r1 = holdemEvaluator.rankValue(hole.get(1));
+        int hiHole = Math.max(r0, r1);
+        int loHole = Math.min(r0, r1);
+        boolean pocketPair = r0 == r1;
+
+        // 若河牌 5 张公共牌本身就等于最佳成牌（纯玩公共牌），不按强牌加注
+        if (board.size() == 5 && holdemEvaluator.evaluateFive(board).compareTo(eval) >= 0) {
+            return PostflopStrength.WEAK;
+        }
+
+        return switch (eval.category()) {
+            case ROYAL_FLUSH, STRAIGHT_FLUSH, FOUR_OF_A_KIND, FULL_HOUSE, FLUSH, STRAIGHT -> PostflopStrength.MONSTER;
+            case THREE_OF_A_KIND -> {
+                int tripsRank = eval.tiebreakers().get(0);
+                if (boardRankCounts[tripsRank] >= 3) {
+                    yield hiHole >= 13 ? PostflopStrength.MEDIUM_MADE : PostflopStrength.WEAK;
+                }
+                yield PostflopStrength.MONSTER;
+            }
+            case TWO_PAIR -> {
+                int p1 = eval.tiebreakers().get(0);
+                int p2 = eval.tiebreakers().get(1);
+                boolean p1OnBoard = boardRankCounts[p1] >= 2;
+                boolean p2OnBoard = boardRankCounts[p2] >= 2;
+                if (p1OnBoard && p2OnBoard) {
+                    yield PostflopStrength.WEAK;
+                }
+                if (p1OnBoard || p2OnBoard) {
+                    yield (p1 == maxBoardRank || (pocketPair && r0 > maxBoardRank))
+                            ? PostflopStrength.STRONG_MADE
+                            : PostflopStrength.MEDIUM_MADE;
+                }
+                yield PostflopStrength.MONSTER;
+            }
+            case ONE_PAIR -> {
+                int pairRank = eval.tiebreakers().get(0);
+                // 仅公共牌成对、己方底牌未击中时按弱牌处理
+                if (boardRankCounts[pairRank] >= 2) {
+                    yield hasStrongDraw(hole, board) ? PostflopStrength.STRONG_DRAW : PostflopStrength.WEAK;
+                }
+                if (pocketPair && r0 > maxBoardRank) {
+                    yield PostflopStrength.STRONG_MADE; // 超对
+                }
+                if (pairRank == maxBoardRank) {
+                    int kicker = (r0 == pairRank) ? r1 : r0;
+                    yield kicker >= 10 ? PostflopStrength.STRONG_MADE : PostflopStrength.MEDIUM_MADE;
+                }
+                yield hasStrongDraw(hole, board) ? PostflopStrength.STRONG_DRAW : PostflopStrength.MEDIUM_MADE;
+            }
+            case HIGH_CARD -> hasStrongDraw(hole, board) ? PostflopStrength.STRONG_DRAW : PostflopStrength.WEAK;
+        };
+    }
+
+    private boolean hasStrongDraw(List<String> hole, List<String> board) {
+        if (board.size() >= 5) {
+            return false; // 河牌没有听牌机会
+        }
+        int[] suitCounts = new int[4];
+        int[] holeSuitCounts = new int[4];
+        int rankMask = 0;
+        int holeRankMask = 0;
+        for (String card : hole) {
+            int s = suitIndex(holdemEvaluator.suitOf(card));
+            suitCounts[s]++;
+            holeSuitCounts[s]++;
+            int bit = 1 << (holdemEvaluator.rankValue(card) - 2);
+            rankMask |= bit;
+            holeRankMask |= bit;
+        }
+        for (String card : board) {
+            suitCounts[suitIndex(holdemEvaluator.suitOf(card))]++;
+            rankMask |= 1 << (holdemEvaluator.rankValue(card) - 2);
+        }
+        for (int s = 0; s < 4; s++) {
+            if (suitCounts[s] == 4 && holeSuitCounts[s] >= 1) {
+                return true; // 4 张同花听牌
+            }
+        }
+        // 两头顺听牌（4 张连续点数且至少含 1 张底牌）
+        for (int start = 0; start <= 9; start++) {
+            int four = 0xF << start;
+            if ((rankMask & four) == four && (holeRankMask & four) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int suitIndex(char suit) {
+        return switch (suit) {
+            case 'S' -> 0;
+            case 'H' -> 1;
+            case 'D' -> 2;
+            default -> 3;
+        };
     }
 
     private void refreshPresence(long nowMs) {
@@ -565,6 +1040,17 @@ public class AiPlayerSimulator {
                 old == null ? 1L : old.roundsPlayed() + 1L,
                 gameCode,
                 now));
+    }
+
+    private void recordMultiPlayerActivity(List<AiPlayerPoolService.BotAccount> players, String gameCode) {
+        gameRounds.computeIfAbsent(gameCode, k -> new AtomicLong(0)).incrementAndGet();
+        LocalDateTime now = LocalDateTime.now();
+        for (AiPlayerPoolService.BotAccount bot : players) {
+            botActivities.compute(bot.userId(), (k, old) -> new BotActivity(
+                    old == null ? 1L : old.roundsPlayed() + 1L,
+                    gameCode,
+                    now));
+        }
     }
 
     private static String reqId(String prefix) {

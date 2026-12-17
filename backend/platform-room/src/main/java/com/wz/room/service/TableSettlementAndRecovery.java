@@ -157,6 +157,7 @@ final class TableSettlementAndRecovery {
             seat.setReady(seatSnapshot.ready());
             seat.setLeft(seatSnapshot.left());
             seat.setDisguised(seatSnapshot.disguised());
+            seat.setBotStyle(seatSnapshot.botStyle());
             seat.restore(seatSnapshot.score(), seatSnapshot.timeoutCount(),
                     seatSnapshot.totalGames(), seatSnapshot.robot(), seatSnapshot.robot());
             seat.restorePolicyState(seatSnapshot.recentPolicyIds(), seatSnapshot.todayPolicyHits(),

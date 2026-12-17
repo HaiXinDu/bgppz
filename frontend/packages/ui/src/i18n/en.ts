@@ -1766,4 +1766,9 @@ export const EN_PHRASES: Record<string, string> = {
   "斗地主模式": "Dou Dizhu Mode",
   "优先级（数字越小优先级越高）": "Priority (lower number = higher priority)",
   "当前条件下无匹配的生效策略": "No active policy matches current conditions",
+  "人机难度": "Bot Level",
+  "简单": "Easy",
+  "大师": "Master",
+  "斗地主练习难度": "Dou Dizhu Practice Difficulty",
+  "麻将练习难度": "Mahjong Practice Difficulty",
 }

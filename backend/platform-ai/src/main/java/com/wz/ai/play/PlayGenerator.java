@@ -1,5 +1,6 @@
 package com.wz.ai.play;
 
+import com.wz.common.exception.BizException;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.play.Play;
 import com.wz.ddzz.play.PlayParser;
@@ -9,8 +10,10 @@ import com.wz.ddzz.play.PlayType;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 出牌候选生成。跟牌时只生成与上家同类型同长度的候选，外加炸弹与火箭，
@@ -82,20 +85,22 @@ public final class PlayGenerator {
 
     private static void tripleWithKicker(Map<Integer, List<Card>> byRank, int[] counts, Play last,
                                          boolean withPair, List<Play> out) {
+        int kickerSize = withPair ? 2 : 1;
         for (int rank = last.mainRank() + 1; rank <= Card.RANK_TWO; rank++) {
             if (counts[rank] < 3) {
                 continue;
             }
-            List<Card> group = new ArrayList<>(byRank.get(rank).subList(0, 3));
-            int kickerSize = withPair ? 2 : 1;
+            int[] avail = counts.clone();
+            avail[rank] -= 3;
             boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
             excluded[rank] = true;
-            int kicker = pickKicker(counts, excluded, kickerSize);
-            if (kicker <= 0) {
-                continue;
+            List<Integer> kickers = pickKickerCandidates(avail, excluded, kickerSize, 3);
+            for (int kicker : kickers) {
+                List<Card> group = new ArrayList<>(3 + kickerSize);
+                group.addAll(byRank.get(rank).subList(0, 3));
+                group.addAll(byRank.get(kicker).subList(0, kickerSize));
+                tryAddPlay(group, out);
             }
-            group.addAll(byRank.get(kicker).subList(0, kickerSize));
-            out.add(PlayParser.parse(group));
         }
     }
 
@@ -128,41 +133,59 @@ public final class PlayGenerator {
             if (start + bodySize - 1 <= last.mainRank()) {
                 continue;
             }
-            List<Card> group = new ArrayList<>();
-            boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
-            int[] avail = counts.clone();
-            int[] taken = new int[Card.RANK_BIG_JOKER + 1];
             boolean ok = true;
             for (int rank = start; rank < start + bodySize; rank++) {
-                if (avail[rank] < 3) {
+                if (counts[rank] < 3) {
                     ok = false;
                     break;
                 }
-                group.addAll(byRank.get(rank).subList(0, 3));
-                avail[rank] -= 3;
-                taken[rank] = 3;
-                excluded[rank] = true;
             }
             if (!ok) {
                 continue;
             }
-            if (wingSize > 0) {
+            if (wingSize == 0) {
+                List<Card> group = new ArrayList<>(bodySize * 3);
+                for (int rank = start; rank < start + bodySize; rank++) {
+                    group.addAll(byRank.get(rank).subList(0, 3));
+                }
+                tryAddPlay(group, out);
+                continue;
+            }
+
+            Set<List<Integer>> emitted = new HashSet<>();
+            for (boolean avoidStraight : new boolean[]{true, false}) {
+                List<Card> group = new ArrayList<>(bodySize * (3 + wingSize));
+                boolean[] excluded = new boolean[Card.RANK_BIG_JOKER + 1];
+                int[] avail = counts.clone();
+                int[] taken = new int[Card.RANK_BIG_JOKER + 1];
+                for (int rank = start; rank < start + bodySize; rank++) {
+                    group.addAll(byRank.get(rank).subList(0, 3));
+                    avail[rank] -= 3;
+                    taken[rank] = 3;
+                    excluded[rank] = true;
+                }
+                List<Integer> wingRanks = new ArrayList<>(bodySize);
+                boolean wingsOk = true;
                 for (int index = 0; index < bodySize; index++) {
-                    int kicker = pickKicker(avail, excluded, wingSize);
+                    int kicker = pickKicker(avail, excluded, wingSize, avoidStraight);
                     if (kicker <= 0) {
-                        ok = false;
+                        wingsOk = false;
                         break;
                     }
                     group.addAll(byRank.get(kicker).subList(taken[kicker], taken[kicker] + wingSize));
                     taken[kicker] += wingSize;
                     avail[kicker] -= wingSize;
-                    if (wingSize == 2) {
+                    wingRanks.add(kicker);
+                    if (wingSize == 2 || taken[kicker] >= 2) {
                         excluded[kicker] = true;
                     }
                 }
-            }
-            if (ok) {
-                out.add(PlayParser.parse(group));
+                if (wingsOk) {
+                    wingRanks.sort(Integer::compareTo);
+                    if (emitted.add(wingRanks)) {
+                        tryAddPlay(group, out);
+                    }
+                }
             }
         }
     }
@@ -182,7 +205,7 @@ public final class PlayGenerator {
             int[] taken = new int[Card.RANK_BIG_JOKER + 1];
             boolean ok = true;
             for (int index = 0; index < 2; index++) {
-                int kicker = pickKicker(avail, excluded, kickerSize);
+                int kicker = pickKicker(avail, excluded, kickerSize, true);
                 if (kicker <= 0) {
                     ok = false;
                     break;
@@ -195,32 +218,100 @@ public final class PlayGenerator {
                 }
             }
             if (ok) {
-                out.add(PlayParser.parse(group));
+                tryAddPlay(group, out);
             }
         }
     }
 
-    private static int pickKicker(int[] avail, boolean[] excluded, int size) {
+    private static void tryAddPlay(List<Card> group, List<Play> out) {
+        try {
+            out.add(PlayParser.parse(group));
+        } catch (BizException ignored) {
+            // 极端翅膀组合导致牌型重叠（如形成四带二）时直接跳过
+        }
+    }
+
+    private static List<Integer> pickKickerCandidates(int[] avail, boolean[] excluded, int size, int limit) {
+        List<Integer> result = new ArrayList<>(limit);
+        boolean[] picked = new boolean[Card.RANK_BIG_JOKER + 1];
         boolean hasRocket = avail[Card.RANK_SMALL_JOKER] > 0 && avail[Card.RANK_BIG_JOKER] > 0;
-        // 1. 优先选 3~A 之间的精准孤单/孤对，避免拿 2 或王当翅膀
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
-            if (excluded[rank]) {
+
+        // 1. 3~A 精准孤单/孤对且不破坏潜在顺子
+        collectKickerTier(avail, excluded, picked, size, Card.CHAIN_MIN_RANK, Card.RANK_ACE, true, true, false, result, limit);
+        // 2. 3~A 精准孤单/孤对（即使位于顺子中，交由上层评估手数）
+        collectKickerTier(avail, excluded, picked, size, Card.CHAIN_MIN_RANK, Card.RANK_ACE, true, false, false, result, limit);
+        // 3. 3~A 拆对/拆三（优先不破坏顺子）
+        collectKickerTier(avail, excluded, picked, size, Card.CHAIN_MIN_RANK, Card.RANK_ACE, false, true, false, result, limit);
+        collectKickerTier(avail, excluded, picked, size, Card.CHAIN_MIN_RANK, Card.RANK_ACE, false, false, false, result, limit);
+        // 4. 2 与非火箭单王
+        collectKickerTier(avail, excluded, picked, size, Card.RANK_TWO, Card.RANK_BIG_JOKER, true, false, hasRocket, result, limit);
+        collectKickerTier(avail, excluded, picked, size, Card.RANK_TWO, Card.RANK_BIG_JOKER, false, false, hasRocket, result, limit);
+        // 5. 实在无可替代时才拆炸弹或火箭
+        if (result.isEmpty()) {
+            for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER && result.size() < limit; rank++) {
+                if (!excluded[rank] && !picked[rank] && avail[rank] >= size) {
+                    picked[rank] = true;
+                    result.add(rank);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void collectKickerTier(int[] avail, boolean[] excluded, boolean[] picked, int size,
+                                          int minRank, int maxRank, boolean exactOnly,
+                                          boolean skipStraight, boolean protectRocket,
+                                          List<Integer> result, int limit) {
+        for (int rank = minRank; rank <= maxRank && result.size() < limit; rank++) {
+            if (excluded[rank] || picked[rank]) {
                 continue;
             }
-            if (avail[rank] == size) {
+            if (protectRocket && rank >= Card.RANK_SMALL_JOKER) {
+                continue;
+            }
+            if (exactOnly) {
+                if (avail[rank] != size) {
+                    continue;
+                }
+            } else {
+                if (avail[rank] < size || avail[rank] >= 4) {
+                    continue;
+                }
+            }
+            if (skipStraight && isLikelyInStraight(avail, rank)) {
+                continue;
+            }
+            picked[rank] = true;
+            result.add(rank);
+        }
+    }
+
+    private static int pickKicker(int[] avail, boolean[] excluded, int size, boolean avoidStraight) {
+        boolean hasRocket = avail[Card.RANK_SMALL_JOKER] > 0 && avail[Card.RANK_BIG_JOKER] > 0;
+        if (avoidStraight) {
+            for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+                if (!excluded[rank] && avail[rank] == size && !isLikelyInStraight(avail, rank)) {
+                    return rank;
+                }
+            }
+        }
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+            if (!excluded[rank] && avail[rank] == size) {
                 return rank;
             }
         }
-        // 2. 其次拆 3~A 的非炸弹牌组
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
-            if (excluded[rank]) {
-                continue;
+        if (avoidStraight) {
+            for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+                if (!excluded[rank] && avail[rank] >= size && avail[rank] < 4 && !isLikelyInStraight(avail, rank)) {
+                    return rank;
+                }
             }
-            if (avail[rank] >= size && avail[rank] < 4) {
+        }
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_ACE; rank++) {
+            if (!excluded[rank] && avail[rank] >= size && avail[rank] < 4) {
                 return rank;
             }
         }
-        // 3. 退而求其次考虑 2 与非火箭单王
         for (int rank = Card.RANK_TWO; rank <= Card.RANK_BIG_JOKER; rank++) {
             if (excluded[rank] || (hasRocket && rank >= Card.RANK_SMALL_JOKER)) {
                 continue;
@@ -237,16 +328,27 @@ public final class PlayGenerator {
                 return rank;
             }
         }
-        // 4. 实在无可替代时才拆炸弹或火箭
         for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_BIG_JOKER; rank++) {
-            if (excluded[rank]) {
-                continue;
-            }
-            if (avail[rank] >= size) {
+            if (!excluded[rank] && avail[rank] >= size) {
                 return rank;
             }
         }
         return -1;
+    }
+
+    private static boolean isLikelyInStraight(int[] counts, int rank) {
+        if (rank < Card.CHAIN_MIN_RANK || rank > Card.CHAIN_MAX_RANK || counts[rank] <= 0) {
+            return false;
+        }
+        int left = rank;
+        while (left > Card.CHAIN_MIN_RANK && counts[left - 1] >= 1 && counts[left - 1] < 4) {
+            left--;
+        }
+        int right = rank;
+        while (right < Card.CHAIN_MAX_RANK && counts[right + 1] >= 1 && counts[right + 1] < 4) {
+            right++;
+        }
+        return (right - left + 1) >= 5;
     }
 
     private static Map<Integer, List<Card>> groupByRank(List<Card> hand) {

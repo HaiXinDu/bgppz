@@ -323,6 +323,60 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     }
 
     /**
+     * 为多人棋牌自对弈挑选 {@code count} 名互不重复的活跃 AI 玩家（优先当日在线且偏好该游戏的账号）。
+     */
+    public List<BotAccount> pickOnlineBots(String gameCode, int count) {
+        if (count <= 0) {
+            return List.of();
+        }
+        ensureInitialized();
+        LocalDate today = LocalDate.now();
+        List<BotAccount> tier1 = new ArrayList<>(onlineBotsForGame(gameCode));
+        Collections.shuffle(tier1);
+
+        List<BotAccount> tier2 = new ArrayList<>();
+        List<BotAccount> tier3 = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (BotAccount bot : tier1) {
+            seen.add(bot.userId());
+        }
+        for (OnlineAssignment assignment : onlineAssignments.values()) {
+            BotAccount bot = roster.get(assignment.userId());
+            if (bot == null || !bot.active() || isExhaustedToday(bot.userId(), today) || !seen.add(bot.userId())) {
+                continue;
+            }
+            if (bot.preferredGames().contains(gameCode)) {
+                tier2.add(bot);
+            } else {
+                tier3.add(bot);
+            }
+        }
+        for (BotAccount bot : roster.values()) {
+            if (!bot.active() || isExhaustedToday(bot.userId(), today) || !seen.add(bot.userId())) {
+                continue;
+            }
+            if (bot.preferredGames().contains(gameCode)) {
+                tier2.add(bot);
+            } else {
+                tier3.add(bot);
+            }
+        }
+        Collections.shuffle(tier2);
+        Collections.shuffle(tier3);
+
+        List<BotAccount> picked = new ArrayList<>(count);
+        for (List<BotAccount> bucket : List.of(tier1, tier2, tier3)) {
+            for (BotAccount bot : bucket) {
+                picked.add(bot);
+                if (picked.size() >= count) {
+                    return picked;
+                }
+            }
+        }
+        return picked;
+    }
+
+    /**
      * 确保 AI 模拟玩家有足够虚拟筹码；若当日/总额度耗尽返回 empty，调用方可自动切换账号。
      */
     public OptionalInt tryEnsureBotFunds(long userId, int minNeeded) {

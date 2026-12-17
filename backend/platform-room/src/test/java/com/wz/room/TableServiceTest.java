@@ -845,6 +845,64 @@ class TableServiceTest {
         assertThat(repo.savedHands.get(1).targetSeat()).isEqualTo(-1);
     }
 
+    @Test
+    @DisplayName("匹配桌默认启用 HARD 难度并透传伪装 AI 风格，快照 JSON 往返与旧快照缺省字段兼容")
+    void disguisedBotStylePropagatesAndSurvivesSnapshot() throws Exception {
+        RoomSettings settings = new RoomSettings();
+        settings.setBotFillEnabled(true);
+        settings.setBotFillSeconds(5);
+        TestableTableService disguisedService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()), settings);
+        disguisedService.setBotPersonaProvider(new com.wz.common.bot.BotPersonaProvider() {
+            private final List<Persona> personas = List.of(
+                    new Persona(9501L, "牌局常客", "BOLD"),
+                    new Persona(9502L, "清茶半盏", "CONSERVATIVE")
+            );
+
+            @Override
+            public boolean isTableDisguiseEnabled(String gameCode) {
+                return "ddzz".equals(gameCode);
+            }
+
+            @Override
+            public java.util.Optional<Persona> pickForTable(String gameCode, java.util.Collection<String> excluded) {
+                return personas.stream().filter(p -> !excluded.contains(p.nickname())).findFirst();
+            }
+        });
+
+        TableService.JoinResult joined = disguisedService.quickJoin(9601L, "真人测试", 1, "sess-style");
+        disguisedService.advance(6_000L);
+        disguisedService.tick(disguisedService.clock());
+
+        Table table = disguisedService.tables().stream()
+                .filter(t -> t.id() == joined.view().tableId()).findFirst().orElseThrow();
+        assertThat(table.botLevel()).isEqualTo(BotLevel.HARD);
+        assertThat(table.seat(1).botStyle()).isEqualTo("BOLD");
+        assertThat(table.seat(2).botStyle()).isEqualTo("CONSERVATIVE");
+
+        ObjectMapper mapper = new ObjectMapper();
+        TableSnapshot snap = TableSnapshot.of(table);
+        String json = mapper.writeValueAsString(snap);
+        assertThat(json).contains("\"botStyle\":\"BOLD\"").contains("\"botStyle\":\"CONSERVATIVE\"");
+
+        TestableTableService restoredService = new TestableTableService(
+                new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        restoredService.restore(mapper.readValue(json, TableSnapshot.class));
+        Table restored = restoredService.tables().get(0);
+        assertThat(restored.botLevel()).isEqualTo(BotLevel.HARD);
+        assertThat(restored.seat(1).botStyle()).isEqualTo("BOLD");
+        assertThat(restored.seat(2).botStyle()).isEqualTo("CONSERVATIVE");
+
+        // 兼容旧版快照（SeatSnapshot 中不含 botStyle 字段）默认回退到 NORMAL
+        com.fasterxml.jackson.databind.node.ObjectNode legacyTree =
+                (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(json);
+        for (var seatNode : legacyTree.get("seats")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) seatNode).remove("botStyle");
+        }
+        TableSnapshot legacySnap = mapper.treeToValue(legacyTree, TableSnapshot.class);
+        assertThat(legacySnap.seats()).allSatisfy(s -> assertThat(s.botStyle()).isEqualTo("NORMAL"));
+    }
+
     private void playToSettle(TableService targetService, Table table) {
         RuleBotStrategy bot = new RuleBotStrategy(BotLevel.NORMAL, 42L);
         for (int steps = 0; steps < 600; steps++) {

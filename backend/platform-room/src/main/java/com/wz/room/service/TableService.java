@@ -94,7 +94,7 @@ public class TableService {
 
     public Table createTable(int baseScore, GameMode mode) {
         lifecycle.checkCatalog(baseScore);
-        return registry.create(baseScore, false, BotLevel.NORMAL, false, mode);
+        return registry.create(baseScore, false, BotLevel.HARD, false, mode);
     }
 
     public JoinResult quickJoin(long userId, String nickname, int baseScore, String sessionId) {

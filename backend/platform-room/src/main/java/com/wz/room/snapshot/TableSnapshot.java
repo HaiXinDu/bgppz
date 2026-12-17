@@ -57,7 +57,11 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                                boolean ready, boolean online, boolean robot, int score,
                                int timeoutCount, int totalGames,
                                List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
-                               String policyHitDate, boolean left, boolean disguised) {
+                               String policyHitDate, boolean left, boolean disguised, String botStyle) {
+
+        public SeatSnapshot {
+            botStyle = (botStyle == null || botStyle.isBlank()) ? "NORMAL" : botStyle;
+        }
 
         public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
                             boolean ready, boolean online, boolean robot, int score,
@@ -66,7 +70,17 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                             String policyHitDate, boolean left) {
             this(no, userId, nickname, sessionId, ready, online, robot, score,
                     timeoutCount, totalGames, recentPolicyIds, todayPolicyHits,
-                    policyHitDate, left, false);
+                    policyHitDate, left, false, "NORMAL");
+        }
+
+        public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
+                            boolean ready, boolean online, boolean robot, int score,
+                            int timeoutCount, int totalGames,
+                            List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
+                            String policyHitDate, boolean left, boolean disguised) {
+            this(no, userId, nickname, sessionId, ready, online, robot, score,
+                    timeoutCount, totalGames, recentPolicyIds, todayPolicyHits,
+                    policyHitDate, left, disguised, "NORMAL");
         }
 
         static SeatSnapshot of(Seat seat) {
@@ -75,7 +89,7 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                     seat.timeoutCount(), seat.totalGames(),
                     new ArrayList<>(seat.recentPolicyIds()),
                     new LinkedHashMap<>(seat.todayPolicyHits()), seat.policyHitDate(),
-                    seat.left(), seat.disguised());
+                    seat.left(), seat.disguised(), seat.botStyle());
         }
     }
 

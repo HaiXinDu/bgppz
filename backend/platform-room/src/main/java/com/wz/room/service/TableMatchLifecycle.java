@@ -113,7 +113,7 @@ final class TableMatchLifecycle {
                 .filter(Table::hasOnlineHuman)
                 .filter(table -> table.firstFreeSeat().isPresent() || table.firstBotSeat().isPresent())
                 .max(Comparator.comparingInt(Table::occupiedCount))
-                .orElseGet(() -> registry.create(baseScore, true, BotLevel.NORMAL, false, targetMode));
+                .orElseGet(() -> registry.create(baseScore, true, BotLevel.HARD, false, targetMode));
     }
 
     long tableIdByCode(String roomCode) {
@@ -151,7 +151,7 @@ final class TableMatchLifecycle {
 
     TableService.JoinResult createFriendRoom(long userId, String nickname, int baseScore, GameMode mode) {
         checkCatalog(baseScore);
-        Table table = registry.create(baseScore, false, BotLevel.NORMAL, false, mode);
+        Table table = registry.create(baseScore, false, BotLevel.HARD, false, mode);
         return joinInternal(table, userId, nickname, null);
     }
 
@@ -292,6 +292,10 @@ final class TableMatchLifecycle {
     }
 
     boolean addBotInternal(Table table, String nickname, boolean disguised) {
+        return addBotInternal(table, nickname, disguised, "NORMAL");
+    }
+
+    boolean addBotInternal(Table table, String nickname, boolean disguised, String botStyle) {
         if (table.status() != TableStatus.WAITING) {
             return false;
         }
@@ -302,6 +306,7 @@ final class TableMatchLifecycle {
         free.occupy(-(free.no() + 1L), nickname == null ? "机器人" + (free.no() + 1) : nickname, null);
         free.setRobot(true);
         free.setDisguised(disguised);
+        free.setBotStyle(botStyle);
         free.setReady(true);
         free.setOnline(true);
         if (table.allReady()) {
@@ -341,6 +346,7 @@ final class TableMatchLifecycle {
         while (table.occupiedCount() < SEAT_COUNT) {
             String nickname;
             boolean seatDisguised = false;
+            String seatStyle = "NORMAL";
             if (disguise) {
                 List<String> used = table.seats().stream()
                         .filter(Seat::occupied)
@@ -351,13 +357,14 @@ final class TableMatchLifecycle {
                 if (persona.isPresent()) {
                     nickname = persona.get().nickname();
                     seatDisguised = true;
+                    seatStyle = persona.get().style();
                 } else {
                     nickname = "机器人" + (table.occupiedCount() + 1);
                 }
             } else {
                 nickname = "机器人" + (table.occupiedCount() + 1);
             }
-            if (!addBotInternal(table, nickname, seatDisguised)) {
+            if (!addBotInternal(table, nickname, seatDisguised, seatStyle)) {
                 break;
             }
             added++;

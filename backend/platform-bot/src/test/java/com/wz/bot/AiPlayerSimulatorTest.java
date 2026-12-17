@@ -173,13 +173,40 @@ class AiPlayerSimulatorTest {
     }
 
     @Test
-    @DisplayName("AiPlayerSimulator 一轮 burst 能驱动 6 款游戏完成真实下注/对局并累计统计")
-    void burstSimulatesAllSixGames() {
+    @DisplayName("AiPlayerSimulator 一轮 burst 能驱动全部 8 款游戏（含斗地主/麻将零和 AI 互打）并累计统计")
+    void burstSimulatesAllEightGames() {
         AiPlayerPoolService pool = mock(AiPlayerPoolService.class);
         AiPlayerConfigRepository configRepo = mock(AiPlayerConfigRepository.class);
         AiPlayerProperties props = new AiPlayerProperties();
         GameCatalogRepository catalog = mock(GameCatalogRepository.class);
-        CoinLedger ledger = CoinLedger.noop();
+
+        Map<Long, Integer> balances = new HashMap<>();
+        balances.put(2001L, 4000);
+        balances.put(2002L, 4000);
+        balances.put(2003L, 4000);
+        balances.put(2004L, 4000);
+        CoinLedger ledger = new CoinLedger() {
+            @Override public int balanceOf(long userId) { return balances.getOrDefault(userId, 0); }
+            @Override public void ensureBalance(long userId, int amount) {}
+            @Override public void chargeEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void refundEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void settle(long userId, long handId, int delta) {}
+            @Override public int recharge(long userId, long orderId, int coin, String remark) { return 0; }
+            @Override public int adjust(long userId, int delta, String operator, String remark) { return 0; }
+            @Override public int grantInitial(long userId) { return 0; }
+            @Override public List<Entry> recent(long userId, int limit) { return List.of(); }
+            @Override public int debit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) - amount;
+                balances.put(userId, next);
+                return next;
+            }
+            @Override public int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) + amount;
+                balances.put(userId, next);
+                return next;
+            }
+        };
+
         SlotService slotService = mock(SlotService.class);
         RouletteService rouletteService = mock(RouletteService.class);
         LotteryService lotteryService = mock(LotteryService.class);
@@ -190,9 +217,14 @@ class AiPlayerSimulatorTest {
         AiPlayerConfig cfg = AiPlayerConfig.defaults();
         when(configRepo.get()).thenReturn(cfg);
 
-        AiPlayerPoolService.BotAccount bot = new AiPlayerPoolService.BotAccount(
-                2001L, "ai_p01", "晚风拂柳", "NORMAL", AiPlayerConfig.ALL_GAMES, true);
-        when(pool.pickOnlineBot(anyString())).thenReturn(Optional.of(bot));
+        List<AiPlayerPoolService.BotAccount> bots = List.of(
+                new AiPlayerPoolService.BotAccount(2001L, "ai_p01", "晚风拂柳", "NORMAL", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2002L, "ai_p02", "阿杰爱打牌", "BOLD", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2003L, "ai_p03", "橘子汽水", "CONSERVATIVE", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2004L, "ai_p04", "老陈头", "NORMAL", AiPlayerConfig.ALL_GAMES, true)
+        );
+        when(pool.pickOnlineBot(anyString())).thenReturn(Optional.of(bots.get(0)));
+        when(pool.pickOnlineBots(anyString(), anyInt())).thenReturn(bots);
         when(pool.tryEnsureBotFunds(anyLong(), anyInt())).thenReturn(OptionalInt.of(4000));
 
         for (String code : AiPlayerConfig.ALL_GAMES) {
@@ -250,15 +282,66 @@ class AiPlayerSimulatorTest {
 
         AiPlayerSimulator.BurstResult result = simulator.runBurst();
 
-        assertThat(result.executedActions()).isEqualTo(6);
+        assertThat(result.executedActions()).isEqualTo(8);
         assertThat(result.byGame()).containsOnlyKeys(
                 GameCodes.SLOT, GameCodes.ROULETTE, GameCodes.LOTTERY,
-                GameCodes.BLACKJACK, GameCodes.BACCARAT, GameCodes.HOLDEM);
+                GameCodes.BLACKJACK, GameCodes.BACCARAT, GameCodes.HOLDEM,
+                GameCodes.DDZZ, GameCodes.MAHJONG);
+        // 斗地主与麻将 AI 互打必须严格零和，总余额保持 16000 不变
+        int totalBalance = balances.values().stream().mapToInt(Integer::intValue).sum();
+        assertThat(totalBalance).isEqualTo(16_000);
+        assertThat(simulator.simulatedRoundsByGame().get(GameCodes.DDZZ)).isEqualTo(1L);
+        assertThat(simulator.simulatedRoundsByGame().get(GameCodes.MAHJONG)).isEqualTo(1L);
+
         verify(slotService, atLeastOnce()).spin(anyLong(), anyInt(), anyString());
         verify(baccaratService, atLeastOnce()).deal(anyLong(), anyList(), anyString());
         verify(rouletteService, atLeastOnce()).placeBet(anyLong(), anyString(), any(), anyInt(), anyString());
         verify(lotteryService, atLeastOnce()).buyTicket(anyLong(), anyList(), anyInt(), anyInt(), anyString());
         verify(blackjackService, atLeastOnce()).start(anyLong(), anyInt(), anyString());
         verify(holdemService, atLeastOnce()).start(anyLong(), anyInt(), anyString());
+    }
+
+    @Test
+    @DisplayName("德州 AI 区分起手牌质量与公共牌公对陷阱，免费过牌绝不弃牌")
+    void holdemDecisionHandlesPreflopBoardPairAndFreeCheck() {
+        AiPlayerSimulator simulator = new AiPlayerSimulator(
+                mock(AiPlayerPoolService.class), mock(AiPlayerConfigRepository.class), new AiPlayerProperties(),
+                mock(GameCatalogRepository.class), CoinLedger.noop(),
+                mock(SlotService.class), mock(RouletteService.class), mock(LotteryService.class),
+                mock(BaccaratService.class), mock(BlackjackService.class), mock(HoldemService.class), null);
+
+        // 翻前 AA 积极价值加注 2x
+        HoldemService.HandView aaPreflop = holdemView("PREFLOP", List.of("SA", "HA"), List.of(), null);
+        assertThat(simulator.decideHoldemAction("NORMAL", aaPreflop, 1000, 10)).isEqualTo("BET2");
+
+        // 翻前 72o 绝不瞎加注，选择免费过牌
+        HoldemService.HandView trashPreflop = holdemView("PREFLOP", List.of("S7", "H2"), List.of(), null);
+        assertThat(simulator.decideHoldemAction("BOLD", trashPreflop, 1000, 0)).isEqualTo("CHECK");
+
+        // 翻后公共牌公对 9-9，自己 7-2 根本未击中，不应被误判为强成牌去价值加注，也不应免费过牌时弃牌
+        HoldemService.HandView boardPair = holdemView("TURN", List.of("S7", "C2"),
+                List.of("HK", "D9", "S9", "H4"), "ONE_PAIR");
+        assertThat(simulator.decideHoldemAction("NORMAL", boardPair, 1000, 0)).isEqualTo("CHECK");
+
+        // 翻后顶两对（A-K 在 A-K-5 翻牌面）果断价值下注
+        HoldemService.HandView topTwoPair = holdemView("FLOP", List.of("SA", "HK"),
+                List.of("DA", "CK", "S5"), "TWO_PAIR");
+        assertThat(simulator.decideHoldemAction("NORMAL", topTwoPair, 1000, 10)).isIn("BET1", "BET2");
+
+        // 河牌高牌但可免费过牌：任意随机数都不弃牌
+        HoldemService.HandView riverAir = holdemView("RIVER", List.of("S7", "C2"),
+                List.of("HK", "DQ", "S9", "H4", "DJ"), "HIGH_CARD");
+        for (int roll = 0; roll < 100; roll += 5) {
+            assertThat(simulator.decideHoldemAction("CONSERVATIVE", riverAir, 1000, roll)).isEqualTo("CHECK");
+        }
+    }
+
+    private static HoldemService.HandView holdemView(String street, List<String> hole,
+                                                     List<String> board, String rank) {
+        return new HoldemService.HandView(
+                "701", "", "PLAYING", street, street, 50, 50, 100,
+                hole, List.of("BACK", "BACK"), board,
+                rank, rank, null, null, List.of(), List.of(), "", 0, -50, 950,
+                true, true, true, true, "commit", null, LocalDateTime.now(), null);
     }
 }

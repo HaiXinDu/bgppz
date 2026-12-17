@@ -19,6 +19,7 @@ public final class MahjongTable {
     private volatile MahjongGameState game;
     private volatile boolean settledPersisted;
     private volatile long lastActiveAtMs;
+    private volatile String botLevel = "HARD";
 
     @com.fasterxml.jackson.annotation.JsonCreator
     public MahjongTable(@com.fasterxml.jackson.annotation.JsonProperty("id") long id,
@@ -56,6 +57,10 @@ public final class MahjongTable {
     public void setSettledPersisted(boolean settledPersisted) { this.settledPersisted = settledPersisted; }
     public long lastActiveAtMs() { return lastActiveAtMs; }
     public void touch(long nowMs) { this.lastActiveAtMs = nowMs; }
+    public String botLevel() { return (botLevel == null || botLevel.isBlank()) ? "HARD" : botLevel; }
+    public void setBotLevel(String botLevel) {
+        this.botLevel = (botLevel == null || botLevel.isBlank()) ? "HARD" : botLevel;
+    }
 
     public Optional<MahjongSeat> findSeatByUserId(long userId) {
         return seats.stream().filter(s -> s.occupied() && s.userId() == userId).findFirst();

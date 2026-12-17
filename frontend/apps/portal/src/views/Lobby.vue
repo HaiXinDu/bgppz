@@ -39,6 +39,13 @@ interface JoinResponse {
 }
 
 type DdzzMode = 'CLASSIC' | 'NO_SHUFFLE'
+type BotDifficulty = 'EASY' | 'NORMAL' | 'HARD'
+
+const BOT_DIFFICULTIES: { key: BotDifficulty; label: string }[] = [
+  { key: 'EASY', label: '简单' },
+  { key: 'NORMAL', label: '标准' },
+  { key: 'HARD', label: '大师' }
+]
 
 interface HandRow {
   handId: number
@@ -90,6 +97,7 @@ const busy = ref(false)
 // Games & filters
 const ddzz = computed(() => games.value.find(game => game.code === 'ddzz'))
 const ddzzMode = ref<DdzzMode>('CLASSIC')
+const ddzzBotLevel = ref<BotDifficulty>('HARD')
 const curCat = ref('ALL')
 
 // Health
@@ -265,7 +273,7 @@ function quickStart() {
   return enterTable(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: ddzz.value?.minBet, gameMode: ddzzMode.value } }))
 }
 
-function practice(level: 'EASY' | 'NORMAL' | 'HARD' = 'NORMAL') {
+function practice(level: BotDifficulty = ddzzBotLevel.value) {
   return enterTable(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: ddzz.value?.minBet, level, gameMode: ddzzMode.value } }))
 }
 
@@ -494,31 +502,47 @@ onUnmounted(() => {
                 <span>底分 <b>{{ ddzz?.minBet ?? "—" }}</b></span>
                 <span><WzIcon name="shield" :size="15" /> 发牌可验证</span>
               </div>
-              <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
-                <button
-                  type="button"
-                  class="hero-mode__btn"
-                  :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
-                  :aria-pressed="ddzzMode === 'CLASSIC'"
-                  @click="ddzzMode = 'CLASSIC'"
-                >
-                  经典模式
-                </button>
-                <button
-                  type="button"
-                  class="hero-mode__btn"
-                  :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
-                  :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
-                  @click="ddzzMode = 'NO_SHUFFLE'"
-                >
-                  不洗牌模式
-                </button>
+              <div class="hero-controls">
+                <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
+                  <button
+                    type="button"
+                    class="hero-mode__btn"
+                    :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
+                    :aria-pressed="ddzzMode === 'CLASSIC'"
+                    @click="ddzzMode = 'CLASSIC'"
+                  >
+                    经典模式
+                  </button>
+                  <button
+                    type="button"
+                    class="hero-mode__btn"
+                    :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
+                    :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
+                    @click="ddzzMode = 'NO_SHUFFLE'"
+                  >
+                    不洗牌模式
+                  </button>
+                </div>
+                <div class="hero-diff" role="group" aria-label="斗地主练习难度">
+                  <span class="hero-diff__label">人机难度</span>
+                  <button
+                    v-for="opt in BOT_DIFFICULTIES"
+                    :key="opt.key"
+                    type="button"
+                    class="hero-mode__btn"
+                    :class="{ 'is-active': ddzzBotLevel === opt.key }"
+                    :aria-pressed="ddzzBotLevel === opt.key"
+                    @click="ddzzBotLevel = opt.key"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
               </div>
               <div class="slide__cta">
                 <button type="button" class="btn btn--gold btn--lg cta" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="quickStart">
                   {{ busy ? '正在入座…' : '立即匹配' }}
                 </button>
-                <button type="button" class="btn btn--ghost btn--lg" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="practice('NORMAL')">
+                <button type="button" class="btn btn--ghost btn--lg" :disabled="busy || ddzz?.status !== 'ON' || catalogError" @click="practice(ddzzBotLevel)">
                   人机练习
                 </button>
               </div>

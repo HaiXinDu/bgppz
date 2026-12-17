@@ -1,7 +1,9 @@
 package com.wz.room.service;
 
 import com.wz.ai.bot.BotContext;
+import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.BotStrategy;
+import com.wz.ai.bot.BotStyle;
 import com.wz.ai.bot.RuleBotStrategy;
 import com.wz.ai.play.PlayGenerator;
 import com.wz.ai.split.HandSplitter;
@@ -165,7 +167,7 @@ final class TableHandEngine {
         }
         List<Play> candidates = new ArrayList<>();
         if (state.lastPlay() == null) {
-            SplitResult split = HandSplitter.split(state.handOf(seatNo));
+            SplitResult split = HandSplitter.splitForPlay(state.handOf(seatNo));
             candidates.addAll(split.plays());
             candidates.sort(Comparator
                     .comparingInt((Play play) -> play.bomb() ? 1 : 0)
@@ -340,18 +342,21 @@ final class TableHandEngine {
     }
 
     private int botBid(Table table, HandState state) {
-        int seat = state.currentSeat();
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
-        return bot.chooseBid(state.handOf(seat), state.highestBid(), state.bidsMade());
+        int seatNo = state.currentSeat();
+        Seat seat = table.seat(seatNo);
+        BotStrategy bot = new RuleBotStrategy(effectiveBotLevel(table, seat), System.nanoTime());
+        return bot.chooseBid(state.handOf(seatNo), state.highestBid(), state.bidsMade(),
+                table.gameMode(), effectiveBotStyle(seat));
     }
 
     private void autoPlay(Table table, HandRuntime hand, int seatNo) {
         HandState state = hand.state();
         Seat seat = table.seat(seatNo);
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
+        BotStrategy bot = new RuleBotStrategy(effectiveBotLevel(table, seat), System.nanoTime());
         int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
         Play choice = bot.choose(new BotContext(seatNo, state.handOf(seatNo), state.lastPlay(),
-                state.lastPlaySeat(), state.landlordSeat(), sizes, playedRankCounts(hand)));
+                state.lastPlaySeat(), state.landlordSeat(), sizes, playedRankCounts(hand),
+                table.gameMode(), effectiveBotStyle(seat)));
         if (choice.isPass()) {
             state.pass(seatNo);
             hand.record(TableSnapshot.ActionRecord.pass(seatNo));
@@ -365,6 +370,20 @@ final class TableHandEngine {
             maybeSendDisguisedBotChat(table, seat, choice);
         }
         afterAction(table, hand);
+    }
+
+    private static BotLevel effectiveBotLevel(Table table, Seat seat) {
+        if (seat.userId() != null && seat.userId() > 0) {
+            return BotLevel.HARD;
+        }
+        return table.botLevel();
+    }
+
+    private static BotStyle effectiveBotStyle(Seat seat) {
+        if (seat.userId() != null && seat.userId() > 0) {
+            return BotStyle.NORMAL;
+        }
+        return BotStyle.parse(seat.botStyle());
     }
 
     private void maybeSendDisguisedBotChat(Table table, Seat seat, Play choice) {

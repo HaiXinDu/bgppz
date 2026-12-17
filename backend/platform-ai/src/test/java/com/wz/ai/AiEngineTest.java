@@ -3,6 +3,7 @@ package com.wz.ai;
 import com.wz.ai.bot.BotContext;
 import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.BotStrategy;
+import com.wz.ai.bot.BotStyle;
 import com.wz.ai.bot.RuleBotStrategy;
 import com.wz.ai.calib.SelfPlayCalibrator;
 import com.wz.ai.feature.HandFeatureExtractor;
@@ -14,11 +15,13 @@ import com.wz.ai.split.SplitResult;
 import com.wz.ai.winrate.WinRateTable;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.card.Deck;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.ddzz.hand.HandState;
 import com.wz.ddzz.hand.HandStatus;
 import com.wz.ddzz.play.Play;
 import com.wz.ddzz.play.PlayParser;
 import com.wz.ddzz.play.PlayRules;
+import com.wz.ddzz.play.PlayType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -448,5 +451,183 @@ class AiEngineTest {
         // 主动出牌只剩 3 张单牌，2♠ 与 A♥ 均为绝对控场，应先出大牌控场而不是先扔 4♣
         Play lead = hard.choose(new BotContext(0, hand, null, -1, 0, new int[]{3, 5, 5}, played));
         assertThat(lead.mainRank()).isGreaterThanOrEqualTo(Card.RANK_ACE);
+    }
+
+    @Test
+    @DisplayName("splitForPlay 支持从三张借牌凑顺与顺子端点修剪，避免拆出小孤单")
+    void splitForPlayBorrowsTripleAndTrimsStraightEnds() {
+        List<Card> borrowHand = List.of(
+                Card.parse("S3"), Card.parse("H4"), Card.parse("C5"),
+                Card.parse("S6"), Card.parse("H6"), Card.parse("C6"),
+                Card.parse("D7"));
+        SplitResult borrowSplit = HandSplitter.splitForPlay(borrowHand);
+        assertThat(borrowSplit.rounds()).isEqualTo(2);
+        assertThat(borrowSplit.plays()).anyMatch(p -> p.type() == PlayType.STRAIGHT && p.length() == 5);
+        assertThat(borrowSplit.plays()).anyMatch(p -> p.type() == PlayType.PAIR && p.mainRank() == 6);
+
+        List<Card> trimHand = List.of(
+                Card.parse("S3"), Card.parse("H3"),
+                Card.parse("C4"), Card.parse("D5"), Card.parse("S6"), Card.parse("H7"), Card.parse("C8"));
+        SplitResult trimSplit = HandSplitter.splitForPlay(trimHand);
+        assertThat(trimSplit.rounds()).isEqualTo(2);
+        assertThat(trimSplit.plays()).noneMatch(p -> p.type() == PlayType.SINGLE);
+        assertThat(trimSplit.plays()).anyMatch(p -> p.type() == PlayType.STRAIGHT && p.mainRank() == 8);
+        assertThat(trimSplit.plays()).anyMatch(p -> p.type() == PlayType.PAIR && p.mainRank() == 3);
+    }
+
+    @Test
+    @DisplayName("PlayGenerator 生成多组翅膀候选，困难难度三带一优先带孤单不拆顺子")
+    void playGeneratorEmitsMultiKickersProtectingStraight() {
+        List<Card> hand = List.of(
+                Card.parse("S3"), Card.parse("H4"), Card.parse("C5"), Card.parse("D6"), Card.parse("S7"),
+                Card.parse("H9"),
+                Card.parse("SJ"), Card.parse("HJ"), Card.parse("CJ"));
+        Play last = PlayParser.parse("S8", "H8", "C8", "D3");
+        List<Play> candidates = PlayGenerator.beating(hand, last);
+        assertThat(candidates.size()).isGreaterThanOrEqualTo(2);
+        assertThat(candidates).anyMatch(p -> p.cards().stream().anyMatch(c -> c.rank() == 9));
+
+        Play hardChoice = new RuleBotStrategy(BotLevel.HARD, 21L)
+                .choose(new BotContext(1, hand, last, 0, 0, new int[]{8, 9, 8}));
+        assertThat(hardChoice.type()).isEqualTo(PlayType.TRIPLE_WITH_SINGLE);
+        assertThat(hardChoice.cards()).anyMatch(c -> c.rank() == 9);
+        assertThat(hardChoice.cards()).noneMatch(c -> c.rank() == 3);
+    }
+
+    @Test
+    @DisplayName("困难难度识别对手牌数上限下的不可压牌型，并支持四带二整手直出")
+    void hardBotRecognizesUnbeatablePlayAndFourWithTwoFinish() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 23L);
+        // 敌方只剩 1 张牌（无炸弹可能），对 4 长度 2 > 1 绝对不可压，应先出对 4 再出 5 必胜
+        List<Card> pairAndSingle = List.of(Card.parse("S4"), Card.parse("H4"), Card.parse("C5"));
+        Play leadPair = hard.choose(new BotContext(0, pairAndSingle, null, -1, 0, new int[]{3, 1, 1}));
+        assertThat(leadPair.type()).isEqualTo(PlayType.PAIR);
+
+        // 整手牌构成四带二时直接一手获胜，而不是拆成炸弹+两张单牌
+        List<Card> fourWithTwo = List.of(
+                Card.parse("S7"), Card.parse("H7"), Card.parse("C7"), Card.parse("D7"),
+                Card.parse("S3"), Card.parse("H4"));
+        Play finish = hard.choose(new BotContext(0, fourWithTwo, null, -1, 0, new int[]{6, 5, 5}));
+        assertThat(finish.type()).isEqualTo(PlayType.FOUR_WITH_TWO_SINGLES);
+        assertThat(finish.length()).isEqualTo(6);
+    }
+
+    @Test
+    @DisplayName("地主报双时，上家农民拦截队友小对子并用大对子顶门")
+    void hardBotInterceptsTeammatePairAgainstTwoCardLandlord() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 29L);
+        List<Card> hand = List.of(Card.parse("S5"), Card.parse("H8"), Card.parse("SK"), Card.parse("HK"));
+        Play choice = hard.choose(new BotContext(
+                1, hand, PlayParser.parse("S4", "H4"), 0, 2, new int[]{5, 4, 2}));
+        assertThat(choice.type()).isEqualTo(PlayType.PAIR);
+        assertThat(choice.mainRank()).isEqualTo(Card.RANK_KING);
+    }
+
+    @Test
+    @DisplayName("叫分策略感知不洗牌模式与激进/稳健人设风格差异")
+    void biddingAdaptsToNoShuffleAndBotStyle() {
+        BotStrategy hard = new RuleBotStrategy(BotLevel.HARD, 31L);
+        int classicTotal = 0;
+        int noShuffleTotal = 0;
+        int boldTotal = 0;
+        int normalTotal = 0;
+        int conservativeTotal = 0;
+
+        for (long seed = 1; seed <= 80; seed++) {
+            List<Card> hand = sampleHand(seed * 13);
+            classicTotal += hard.chooseBid(hand, 0, 0, GameMode.CLASSIC, BotStyle.NORMAL);
+            noShuffleTotal += hard.chooseBid(hand, 0, 0, GameMode.NO_SHUFFLE, BotStyle.NORMAL);
+            boldTotal += hard.chooseBid(hand, 0, 0, GameMode.CLASSIC, BotStyle.BOLD);
+            normalTotal += hard.chooseBid(hand, 0, 0, GameMode.CLASSIC, BotStyle.NORMAL);
+            conservativeTotal += hard.chooseBid(hand, 0, 0, GameMode.CLASSIC, BotStyle.CONSERVATIVE);
+        }
+
+        assertThat(classicTotal).isGreaterThan(noShuffleTotal);
+        assertThat(boldTotal).isGreaterThan(normalTotal);
+        assertThat(normalTotal).isGreaterThan(conservativeTotal);
+    }
+
+    @Test
+    @DisplayName("镜像自对弈基准测试：升级后 HARD 难度对 NORMAL 难度取得显著胜率与净分优势")
+    void hardBeatsNormalInMirroredSelfPlayBenchmark() {
+        int pairs = 120;
+        int hardWins = 0;
+        int normalWins = 0;
+        int hardNetScore = 0;
+
+        for (long seed = 1; seed <= pairs; seed++) {
+            List<Card> deck = new ArrayList<>(Deck.full());
+            Collections.shuffle(deck, new Random(seed * 9973L + 17L));
+            List<List<Card>> baseHands = List.of(
+                    new ArrayList<>(deck.subList(0, 17)),
+                    new ArrayList<>(deck.subList(17, 34)),
+                    new ArrayList<>(deck.subList(34, 51))
+            );
+            List<Card> bottom = new ArrayList<>(deck.subList(51, 54));
+            int landlordSeat = (int) (seed % 3);
+
+            // 镜像 A：HARD 当地主 vs NORMAL 农民
+            int deltaA = runMirroredDdzzHand(baseHands, bottom, landlordSeat, BotLevel.HARD, BotLevel.NORMAL, seed);
+            if (deltaA > 0) {
+                hardWins++;
+            } else {
+                normalWins++;
+            }
+            hardNetScore += deltaA;
+
+            // 镜像 B：NORMAL 当地主 vs HARD 农民（同副牌互换阵营，消除发牌与地主位偏差）
+            int deltaB = runMirroredDdzzHand(baseHands, bottom, landlordSeat, BotLevel.NORMAL, BotLevel.HARD, seed);
+            if (deltaB < 0) {
+                hardWins++;
+            } else {
+                normalWins++;
+            }
+            hardNetScore -= deltaB;
+        }
+
+        int totalHands = pairs * 2;
+        double hardWinRate = (double) hardWins / totalHands;
+        System.out.printf("[DDZZ Benchmark] HARD vs NORMAL (%d mirrored hands): HARD wins=%d (%.1f%%), NORMAL wins=%d, HARD netScore=%+d%n",
+                totalHands, hardWins, hardWinRate * 100.0, normalWins, hardNetScore);
+
+        assertThat(hardWinRate).isGreaterThan(0.52);
+        assertThat(hardNetScore).isPositive();
+    }
+
+    private static int runMirroredDdzzHand(List<List<Card>> baseHands, List<Card> bottom, int landlordSeat,
+                                           BotLevel landlordLevel, BotLevel farmerLevel, long seed) {
+        List<List<Card>> hands = List.of(
+                new ArrayList<>(baseHands.get(0)),
+                new ArrayList<>(baseHands.get(1)),
+                new ArrayList<>(baseHands.get(2))
+        );
+        HandState state = new HandState(hands, new ArrayList<>(bottom), landlordSeat, 1);
+        state.bid(landlordSeat, 3);
+
+        BotStrategy[] bots = new BotStrategy[3];
+        for (int s = 0; s < 3; s++) {
+            BotLevel lvl = s == landlordSeat ? landlordLevel : farmerLevel;
+            bots[s] = new RuleBotStrategy(lvl, seed * 31L + s);
+        }
+
+        int[] played = new int[Card.RANK_BIG_JOKER + 1];
+        int steps = 0;
+        while (state.status() == HandStatus.PLAYING && steps++ < 400) {
+            int seat = state.currentSeat();
+            int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+            Play choice = bots[seat].choose(new BotContext(
+                    seat, state.handOf(seat), state.lastPlay(), state.lastPlaySeat(),
+                    state.landlordSeat(), sizes, played, GameMode.CLASSIC, BotStyle.NORMAL));
+            if (choice.isPass()) {
+                state.pass(seat);
+            } else {
+                state.play(seat, choice.cards());
+                for (Card card : choice.cards()) {
+                    played[card.rank()]++;
+                }
+            }
+        }
+        assertThat(state.status()).isEqualTo(HandStatus.SETTLE);
+        return state.settlement().deltaOf(landlordSeat);
     }
 }

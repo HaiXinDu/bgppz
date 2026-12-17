@@ -13,6 +13,8 @@ import {
 } from './types'
 import { useMahjongChannel } from './useMahjongChannel'
 
+export type MahjongBotLevel = 'EASY' | 'NORMAL' | 'HARD'
+
 /**
  * 欢乐麻将页面核心状态与交互逻辑：
  * 选房/建房/入座、牌局视角映射、摸牌手牌排序、出牌/自摸/杠/碰杠胡响应与结算弹窗控制。
@@ -23,6 +25,7 @@ export function useMahjongGame() {
   const waitingTables = ref<WaitingTableSummary[]>([])
   const table = ref<MahjongTableView | null>(null)
   const baseScore = ref(5)
+  const botLevel = ref<MahjongBotLevel>('HARD')
   const roomCodeInput = ref('')
   const selectedIndex = ref<number | null>(null)
   const hoveredTile = ref<string | null>(null)
@@ -163,7 +166,9 @@ export function useMahjongGame() {
   }
 
   function startPractice() {
-    return enterTable(() => http<MahjongTableView>('/api/mahjong/practice', { body: { baseScore: baseScore.value } }))
+    return enterTable(() =>
+      http<MahjongTableView>('/api/mahjong/practice', { body: { baseScore: baseScore.value, level: botLevel.value } })
+    )
   }
 
   function quickJoin() {
@@ -259,6 +264,7 @@ export function useMahjongGame() {
     waitingTables,
     table,
     baseScore,
+    botLevel,
     roomCodeInput,
     selectedIndex,
     selectedTileCode,

@@ -23,6 +23,7 @@ public final class Seat {
     private boolean online;
     private boolean robot;
     private boolean disguised;
+    private String botStyle = "NORMAL";
     private boolean left;
     private int score;
     private int timeoutCount;
@@ -43,6 +44,7 @@ public final class Seat {
         this.ready = false;
         this.robot = false;
         this.disguised = false;
+        this.botStyle = "NORMAL";
         this.left = false;
         this.timeoutCount = 0;
     }
@@ -55,6 +57,7 @@ public final class Seat {
         this.ready = false;
         this.robot = false;
         this.disguised = false;
+        this.botStyle = "NORMAL";
         this.left = false;
         this.timeoutCount = 0;
         clearPolicyState();
@@ -114,6 +117,14 @@ public final class Seat {
 
     public void setDisguised(boolean disguised) {
         this.disguised = disguised;
+    }
+
+    public String botStyle() {
+        return botStyle;
+    }
+
+    public void setBotStyle(String botStyle) {
+        this.botStyle = (botStyle == null || botStyle.isBlank()) ? "NORMAL" : botStyle;
     }
 
     public boolean left() {
