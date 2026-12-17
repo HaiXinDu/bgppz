@@ -9,6 +9,7 @@ import com.wz.ai.split.SplitResult;
 import com.wz.ai.winrate.WinRateTable;
 import com.wz.common.bot.BotStyle;
 import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.GameMode;
 import com.wz.ddzz.play.Play;
 import com.wz.ddzz.play.PlayParser;
 import com.wz.ddzz.play.PlayType;
@@ -51,9 +52,15 @@ public final class RuleBotStrategy implements BotStrategy {
 
     @Override
     public int chooseBid(List<Card> hand, int highestBid, int bidsMade) {
+        return chooseBid(hand, highestBid, bidsMade, GameMode.CLASSIC, this.style);
+    }
+
+    @Override
+    public int chooseBid(List<Card> hand, int highestBid, int bidsMade, GameMode mode, BotStyle styleOverride) {
         if (hand == null || hand.isEmpty() || highestBid >= 3) {
             return 0;
         }
+        BotStyle effectiveStyle = styleOverride != null ? styleOverride : this.style;
         HandFeatures features = HandFeatureExtractor.extract(hand);
         int[] counts = rankCounts(hand);
         int bombs = 0;
@@ -74,8 +81,12 @@ public final class RuleBotStrategy implements BotStrategy {
                 + (twos >= 3 ? 0.04 : 0.0)
                 + (playRounds <= 6 ? 0.05 : playRounds >= 11 ? -0.05 : 0.0);
 
+        if (mode == GameMode.NO_SHUFFLE) {
+            strength += (bombs >= 2 ? 0.04 : -0.03);
+        }
+
         // 只在临界牌力上区分风格，仍遵守弱牌上限和末家兜底。
-        strength += switch (style) {
+        strength += switch (effectiveStyle) {
             case CONSERVATIVE -> -0.04;
             case BOLD -> 0.04;
             case NORMAL -> 0.0;

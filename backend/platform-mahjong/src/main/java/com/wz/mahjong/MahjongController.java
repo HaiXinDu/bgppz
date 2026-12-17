@@ -67,11 +67,12 @@ public class MahjongController {
     }
 
     @PostMapping("/practice")
-    public ApiResult<MahjongService.MahjongTableView> practice(@RequestBody(required = false) BaseScoreRequest req,
+    public ApiResult<MahjongService.MahjongTableView> practice(@RequestBody(required = false) PracticeRequest req,
                                                                HttpServletRequest http) {
         long userId = requireUserId(http);
         int base = req == null || req.baseScore() == null ? 1 : req.baseScore();
-        return ApiResult.ok(mahjongService.startPractice(userId, nickname(http), base));
+        String level = req == null ? null : req.level();
+        return ApiResult.ok(mahjongService.startPractice(userId, nickname(http), base, level));
     }
 
     @GetMapping("/tables/{tableId}")
@@ -155,6 +156,12 @@ public class MahjongController {
     }
 
     public record BaseScoreRequest(Integer baseScore) {
+    }
+
+    public record PracticeRequest(Integer baseScore, String level) {
+        public PracticeRequest(Integer baseScore) {
+            this(baseScore, null);
+        }
     }
 
     public record JoinByCodeRequest(String roomCode) {

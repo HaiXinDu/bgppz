@@ -7,13 +7,20 @@ import MahjongMeldGroup from '../components/mahjong/MahjongMeldGroup.vue'
 import MahjongSeatPlaque from '../components/mahjong/MahjongSeatPlaque.vue'
 import MahjongSettleModal from '../components/mahjong/MahjongSettleModal.vue'
 import MahjongTile from '../components/mahjong/MahjongTile.vue'
-import { useMahjongGame } from '../composables/mahjong/useMahjongGame'
+import { useMahjongGame, type MahjongBotLevel } from '../composables/mahjong/useMahjongGame'
+
+const BOT_LEVEL_OPTIONS: { key: MahjongBotLevel; label: string }[] = [
+  { key: 'EASY', label: '简单' },
+  { key: 'NORMAL', label: '标准' },
+  { key: 'HARD', label: '大师' }
+]
 
 const {
   config,
   waitingTables,
   table,
   baseScore,
+  botLevel,
   roomCodeInput,
   selectedIndex,
   selectedTileCode,
@@ -78,6 +85,24 @@ const {
           unit="币"
           :disabled="busy || !isEnabled"
         />
+
+        <div class="mj-diff-row" role="group" aria-label="麻将练习难度">
+          <span class="mj-diff-label">人机难度</span>
+          <div class="mj-diff-pills">
+            <button
+              v-for="opt in BOT_LEVEL_OPTIONS"
+              :key="opt.key"
+              type="button"
+              class="mj-diff-pill"
+              :class="{ 'is-active': botLevel === opt.key }"
+              :aria-pressed="botLevel === opt.key"
+              :disabled="busy || !isEnabled"
+              @click="botLevel = opt.key"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
 
         <div class="entry-grid">
           <WzButton variant="primary" size="lg" :disabled="busy || !isEnabled" @click="startPractice">
@@ -411,6 +436,59 @@ const {
   font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
+}
+
+.mj-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.mj-diff-label {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mj-diff-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(6, 16, 12, 0.64);
+  border: 1px solid rgba(245, 196, 105, 0.22);
+}
+
+.mj-diff-pill {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s, color 0.16s, box-shadow 0.16s;
+}
+
+.mj-diff-pill:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.mj-diff-pill.is-active {
+  color: #342104;
+  background: linear-gradient(180deg, #f9d98c, #e5b75a);
+  box-shadow: 0 2px 8px rgba(229, 183, 90, 0.28);
+}
+
+.mj-diff-pill:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .entry-grid {

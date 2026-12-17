@@ -180,13 +180,40 @@ class AiPlayerSimulatorTest {
     }
 
     @Test
-    @DisplayName("AiPlayerSimulator 一轮 burst 能驱动 6 款游戏完成真实下注/对局并累计统计")
-    void burstSimulatesAllSixGames() {
+    @DisplayName("AiPlayerSimulator 一轮 burst 能驱动全部 8 款游戏（含斗地主/麻将零和 AI 互打）并累计统计")
+    void burstSimulatesAllEightGames() {
         AiPlayerPoolService pool = mock(AiPlayerPoolService.class);
         AiPlayerConfigRepository configRepo = mock(AiPlayerConfigRepository.class);
         AiPlayerProperties props = new AiPlayerProperties();
         GameCatalogRepository catalog = mock(GameCatalogRepository.class);
-        CoinLedger ledger = CoinLedger.noop();
+
+        Map<Long, Integer> balances = new HashMap<>();
+        balances.put(2001L, 4000);
+        balances.put(2002L, 4000);
+        balances.put(2003L, 4000);
+        balances.put(2004L, 4000);
+        CoinLedger ledger = new CoinLedger() {
+            @Override public int balanceOf(long userId) { return balances.getOrDefault(userId, 0); }
+            @Override public void ensureBalance(long userId, int amount) {}
+            @Override public void chargeEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void refundEntries(long tableId, int roundNo, int amount, java.util.Collection<Long> userIds) {}
+            @Override public void settle(long userId, long handId, int delta) {}
+            @Override public int recharge(long userId, long orderId, int coin, String remark) { return 0; }
+            @Override public int adjust(long userId, int delta, String operator, String remark) { return 0; }
+            @Override public int grantInitial(long userId) { return 0; }
+            @Override public List<Entry> recent(long userId, int limit) { return List.of(); }
+            @Override public int debit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) - amount;
+                balances.put(userId, next);
+                return next;
+            }
+            @Override public int credit(long userId, int amount, String gameCode, String bizId, String source, String remark) {
+                int next = balances.getOrDefault(userId, 0) + amount;
+                balances.put(userId, next);
+                return next;
+            }
+        };
+
         SlotService slotService = mock(SlotService.class);
         RouletteService rouletteService = mock(RouletteService.class);
         LotteryService lotteryService = mock(LotteryService.class);
@@ -197,6 +224,13 @@ class AiPlayerSimulatorTest {
         AiPlayerConfig cfg = AiPlayerConfig.defaults();
         when(configRepo.get()).thenReturn(cfg);
 
+        List<AiPlayerPoolService.BotAccount> bots = List.of(
+                new AiPlayerPoolService.BotAccount(2001L, "ai_p01", "晚风拂柳", "NORMAL", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2002L, "ai_p02", "阿杰爱打牌", "BOLD", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2003L, "ai_p03", "橘子汽水", "CONSERVATIVE", AiPlayerConfig.ALL_GAMES, true),
+                new AiPlayerPoolService.BotAccount(2004L, "ai_p04", "老陈头", "NORMAL", AiPlayerConfig.ALL_GAMES, true)
+        );
+        when(pool.pickOnlineBot(anyString())).thenReturn(Optional.of(bots.get(0)));
         when(pool.pickOnlineBot(anyString(), anySet())).thenAnswer(call -> {
             String game = call.getArgument(0);
             long userId = 2001L + AiPlayerConfig.ALL_GAMES.indexOf(game);
@@ -204,6 +238,7 @@ class AiPlayerSimulatorTest {
             return Optional.of(new AiPlayerPoolService.BotAccount(userId, "ai_" + game, game,
                     "NORMAL", List.of(game), true));
         });
+        when(pool.pickOnlineBots(anyString(), anyInt())).thenReturn(bots);
         when(pool.tryEnsureBotFunds(anyLong(), anyInt())).thenReturn(OptionalInt.of(4000));
 
         for (String code : AiPlayerConfig.ALL_GAMES) {
@@ -266,6 +301,7 @@ class AiPlayerSimulatorTest {
         assertThat(result.byGame()).containsOnlyKeys(
                 GameCodes.SLOT, GameCodes.ROULETTE, GameCodes.LOTTERY,
                 GameCodes.BLACKJACK, GameCodes.BACCARAT, GameCodes.HOLDEM);
+
         verify(slotService, atLeastOnce()).spin(anyLong(), anyInt(), anyString());
         verify(baccaratService, atLeastOnce()).deal(anyLong(), anyList(), anyString());
         verify(rouletteService, atLeastOnce()).placeBet(anyLong(), anyString(), any(), anyInt(), anyString());

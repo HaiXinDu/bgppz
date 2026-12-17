@@ -1,7 +1,9 @@
 package com.wz.room.service;
 
 import com.wz.ai.bot.BotContext;
+import com.wz.ai.bot.BotLevel;
 import com.wz.ai.bot.BotStrategy;
+import com.wz.common.bot.BotStyle;
 import com.wz.ai.bot.RuleBotStrategy;
 import com.wz.ai.play.PlayGenerator;
 import com.wz.ai.split.HandSplitter;
@@ -361,18 +363,23 @@ final class TableHandEngine {
     }
 
     private int botBid(Table table, HandState state) {
-        int seat = state.currentSeat();
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime(), table.seat(seat).botStyle());
-        return bot.chooseBid(state.handOf(seat), state.highestBid(), state.bidsMade());
+        int seatNo = state.currentSeat();
+        Seat seat = table.seat(seatNo);
+        BotStyle style = effectiveBotStyle(seat);
+        BotStrategy bot = new RuleBotStrategy(effectiveBotLevel(table, seat), System.nanoTime(), style);
+        return bot.chooseBid(state.handOf(seatNo), state.highestBid(), state.bidsMade(),
+                table.gameMode(), style);
     }
 
     private void autoPlay(Table table, HandRuntime hand, int seatNo) {
         HandState state = hand.state();
         Seat seat = table.seat(seatNo);
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime(), seat.botStyle());
+        BotStyle style = effectiveBotStyle(seat);
+        BotStrategy bot = new RuleBotStrategy(effectiveBotLevel(table, seat), System.nanoTime(), style);
         int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
         Play choice = bot.choose(new BotContext(seatNo, state.handOf(seatNo), state.lastPlay(),
-                state.lastPlaySeat(), state.landlordSeat(), sizes, state.playedRankCounts()));
+                state.lastPlaySeat(), state.landlordSeat(), sizes, state.playedRankCounts(),
+                table.gameMode(), style));
         if (choice.isPass()) {
             state.pass(seatNo);
             hand.record(TableSnapshot.ActionRecord.pass(seatNo));
@@ -386,6 +393,20 @@ final class TableHandEngine {
             maybeSendDisguisedBotChat(table, seat, choice);
         }
         afterAction(table, hand);
+    }
+
+    private static BotLevel effectiveBotLevel(Table table, Seat seat) {
+        if (seat.userId() != null && seat.userId() > 0) {
+            return BotLevel.HARD;
+        }
+        return table.botLevel();
+    }
+
+    private static BotStyle effectiveBotStyle(Seat seat) {
+        if (seat.userId() != null && seat.userId() > 0) {
+            return BotStyle.NORMAL;
+        }
+        return seat.botStyle();
     }
 
     private void maybeSendDisguisedBotChat(Table table, Seat seat, Play choice) {
