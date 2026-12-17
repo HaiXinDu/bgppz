@@ -206,6 +206,10 @@ public class MahjongService {
     }
 
     public MahjongTableView startPractice(long userId, String nickname, int baseScore) {
+        return startPractice(userId, nickname, baseScore, "HARD");
+    }
+
+    public MahjongTableView startPractice(long userId, String nickname, int baseScore, String level) {
         GameConfig cfg = requireEnabledAndValidateBase(baseScore);
 
         OptionalSeatExisting existing = findHumanSeatedTable(userId);
@@ -214,6 +218,7 @@ public class MahjongService {
         }
 
         MahjongTable table = createTable(baseScore, false, true);
+        table.setBotLevel(normalizeBotLevel(level));
         synchronized (table) {
             sitHuman(table, userId, nickname, true);
             fillRemainingWithBots(table);
@@ -221,6 +226,17 @@ public class MahjongService {
             pushAllHumans(table);
             return actionProcessor.viewFor(table, userId);
         }
+    }
+
+    private static String normalizeBotLevel(String level) {
+        if (level == null || level.isBlank()) {
+            return "HARD";
+        }
+        return switch (level.trim().toUpperCase()) {
+            case "EASY" -> "EASY";
+            case "NORMAL" -> "NORMAL";
+            default -> "HARD";
+        };
     }
 
     public MahjongTableView fillBotsAndStart(long tableId, long userId) {
@@ -491,7 +507,7 @@ public class MahjongService {
             return false;
         }
         long botId = -((long) free.no() + 1L + (table.id() % 10000) * 10);
-        free.sit(botId, persona.get().nickname(), true, true, true);
+        free.sit(botId, persona.get().nickname(), true, true, true, persona.get().style());
         table.touch(nowMs);
         if (table.allReady()) {
             GameConfig cfg = currentConfig();
@@ -511,6 +527,7 @@ public class MahjongService {
             if (!seat.occupied()) {
                 String nickname = BOT_NAMES[botIdx % BOT_NAMES.length];
                 boolean seatDisguised = false;
+                String seatStyle = "NORMAL";
                 if (disguise) {
                     List<String> used = table.seats().stream()
                             .filter(MahjongSeat::occupied)
@@ -521,10 +538,11 @@ public class MahjongService {
                     if (persona.isPresent()) {
                         nickname = persona.get().nickname();
                         seatDisguised = true;
+                        seatStyle = persona.get().style();
                     }
                 }
                 seat.sit(-((long) seat.no() + 1L + (table.id() % 10000) * 10),
-                        nickname, true, true, seatDisguised);
+                        nickname, true, true, seatDisguised, seatStyle);
                 botIdx++;
             } else if (!seat.robot()) {
                 seat.setReady(true);

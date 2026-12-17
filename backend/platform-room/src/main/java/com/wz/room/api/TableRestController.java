@@ -93,12 +93,12 @@ public class TableRestController {
         long userId = requireUserId(http);
         int baseScore = baseScore(request == null ? null : request.baseScore());
         GameMode mode = GameMode.parse(request == null ? null : request.gameMode());
-        String requested = request == null || request.level() == null
-                ? "NORMAL" : request.level().trim().toUpperCase();
+        String requested = request == null || request.level() == null || request.level().isBlank()
+                ? "HARD" : request.level().trim().toUpperCase();
         BotLevel level = switch (requested) {
             case "EASY" -> BotLevel.EASY;
-            case "HARD" -> BotLevel.HARD;
-            default -> BotLevel.NORMAL;
+            case "NORMAL" -> BotLevel.NORMAL;
+            default -> BotLevel.HARD;
         };
         TableService.JoinResult result = tableService.startPractice(
                 userId, nickname(http), baseScore, level, mode);

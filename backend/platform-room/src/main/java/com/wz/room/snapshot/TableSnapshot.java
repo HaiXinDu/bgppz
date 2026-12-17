@@ -60,6 +60,10 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                                List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
                                String policyHitDate, boolean left, boolean disguised, BotStyle botStyle) {
 
+        public SeatSnapshot {
+            botStyle = botStyle != null ? botStyle : BotStyle.NORMAL;
+        }
+
         public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
                             boolean ready, boolean online, boolean robot, int score,
                             int timeoutCount, int totalGames,
@@ -77,7 +81,7 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                             String policyHitDate, boolean left) {
             this(no, userId, nickname, sessionId, ready, online, robot, score,
                     timeoutCount, totalGames, recentPolicyIds, todayPolicyHits,
-                    policyHitDate, left, false);
+                    policyHitDate, left, false, BotStyle.NORMAL);
         }
 
         static SeatSnapshot of(Seat seat) {

@@ -533,25 +533,27 @@ onUnmounted(() => {
                 <span>底分 <b>{{ ddzz?.minBet ?? "—" }}</b></span>
                 <span><router-link to="/rules"><WzIcon name="shield" :size="15" /> 发牌可验证</router-link></span>
               </div>
-              <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
-                <button
-                  type="button"
-                  class="hero-mode__btn"
-                  :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
-                  :aria-pressed="ddzzMode === 'CLASSIC'"
-                  @click="ddzzMode = 'CLASSIC'"
-                >
-                  经典模式
-                </button>
-                <button
-                  type="button"
-                  class="hero-mode__btn"
-                  :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
-                  :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
-                  @click="ddzzMode = 'NO_SHUFFLE'"
-                >
-                  不洗牌模式
-                </button>
+              <div class="hero-controls">
+                <div class="hero-mode" role="group" aria-label="斗地主玩法模式">
+                  <button
+                    type="button"
+                    class="hero-mode__btn"
+                    :class="{ 'is-active': ddzzMode === 'CLASSIC' }"
+                    :aria-pressed="ddzzMode === 'CLASSIC'"
+                    @click="ddzzMode = 'CLASSIC'"
+                  >
+                    经典模式
+                  </button>
+                  <button
+                    type="button"
+                    class="hero-mode__btn"
+                    :class="{ 'is-active': ddzzMode === 'NO_SHUFFLE' }"
+                    :aria-pressed="ddzzMode === 'NO_SHUFFLE'"
+                    @click="ddzzMode = 'NO_SHUFFLE'"
+                  >
+                    不洗牌模式
+                  </button>
+                </div>
               </div>
               <div class="slide__cta">
                 <button type="button" class="btn btn--gold btn--lg cta" :disabled="ddzzDisabled" @click="quickStart">

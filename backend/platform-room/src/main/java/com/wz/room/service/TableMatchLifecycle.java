@@ -114,7 +114,7 @@ final class TableMatchLifecycle {
                 .filter(Table::hasOnlineHuman)
                 .filter(table -> table.firstFreeSeat().isPresent() || table.firstBotSeat().isPresent())
                 .max(Comparator.comparingInt(Table::occupiedCount))
-                .orElseGet(() -> registry.create(baseScore, true, BotLevel.NORMAL, false, targetMode));
+                .orElseGet(() -> registry.create(baseScore, true, BotLevel.HARD, false, targetMode));
     }
 
     long tableIdByCode(String roomCode) {
@@ -152,7 +152,7 @@ final class TableMatchLifecycle {
 
     TableService.JoinResult createFriendRoom(long userId, String nickname, int baseScore, GameMode mode) {
         checkCatalog(baseScore);
-        Table table = registry.create(baseScore, false, BotLevel.NORMAL, false, mode);
+        Table table = registry.create(baseScore, false, BotLevel.HARD, false, mode);
         return joinInternal(table, userId, nickname, null);
     }
 
@@ -301,7 +301,7 @@ final class TableMatchLifecycle {
         return addBotInternal(table, nickname, disguised, BotStyle.NORMAL);
     }
 
-    private boolean addBotInternal(Table table, String nickname, boolean disguised, BotStyle style) {
+    boolean addBotInternal(Table table, String nickname, boolean disguised, BotStyle style) {
         if (table.status() != TableStatus.WAITING) {
             return false;
         }

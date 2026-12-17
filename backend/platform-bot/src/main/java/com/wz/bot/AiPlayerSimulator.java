@@ -1,12 +1,31 @@
 package com.wz.bot;
 
+import com.wz.ai.bot.BotContext;
+import com.wz.ai.bot.BotLevel;
+import com.wz.ai.bot.BotStrategy;
+import com.wz.common.bot.BotStyle;
+import com.wz.ai.bot.RuleBotStrategy;
+import com.wz.ai.winrate.WinRateTable;
 import com.wz.baccarat.BaccaratService;
 import com.wz.blackjack.BlackjackService;
 import com.wz.common.api.ErrorCode;
+import com.wz.common.crypto.ProvableRandom;
 import com.wz.common.exception.BizException;
+import com.wz.ddzz.card.Card;
+import com.wz.ddzz.hand.GameMode;
+import com.wz.ddzz.hand.HandState;
+import com.wz.ddzz.hand.HandStatus;
+import com.wz.ddzz.hand.Settlement;
+import com.wz.ddzz.play.Play;
+import com.wz.deal.CommitReveal;
+import com.wz.deal.DealPipeline;
+import com.wz.deal.DealRequest;
+import com.wz.deal.DealResult;
 import com.wz.holdem.HoldemEngine;
 import com.wz.holdem.HoldemService;
 import com.wz.lottery.LotteryService;
+import com.wz.mahjong.MahjongBot;
+import com.wz.mahjong.MahjongGameState;
 import com.wz.roulette.RouletteService;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCatalogRepository;
@@ -39,8 +58,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 每轮按实际在线分配调度单人游戏并同步心跳。多步牌局优先续局，
- * 定时调度每个账号每轮至多推进一次，后台手动模拟可将该局连续推进至结算。
+ * AI 模拟玩家行为调度引擎：
+ * 1. 每轮按实际在线分配调度单人游戏并同步心跳；多步牌局优先续局；
+ * 2. 定时调度每个账号每轮至多推进一次，后台手动模拟可将该局连续推进至结算；
+ * 3. 低频在内存驱动斗地主与麻将的多人 AI 互打自对弈（不污染真人匹配池，零和结算）；
+ * 4. 与斗地主、麻将的 BotPersonaProvider 配合，让匹配牌桌中的 AI 伪装为真人对局。
  */
 @Service
 public class AiPlayerSimulator {
@@ -70,6 +92,8 @@ public class AiPlayerSimulator {
     private final HoldemService holdemService;
     private final HoldemEngine holdemEngine = new HoldemEngine();
     private final StringRedisTemplate redis;
+
+    private final DealPipeline ddzzDealPipeline = new DealPipeline(WinRateTable.empty());
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Set<Long> actedThisTick = new HashSet<>();
@@ -236,11 +260,13 @@ public class AiPlayerSimulator {
         int[] weights = new int[playable.size()];
         for (int i = 0; i < playable.size(); i++) {
             int w = switch (playable.get(i)) {
-                case GameCodes.ROULETTE -> 26;
-                case GameCodes.SLOT -> 24;
-                case GameCodes.BACCARAT -> 20;
-                case GameCodes.BLACKJACK -> 18;
-                case GameCodes.HOLDEM -> 16;
+                case GameCodes.ROULETTE -> 24;
+                case GameCodes.SLOT -> 22;
+                case GameCodes.BACCARAT -> 18;
+                case GameCodes.BLACKJACK -> 16;
+                case GameCodes.HOLDEM -> 15;
+                case GameCodes.DDZZ -> 10;
+                case GameCodes.MAHJONG -> 8;
                 case GameCodes.LOTTERY -> 7;
                 default -> 10;
             };
@@ -259,6 +285,23 @@ public class AiPlayerSimulator {
     }
 
     private Step simulateGameStep(String gameCode, boolean finishMultiStep) {
+        if (GameCodes.DDZZ.equals(gameCode)) {
+            try {
+                return playDdzzSimulation() ? Step.OK : Step.NO_PLAYER;
+            } catch (RuntimeException e) {
+                log.debug("AI 斗地主自对弈跳过: {}", e.getMessage());
+                return Step.NO_PLAYER;
+            }
+        }
+        if (GameCodes.MAHJONG.equals(gameCode)) {
+            try {
+                return playMahjongSimulation() ? Step.OK : Step.NO_PLAYER;
+            } catch (RuntimeException e) {
+                log.debug("AI 麻将自对弈跳过: {}", e.getMessage());
+                return Step.NO_PLAYER;
+            }
+        }
+
         Optional<AiPlayerPoolService.BotAccount> botOpt = poolService.pickOnlineBot(gameCode, actedThisTick);
         if (botOpt.isEmpty()) {
             return Step.NO_PLAYER;
@@ -296,6 +339,212 @@ public class AiPlayerSimulator {
         var replacement = poolService.switchExhaustedAccount(bot.userId(), gameCode, minNeeded, actedThisTick);
         replacement.ifPresent(next -> actedThisTick.add(next.userId()));
         return replacement;
+    }
+
+    private List<AiPlayerPoolService.BotAccount> pickFundedBots(String gameCode, int count, int minNeeded) {
+        List<AiPlayerPoolService.BotAccount> candidates = poolService.pickOnlineBots(gameCode, count + 4);
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        List<AiPlayerPoolService.BotAccount> funded = new ArrayList<>(count);
+        Set<Long> usedIds = new HashSet<>();
+        for (AiPlayerPoolService.BotAccount candidate : candidates) {
+            if (!usedIds.add(candidate.userId())) {
+                continue;
+            }
+            Optional<AiPlayerPoolService.BotAccount> active = ensureFundsOrSwitch(candidate, gameCode, minNeeded);
+            if (active.isEmpty()) {
+                continue;
+            }
+            AiPlayerPoolService.BotAccount chosen = active.get();
+            if (chosen.userId() != candidate.userId() && !usedIds.add(chosen.userId())) {
+                continue;
+            }
+            funded.add(chosen);
+            if (funded.size() >= count) {
+                return funded;
+            }
+        }
+        return funded;
+    }
+
+    /**
+     * 内存斗地主 AI 互打（3 名不同 AI 使用 HARD 策略 + 各自人设风格，不创建真人匹配桌，零和结算）。
+     */
+    boolean playDdzzSimulation() {
+        GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.DDZZ);
+        int maxBase = Math.max(cfg.minBet(), Math.min(cfg.maxBet(), 20));
+        int baseScore = pickBetAmount("NORMAL", cfg.minBet(), maxBase, 1, new int[]{1, 2, 5, 10});
+        List<AiPlayerPoolService.BotAccount> players = pickFundedBots(GameCodes.DDZZ, 3, baseScore * 6);
+        if (players.size() < 3) {
+            return false;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        GameMode mode = rng.nextInt(100) < 30 ? GameMode.NO_SHUFFLE : GameMode.CLASSIC;
+        BotStrategy[] strategies = new BotStrategy[3];
+        BotStyle[] styles = new BotStyle[3];
+        for (int s = 0; s < 3; s++) {
+            strategies[s] = new RuleBotStrategy(BotLevel.HARD, rng.nextLong());
+            styles[s] = BotStyle.parse(players.get(s).style());
+        }
+
+        HandState settledState = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String seed = CommitReveal.newServerSeed();
+            long simTableId = rng.nextLong(100_000L, 9_999_999L);
+            DealResult deal = ddzzDealPipeline.deal(new DealRequest(simTableId, attempt + 1, seed, null, -1, mode));
+            HandState state = HandState.standard(deal.hands(), deal.bottom(), rng.nextInt(3), baseScore);
+            if (cfg.maxPayout() > 0) {
+                state.limitPayout(cfg.maxPayout());
+            }
+
+            int[] playedCounts = new int[Card.RANK_BIG_JOKER + 1];
+            int steps = 0;
+            while ((state.status() == HandStatus.BIDDING || state.status() == HandStatus.PLAYING) && steps++ < 400) {
+                int seat = state.currentSeat();
+                if (state.status() == HandStatus.BIDDING) {
+                    int bid = strategies[seat].chooseBid(
+                            state.handOf(seat), state.highestBid(), state.bidsMade(), mode, styles[seat]);
+                    state.bid(seat, bid);
+                } else {
+                    int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
+                    Play choice = strategies[seat].choose(new BotContext(
+                            seat, state.handOf(seat), state.lastPlay(), state.lastPlaySeat(),
+                            state.landlordSeat(), sizes, playedCounts, mode, styles[seat]));
+                    if (choice.isPass()) {
+                        state.pass(seat);
+                    } else {
+                        state.play(seat, choice.cards());
+                        for (Card card : choice.cards()) {
+                            playedCounts[card.rank()]++;
+                        }
+                    }
+                }
+            }
+            if (state.status() == HandStatus.SETTLE && state.settlement() != null) {
+                settledState = state;
+                break;
+            }
+        }
+        if (settledState == null) {
+            return false;
+        }
+
+        Settlement settlement = settledState.settlement();
+        String simId = reqId("ddzz");
+        int collected = 0;
+        List<Integer> winners = new ArrayList<>(2);
+        for (int s = 0; s < 3; s++) {
+            int delta = settlement.deltaOf(s);
+            if (delta < 0) {
+                long uid = players.get(s).userId();
+                int bal = coinLedger.balanceOf(uid);
+                int charge = Math.min(-delta, Math.max(0, bal));
+                if (charge > 0) {
+                    coinLedger.debit(uid, charge, GameCodes.DDZZ, simId + ":s" + s,
+                            "GAME_BET", "AI斗地主对局结算");
+                    collected += charge;
+                }
+            } else if (delta > 0) {
+                winners.add(s);
+            }
+        }
+        if (collected > 0 && !winners.isEmpty()) {
+            if (winners.size() == 1) {
+                int ws = winners.get(0);
+                coinLedger.credit(players.get(ws).userId(), collected, GameCodes.DDZZ, simId + ":s" + ws,
+                        "GAME_WIN", "AI斗地主对局结算");
+            } else {
+                int share0 = collected / winners.size();
+                int remainder = collected - share0 * winners.size();
+                for (int i = 0; i < winners.size(); i++) {
+                    int ws = winners.get(i);
+                    int payout = share0 + (i == 0 ? remainder : 0);
+                    if (payout > 0) {
+                        coinLedger.credit(players.get(ws).userId(), payout, GameCodes.DDZZ, simId + ":s" + ws,
+                                "GAME_WIN", "AI斗地主对局结算");
+                    }
+                }
+            }
+        }
+
+        recordMultiPlayerActivity(players, GameCodes.DDZZ);
+        return true;
+    }
+
+    /**
+     * 内存麻将 AI 互打（4 名不同 AI 使用 HARD 策略 + 各自人设风格，不污染真人匹配桌，零和结算）。
+     */
+    boolean playMahjongSimulation() {
+        GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.MAHJONG);
+        int maxBase = Math.max(cfg.minBet(), Math.min(cfg.maxBet(), 10));
+        int baseScore = pickBetAmount("NORMAL", cfg.minBet(), maxBase, 1, new int[]{1, 2, 5, 10});
+        List<AiPlayerPoolService.BotAccount> players = pickFundedBots(GameCodes.MAHJONG, 4, baseScore * 8);
+        if (players.size() < 4) {
+            return false;
+        }
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        long nowMs = System.currentTimeMillis();
+        long matchId = rng.nextLong(100_000L, 999_999_999L);
+        MahjongGameState state = MahjongGameState.deal(
+                matchId, 1, baseScore, cfg.maxPayout(), rng.nextInt(4), ProvableRandom.newServerSeed(), nowMs);
+
+        int steps = 0;
+        while (!"SETTLED".equals(state.phase()) && steps++ < 400) {
+            if ("CLAIMING".equals(state.phase())) {
+                for (Integer seatNo : List.copyOf(state.pendingSeats())) {
+                    String action = MahjongBot.decideClaim(
+                            state, seatNo, state.pendingActionsOf(seatNo), "HARD", players.get(seatNo).style());
+                    state.submitClaim(seatNo, action, nowMs);
+                    if (!"CLAIMING".equals(state.phase())) {
+                        break;
+                    }
+                }
+            } else if ("PLAYING".equals(state.phase())) {
+                int seatNo = state.currentSeat();
+                MahjongBot.TurnDecision decision = MahjongBot.decideTurn(
+                        state, seatNo, "HARD", players.get(seatNo).style());
+                switch (decision.action()) {
+                    case "ZIMO" -> state.zimo(seatNo, nowMs);
+                    case "KONG" -> state.turnKong(seatNo, decision.tile(), nowMs);
+                    default -> state.discard(seatNo, decision.tile(), nowMs);
+                }
+            } else {
+                break;
+            }
+        }
+        if (!"SETTLED".equals(state.phase())) {
+            return false;
+        }
+
+        Integer winnerSeat = state.winnerSeat();
+        if (winnerSeat != null) {
+            int[] deltas = state.deltas();
+            String simId = reqId("mj");
+            int collected = 0;
+            for (int s = 0; s < MahjongGameState.SEAT_COUNT; s++) {
+                if (s == winnerSeat || deltas[s] >= 0) {
+                    continue;
+                }
+                long uid = players.get(s).userId();
+                int bal = coinLedger.balanceOf(uid);
+                int charge = Math.min(-deltas[s], Math.max(0, bal));
+                if (charge > 0) {
+                    coinLedger.debit(uid, charge, GameCodes.MAHJONG, simId + ":s" + s,
+                            "GAME_BET", "AI麻将对局结算");
+                    collected += charge;
+                }
+            }
+            if (collected > 0) {
+                coinLedger.credit(players.get(winnerSeat).userId(), collected, GameCodes.MAHJONG,
+                        simId + ":s" + winnerSeat, "GAME_WIN", "AI麻将对局结算");
+            }
+        }
+
+        recordMultiPlayerActivity(players, GameCodes.MAHJONG);
+        return true;
     }
 
     private Step playSlot(AiPlayerPoolService.BotAccount bot) {
@@ -604,6 +853,17 @@ public class AiPlayerSimulator {
                 old == null ? 1L : old.roundsPlayed() + 1L,
                 gameCode,
                 now));
+    }
+
+    private void recordMultiPlayerActivity(List<AiPlayerPoolService.BotAccount> players, String gameCode) {
+        gameRounds.computeIfAbsent(gameCode, k -> new AtomicLong(0)).incrementAndGet();
+        LocalDateTime now = LocalDateTime.now();
+        for (AiPlayerPoolService.BotAccount bot : players) {
+            botActivities.compute(bot.userId(), (k, old) -> new BotActivity(
+                    old == null ? 1L : old.roundsPlayed() + 1L,
+                    gameCode,
+                    now));
+        }
     }
 
     private static String reqId(String prefix) {
