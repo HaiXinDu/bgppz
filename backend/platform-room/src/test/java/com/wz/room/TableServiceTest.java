@@ -2,6 +2,7 @@ package com.wz.room;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wz.common.api.ErrorCode;
+import com.wz.common.bot.BotStyle;
 import com.wz.common.exception.BizException;
 import com.wz.ai.bot.BotContext;
 import com.wz.ai.bot.BotLevel;
@@ -297,6 +298,7 @@ class TableServiceTest {
         TableService.JoinResult joined = service.startPractice(1300, "A", 1, BotLevel.EASY);
         Table table = find(joined.view().tableId());
 
+        assertThat(joined.view().botLevel()).isEqualTo("EASY");
         assertThat(table.humanCount()).isEqualTo(1);
         assertThat(table.seats().stream().filter(Seat::robot).count()).isEqualTo(2);
 
@@ -304,6 +306,55 @@ class TableServiceTest {
 
         assertThat(table.status()).isEqualTo(TableStatus.PLAYING);
         assertThat(table.hand().state().handSizeOf(joined.seat())).isEqualTo(17);
+        assertThat(service.view(table.id()).botLevel()).isEqualTo("EASY");
+    }
+
+    @Test
+    @DisplayName("叫分换座时分别给机器人和真人重新计时，机器人出手不累计真人超时")
+    void biddingResetsDeadlineForEachSeat() {
+        var joined = service.startPractice(1310, "A", 1, BotLevel.NORMAL);
+        long id = joined.view().tableId();
+        service.ready(id, joined.seat(), 1310, true);
+        service.advance(1_200);
+        service.bid(id, joined.seat(), 1310, 1);
+        assertThat(service.view(id).deadline()).isEqualTo(service.clock() + 800);
+        service.advance(799);
+        service.tick(service.clock());
+        assertThat(service.view(id).actions()).hasSize(1);
+        service.advance(1);
+        service.tick(service.clock());
+        assertThat(service.view(id).actions()).hasSize(2);
+        assertThat(find(id).seat(1).timeoutCount()).isZero();
+        assertThat(service.view(id).deadline()).isGreaterThan(service.clock());
+
+        Table humans = threeBots(1320);
+        service.advance(19_900);
+        service.bid(humans.id(), 0, 1320, 0);
+        assertThat(service.view(humans.id()).deadline()).isEqualTo(service.clock() + 20_000);
+        service.advance(20_000);
+        service.tick(service.clock());
+        assertThat(service.view(humans.id()).currentSeat()).isEqualTo(2);
+        assertThat(service.view(humans.id()).deadline()).isEqualTo(service.clock() + 20_000);
+    }
+
+    @Test
+    @DisplayName("记牌仅累计成功打出的牌，重放后保持一致，读取结果不能篡改牌局")
+    void publicCountsSurviveReplay() {
+        Table table = threeBots(1340);
+        service.bid(table.id(), 0, 1340, 3);
+        HandState state = table.hand().state();
+        Card first = state.handOf(0).getFirst();
+        service.play(table.id(), 0, 1340, List.of(first.code()));
+        assertThatThrownBy(() -> service.play(table.id(), 1, 1341, List.of(first.code())))
+                .isInstanceOf(BizException.class);
+        service.pass(table.id(), 1, 1341);
+        int[] expected = new int[Card.RANK_BIG_JOKER + 1];
+        expected[first.rank()] = 1;
+        state.playedRankCounts()[first.rank()] = 99;
+        assertThat(state.playedRankCounts()).containsExactly(expected);
+        var fresh = new TestableTableService(new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        fresh.restore(TableSnapshot.of(table));
+        assertThat(fresh.tables().getFirst().hand().state().playedRankCounts()).containsExactly(expected);
     }
 
     @Test
@@ -398,6 +449,11 @@ class TableServiceTest {
                 .hasSize(2).allMatch(Seat::online);
 
         fresh.reconnect(tableId, seatNo, 1750, "s-new");
+        long manualDeadline = fresh.clock() + 20_000;
+        assertThat(fresh.view(tableId).deadline()).isEqualTo(manualDeadline);
+        fresh.advance(1_000);
+        fresh.reconnect(tableId, seatNo, 1750, "s-again");
+        assertThat(fresh.view(tableId).deadline()).isEqualTo(manualDeadline);
         assertThat(player.online()).isTrue();
         assertThat(player.robot()).isFalse();
         assertThat(player.left()).isFalse();
@@ -643,7 +699,7 @@ class TableServiceTest {
                 return names.stream()
                         .filter(n -> !excluded.contains(n))
                         .findFirst()
-                        .map(n -> new Persona(9001L, n, "NORMAL"));
+                        .map(n -> new Persona(9001L, n, "BOLD"));
             }
         });
 
@@ -664,6 +720,12 @@ class TableServiceTest {
                 .findFirst().orElseThrow();
         assertThat(matchTable.seat(1).disguised()).isTrue();
         assertThat(matchTable.seat(1).robot()).isTrue();
+        assertThat(matchTable.seat(1).botStyle()).isEqualTo(BotStyle.BOLD);
+        var fresh = new TestableTableService(new TableRegistry(), new DealPipeline(WinRateTable.empty()));
+        fresh.restore(TableSnapshot.of(matchTable));
+        assertThat(fresh.tables().getFirst().seat(1).botStyle()).isEqualTo(BotStyle.BOLD);
+        var replacement = disguisedService.join(matchTable.id(), 7703L, "新玩家", "s3");
+        assertThat(matchTable.seat(replacement.seat()).botStyle()).isEqualTo(BotStyle.NORMAL);
 
         // 练习桌必须保留机器人标识与名称，兼容既有行为与 E2E
         TableService.JoinResult practiceJoined = disguisedService.startPractice(7702L, "练习玩家", 1, BotLevel.NORMAL);

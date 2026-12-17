@@ -3,6 +3,7 @@ package com.wz.holdem;
 import com.wz.common.crypto.ProvableRandom;
 
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -17,13 +18,18 @@ public class HoldemEngine {
 
     private final HoldemEvaluator evaluator = new HoldemEvaluator();
 
-    public List<String> shuffleDeck(String serverSeedHex) {
+    private static List<String> orderedDeck() {
         List<String> deck = new ArrayList<>(52);
         for (String suit : SUITS) {
             for (String rank : RANKS) {
                 deck.add(suit + rank);
             }
         }
+        return deck;
+    }
+
+    public List<String> shuffleDeck(String serverSeedHex) {
+        List<String> deck = orderedDeck();
         ProvableRandom.Deriver deriver = ProvableRandom.deriver(serverSeedHex);
         for (int i = deck.size() - 1; i > 0; i--) {
             int j = deriver.nextInt("holdem:" + i, i + 1);
@@ -36,6 +42,11 @@ public class HoldemEngine {
 
     public HoldemEvaluator evaluator() {
         return evaluator;
+    }
+
+    /** 玩家视角。用局号固定抽样序列，不接触本局牌堆、发牌种子或未公开的牌。 */
+    public double playerEquity(long handId, String street, List<String> playerCards, List<String> communityCards) {
+        return estimateEquity(HexFormat.of().toHexDigits(handId), street, orderedDeck(), playerCards, communityCards);
     }
 
     public String nextStreet(String currentStreet) {

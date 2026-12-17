@@ -50,6 +50,7 @@ public class AiPlayerAdminController {
         AiPlayerConfig config = configRepository.get();
         List<AiPlayerPoolService.BotAccount> bots = poolService.allBots();
         Map<Long, AiPlayerPoolService.OnlineAssignment> online = poolService.onlineSnapshot();
+        Map<Long, String> pending = poolService.pendingHandsSnapshot();
         Map<Long, AiPlayerSimulator.BotActivity> activities = simulator.botActivitiesSnapshot();
         Map<String, Long> roundsByGame = simulator.simulatedRoundsByGame();
 
@@ -78,6 +79,7 @@ public class AiPlayerAdminController {
             row.put("active", bot.active());
             row.put("online", assignment != null);
             row.put("currentGame", assignment == null ? null : assignment.gameCode());
+            row.put("pendingGame", pending.get(bot.userId()));
             row.put("coin", coinLedger.balanceOf(bot.userId()));
             row.put("roundsPlayed", act == null ? 0L : act.roundsPlayed());
             row.put("lastGame", act == null ? null : act.lastGame());
@@ -97,9 +99,11 @@ public class AiPlayerAdminController {
         long totalRounds = roundsByGame.values().stream().mapToLong(Long::longValue).sum();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("config", configView);
+        body.put("schedulerEnabled", simulator.schedulerEnabled());
         body.put("totalBots", bots.size());
         body.put("activeBots", activeCount);
         body.put("onlineBots", online.size());
+        body.put("pendingHands", poolService.pendingHandCount());
         body.put("totalSimulatedRounds", totalRounds);
         body.put("onlineByGame", onlineByGame);
         body.put("roundsByGame", roundsByGame);
@@ -122,7 +126,7 @@ public class AiPlayerAdminController {
 
         AiPlayerConfig saved = configRepository.save(
                 enabled, disguiseTables, targetOnline, activityLevel, enabledGames, actorName(request));
-        poolService.syncOnlineRoster(saved);
+        simulator.syncRoster(saved);
         return status();
     }
 
@@ -136,7 +140,8 @@ public class AiPlayerAdminController {
     @RequirePermission(RbacPermissions.SYSTEM_CONFIG)
     public ApiResult<Map<String, Object>> rebalance() {
         AiPlayerConfig config = configRepository.get();
-        int toppedUp = poolService.rebalanceAndTopup(config);
+        int toppedUp = poolService.rebalanceAndTopup(simulator.playableConfig(config));
+        simulator.refreshPresence(false);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("toppedUp", toppedUp);
         body.put("onlineBots", poolService.onlineSnapshot().size());
@@ -163,7 +168,7 @@ public class AiPlayerAdminController {
     public ApiResult<Void> togglePersona(@PathVariable("id") long id,
                                          @RequestParam boolean active) {
         poolService.toggleBotActive(id, active);
-        poolService.syncOnlineRoster(configRepository.get());
+        simulator.syncRoster(configRepository.get());
         return ApiResult.ok();
     }
 

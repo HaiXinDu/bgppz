@@ -38,6 +38,7 @@ public final class HandState {
     private Play lastPlay;
     private int lastPlaySeat = -1;
     private int passCount;
+    private final int[] playedRankCounts = new int[Card.RANK_BIG_JOKER + 1];
     private int bombCount;
     private int landlordPlayCount;
     private int farmerPlayCount;
@@ -147,6 +148,9 @@ public final class HandState {
             throw new BizException(ErrorCode.ILLEGAL_PLAY, "压不过上家的牌");
         }
         removeCards(seat, cards);
+        for (Card card : play.cards()) {
+            playedRankCounts[card.rank()]++;
+        }
 
         if (play.bomb()) {
             bombCount++;
@@ -314,6 +318,11 @@ public final class HandState {
 
     public int handSizeOf(int seat) {
         return hands.get(seat).size();
+    }
+
+    /** 只统计已成功打出的公开牌。快照重放也走 play，不需要另外存档。 */
+    public int[] playedRankCounts() {
+        return playedRankCounts.clone();
     }
 
     /**

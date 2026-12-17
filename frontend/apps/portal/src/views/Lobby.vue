@@ -39,6 +39,7 @@ interface JoinResponse {
 }
 
 type DdzzMode = 'CLASSIC' | 'NO_SHUFFLE'
+type PracticeLevel = 'EASY' | 'NORMAL' | 'HARD'
 
 interface HandRow {
   handId: number
@@ -91,6 +92,16 @@ const busy = ref(false)
 // Games & filters
 const ddzz = computed(() => games.value.find(game => game.code === 'ddzz'))
 const ddzzMode = ref<DdzzMode>('CLASSIC')
+const practiceLevelKey = 'wz_ddzz_practice_level'
+const savedLevel = localStorage.getItem(practiceLevelKey)
+const practiceLevel = ref<PracticeLevel>(savedLevel === 'EASY' || savedLevel === 'HARD' ? savedLevel : 'NORMAL')
+watch(practiceLevel, level => {
+  try {
+    localStorage.setItem(practiceLevelKey, level)
+  } catch {
+    // 浏览器禁止写入时仍可使用本次选择。
+  }
+})
 const curCat = ref('ALL')
 const catalogLoading = ref(!games.value.length)
 const ddzzDisabled = computed(() => busy.value || ddzz.value?.status !== 'ON' || catalogError.value)
@@ -276,8 +287,10 @@ function quickStart() {
   return enterTable(() => http<JoinResponse>('/api/tables/quick-join', { body: { baseScore: ddzz.value?.minBet, gameMode: ddzzMode.value } }))
 }
 
-function practice(level: 'EASY' | 'NORMAL' | 'HARD' = 'NORMAL') {
-  return enterTable(() => http<JoinResponse>('/api/tables/practice', { body: { baseScore: ddzz.value?.minBet, level, gameMode: ddzzMode.value } }))
+function practice() {
+  return enterTable(() => http<JoinResponse>('/api/tables/practice', {
+    body: { baseScore: ddzz.value?.minBet, level: practiceLevel.value, gameMode: ddzzMode.value }
+  }))
 }
 
 function createFriendRoom() {
@@ -544,9 +557,20 @@ onUnmounted(() => {
                 <button type="button" class="btn btn--gold btn--lg cta" :disabled="ddzzDisabled" @click="quickStart">
                   <WzIcon name="zap" :size="18" /> {{ busy ? '正在入座…' : '立即匹配' }}
                 </button>
-                <button type="button" class="btn btn--ghost btn--lg" :disabled="ddzzDisabled" aria-describedby="practice-note" @click="practice('NORMAL')">
-                  <WzIcon name="bot" :size="18" /> 人机练习
-                </button>
+                <div class="practice-entry">
+                  <button type="button" class="btn btn--ghost btn--lg" :disabled="ddzzDisabled" aria-describedby="practice-note" @click="practice">
+                    <WzIcon name="bot" :size="18" /> 人机练习
+                  </button>
+                  <label class="practice-level">
+                    <select v-model="practiceLevel" :disabled="ddzzDisabled" aria-label="练习难度"
+                            title="练习难度" @keydown.stop @pointerdown.stop>
+                      <option value="EASY">简单</option>
+                      <option value="NORMAL">普通</option>
+                      <option value="HARD">困难</option>
+                    </select>
+                    <WzIcon name="chevron-down" :size="14" />
+                  </label>
+                </div>
               </div>
               <small id="practice-note">练习只计积分，钱包不变动</small>
             </div>

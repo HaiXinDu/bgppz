@@ -7,6 +7,7 @@ import com.wz.ai.play.PlayGenerator;
 import com.wz.ai.split.HandSplitter;
 import com.wz.ai.split.SplitResult;
 import com.wz.ai.winrate.WinRateTable;
+import com.wz.common.bot.BotStyle;
 import com.wz.ddzz.card.Card;
 import com.wz.ddzz.play.Play;
 import com.wz.ddzz.play.PlayParser;
@@ -35,10 +36,16 @@ public final class RuleBotStrategy implements BotStrategy {
             .thenComparingInt(play -> play.length() >= 3 ? play.mainRank() : -play.length());
 
     private final BotLevel level;
+    private final BotStyle style;
     private final Random random;
 
     public RuleBotStrategy(BotLevel level, long seed) {
+        this(level, seed, BotStyle.NORMAL);
+    }
+
+    public RuleBotStrategy(BotLevel level, long seed, BotStyle style) {
         this.level = level;
+        this.style = style == null ? BotStyle.NORMAL : style;
         this.random = new Random(seed);
     }
 
@@ -67,6 +74,12 @@ public final class RuleBotStrategy implements BotStrategy {
                 + (twos >= 3 ? 0.04 : 0.0)
                 + (playRounds <= 6 ? 0.05 : playRounds >= 11 ? -0.05 : 0.0);
 
+        // 只在临界牌力上区分风格，仍遵守弱牌上限和末家兜底。
+        strength += switch (style) {
+            case CONSERVATIVE -> -0.04;
+            case BOLD -> 0.04;
+            case NORMAL -> 0.0;
+        };
         // 既无王也无 2 且无炸弹的散牌不盲目抢高分
         if (!hasBigJoker && !hasSmallJoker && twos == 0 && bombs == 0 && playRounds >= 9) {
             strength = Math.min(strength, 0.44);
@@ -107,179 +120,156 @@ public final class RuleBotStrategy implements BotStrategy {
             }
         }
 
-        // 王炸 + 任意一手直接锁胜
-        for (Play play : candidates) {
-            if (play.type() == PlayType.ROCKET && remainingRoundsAfter(context.hand(), play) == 1) {
-                return play;
-            }
-        }
-
-        int[] rankCounts = rankCounts(context.hand());
-        List<Play> nonBomb = new ArrayList<>(candidates.size());
+        int[] counts = rankCounts(context.hand());
+        UnseenCards unseen = new UnseenCards(context, counts);
+        List<Play> ordinary = new ArrayList<>();
         List<Play> bombs = new ArrayList<>(4);
         for (Play play : candidates) {
             if (play.bomb()) {
                 bombs.add(play);
-            } else {
-                nonBomb.add(play);
+            } else if (!breaksBombOrRocket(play, counts)) {
+                ordinary.add(play);
             }
         }
 
-        boolean teammatePlaying = context.landlordSeat() >= 0
-                && context.seat() != context.landlordSeat()
-                && context.lastPlaySeat() >= 0
-                && context.lastPlaySeat() != context.landlordSeat()
-                && context.lastPlaySeat() != context.seat();
-        if (teammatePlaying) {
-            if (level != BotLevel.EASY && !nonBomb.isEmpty()) {
-                Play intercept = tryInterceptForLandlord(context, nonBomb, rankCounts);
-                if (intercept != null) {
-                    return intercept;
-                }
-                Play finish = tryTakeOverToFinish(context, nonBomb, rankCounts);
-                if (finish != null) {
-                    return finish;
-                }
-            }
-            return Play.pass();
+        if (teammateLeading(context)) {
+            return followTeammate(context, ordinary, bombs, unseen);
         }
 
+        for (Play bomb : bombs) {
+            if ((unseen.unbeatable(bomb) || level == BotLevel.HARD) && finishesAfter(context.hand(), bomb)) {
+                return bomb;
+            }
+        }
         if (level == BotLevel.EASY && random.nextDouble() < 0.30) {
             return Play.pass();
         }
+        if (level != BotLevel.EASY && immediateThreat(context)) {
+            return block(ordinary, bombs, unseen);
+        }
+        // 地主刚出小牌，下家队友正好剩相应张数，给队友直接走完的机会。
+        if (level != BotLevel.EASY && nextIsTeammate(context)
+                && context.handSizes()[(context.seat() + 1) % 3] == context.lastPlay().length()
+                && context.lastPlay().length() <= 2 && context.lastPlay().mainRank() <= Card.RANK_TEN
+                && !unseen.topOfType(context.lastPlay())) {
+            return Play.pass();
+        }
+        if (ordinary.isEmpty()) {
+            return chooseBomb(context, bombs);
+        }
+        if (level == BotLevel.HARD) {
+            return chooseHardBeat(context, ordinary, unseen);
+        }
 
-        if (!nonBomb.isEmpty()) {
-            if (level == BotLevel.HARD) {
-                return chooseHardBeat(context, nonBomb, bombs, rankCounts);
-            }
-            if (level != BotLevel.EASY) {
-                if (context.lastPlay().type() == PlayType.SINGLE && isEnemyAtCards(context, 1)) {
-                    Play maxClean = largestClean(nonBomb, rankCounts);
-                    return maxClean != null ? maxClean : nonBomb.get(nonBomb.size() - 1);
+        Play chosen = ordinary.getFirst();
+        // 相差四点以内能用现成单张或对子接住时，保留对子和三张，也不为此动用 2 或王。
+        if (level == BotLevel.NORMAL && chosen.length() <= 2 && counts[chosen.mainRank()] > chosen.length()) {
+            for (Play option : ordinary) {
+                if (option.mainRank() >= Card.RANK_TWO || option.mainRank() > chosen.mainRank() + 4) {
+                    break;
                 }
-                if (context.lastPlay().type() == PlayType.PAIR && isEnemyAtCards(context, 2)) {
-                    Play maxClean = largestClean(nonBomb, rankCounts);
-                    return maxClean != null ? maxClean : nonBomb.get(nonBomb.size() - 1);
-                }
-            }
-
-            Play chosen = null;
-            for (Play play : nonBomb) {
-                if (!breaksBombOrRocket(play, rankCounts)) {
-                    chosen = play;
+                if (counts[option.mainRank()] == option.length()) {
+                    chosen = option;
                     break;
                 }
             }
-            if (chosen == null) {
-                chosen = nonBomb.get(0);
-            }
-
-            // 普通难度：敌方牌很多且己方手数还多时，不拿大小王去硬接一张小单牌
-            if (level == BotLevel.NORMAL
-                    && chosen.type() == PlayType.SINGLE
-                    && chosen.mainRank() >= Card.RANK_SMALL_JOKER
-                    && context.lastPlay().mainRank() <= Card.RANK_TEN
-                    && minEnemyCards(context) >= 8
-                    && remainingRoundsAfter(context.hand(), chosen) >= 4) {
-                return Play.pass();
-            }
-            return chosen;
         }
-
-        return chooseBombFallback(context, bombs, rankCounts);
-    }
-
-    private Play chooseBombFallback(BotContext context, List<Play> bombs, int[] rankCounts) {
-        if (bombs.isEmpty()) {
+        int protectFrom = style == BotStyle.CONSERVATIVE ? Card.RANK_TWO : Card.RANK_SMALL_JOKER;
+        if (level == BotLevel.NORMAL && style != BotStyle.BOLD && chosen.type() == PlayType.SINGLE
+                && chosen.mainRank() >= protectFrom
+                && context.lastPlay().mainRank() <= Card.RANK_TEN
+                && minEnemyCards(context) >= 8
+                && remainingRoundsAfter(context.hand(), chosen) >= 4) {
             return Play.pass();
         }
-        Play smallestBomb = bombs.get(0);
-        boolean landlordAboutToWin = context.landlordSeat() >= 0
-                && context.seat() != context.landlordSeat()
-                && context.handSizes()[context.landlordSeat()] <= 2;
-        boolean farmerAboutToWin = context.seat() == context.landlordSeat()
-                && anyFarmerHasAtMost(context, 2);
-        if (landlordAboutToWin || farmerAboutToWin) {
-            return smallestBomb;
-        }
+        return chosen;
+    }
 
-        int afterBombRounds = remainingRoundsAfter(context.hand(), smallestBomb);
-        if (level != BotLevel.EASY) {
-            // 炸完只剩 1 手牌：直接锁胜（普通与困难均触发）
-            if (afterBombRounds <= 1
-                    && (anyEnemyHasAtMost(context, 5)
-                    || isTopRemainingBomb(smallestBomb, rankCounts, context.playedRankCounts()))) {
-                return smallestBomb;
+    private static boolean teammateLeading(BotContext context) {
+        return context.landlordSeat() >= 0 && context.seat() != context.landlordSeat()
+                && context.lastPlaySeat() >= 0 && context.lastPlaySeat() != context.landlordSeat()
+                && context.lastPlaySeat() != context.seat();
+    }
+
+    private static boolean nextIsTeammate(BotContext context) {
+        return context.landlordSeat() >= 0 && context.seat() != context.landlordSeat()
+                && (context.seat() + 1) % 3 != context.landlordSeat();
+    }
+
+    private static boolean immediateThreat(BotContext context) {
+        return (context.lastPlay().type() == PlayType.SINGLE && isEnemyAtCards(context, 1))
+                || (context.lastPlay().type() == PlayType.PAIR && isEnemyAtCards(context, 2));
+    }
+
+    private static Play block(List<Play> ordinary, List<Play> bombs, UnseenCards unseen) {
+        // 手里的最大单/对仍可能被压时，优先整炸，不能拆炸弹去顶牌。
+        if (!ordinary.isEmpty()) {
+            Play high = ordinary.getLast();
+            if (bombs.isEmpty() || unseen.topOfType(high)) {
+                return high;
             }
-            // 困难难度：敌方牌少于等于 4 张或打出 5 张以上长牌型时，若炸完只剩 <=2 手，果断抢回牌权
-            if (level == BotLevel.HARD && afterBombRounds <= 2) {
-                boolean enemyDangerous = anyEnemyHasAtMost(context, 4)
-                        || (context.lastPlay() != null && context.lastPlay().length() >= 5 && anyEnemyHasAtMost(context, 7));
-                if (enemyDangerous) {
-                    return smallestBomb;
+        }
+        return bombs.isEmpty() ? Play.pass() : bombs.getFirst();
+    }
+
+    private Play followTeammate(BotContext context, List<Play> ordinary, List<Play> bombs, UnseenCards unseen) {
+        // 地主已经不要，再过一次就能将牌权还给队友。
+        if (level == BotLevel.EASY || (context.seat() + 1) % 3 != context.landlordSeat()
+                || unseen.unbeatable(context.lastPlay())) {
+            return Play.pass();
+        }
+        if (immediateThreat(context)) {
+            return block(ordinary, bombs, unseen);
+        }
+        if (context.handSizes()[context.lastPlaySeat()] < 4) {
+            return Play.pass();
+        }
+        if (level == BotLevel.HARD && minEnemyCards(context) <= 5
+                && context.lastPlay().type() == PlayType.SINGLE && context.lastPlay().mainRank() <= 9) {
+            int base = HandSplitter.splitForPlay(context.hand()).rounds();
+            Play guard = null;
+            for (Play play : ordinary) {
+                if (play.mainRank() >= Card.RANK_JACK && play.mainRank() <= Card.RANK_ACE
+                        && remainingRoundsAfter(context.hand(), play) <= base) {
+                    guard = play;
+                    if (play.mainRank() >= Card.RANK_QUEEN) {
+                        break;
+                    }
+                }
+            }
+            if (guard != null) {
+                return guard;
+            }
+        }
+        if (context.lastPlay().mainRank() <= Card.RANK_JACK) {
+            for (Play play : ordinary) {
+                if (finishesAfter(context.hand(), play)) {
+                    return play;
                 }
             }
         }
         return Play.pass();
     }
 
-    /**
-     * 地主上家（守门员）面对队友出的小单牌时进行顶牌拦截：
-     * - 地主报单时，拦截队友 <=K 的单张，顶出最大干净单牌（>=Q）；
-     * - 困难难度下，地主剩 <=5 张且队友出 <=9 的小单牌（且队友自身剩牌 >=4 张）时，用干净的 J/Q/K/A 顶门。
-     */
-    private Play tryInterceptForLandlord(BotContext context, List<Play> nonBomb, int[] rankCounts) {
-        int nextSeat = (context.seat() + 1) % 3;
-        if (nextSeat != context.landlordSeat() || context.lastPlay().type() != PlayType.SINGLE) {
-            return null;
+    private Play chooseBomb(BotContext context, List<Play> bombs) {
+        if (bombs.isEmpty()) {
+            return Play.pass();
         }
-        int landlordCards = context.handSizes()[context.landlordSeat()];
-        if (landlordCards == 1) {
-            if (context.lastPlay().mainRank() > Card.RANK_KING) {
-                return null;
-            }
-            for (int i = nonBomb.size() - 1; i >= 0; i--) {
-                Play play = nonBomb.get(i);
-                if (!breaksBombOrRocket(play, rankCounts) && play.mainRank() >= Card.RANK_QUEEN) {
-                    return play;
-                }
-            }
-            return null;
+        Play smallest = bombs.getFirst();
+        int enemy = minEnemyCards(context);
+        if (enemy <= 2 || (level != BotLevel.EASY && finishesAfter(context.hand(), smallest))) {
+            return smallest;
         }
-
-        if (level == BotLevel.HARD
-                && landlordCards <= 5
-                && context.handSizes()[context.lastPlaySeat()] >= 4
-                && context.lastPlay().mainRank() <= 9) {
-            int baseRounds = HandSplitter.splitForPlay(context.hand()).rounds();
-            Play bestBlock = null;
-            for (Play play : nonBomb) {
-                if (breaksBombOrRocket(play, rankCounts)) {
-                    continue;
-                }
-                if (play.mainRank() >= Card.RANK_JACK && play.mainRank() <= Card.RANK_ACE
-                        && remainingRoundsAfter(context.hand(), play) <= baseRounds) {
-                    bestBlock = play;
-                    if (play.mainRank() >= Card.RANK_QUEEN) {
-                        break;
-                    }
-                }
-            }
-            return bestBlock;
+        if ((level == BotLevel.HARD || style == BotStyle.BOLD)
+                && (enemy <= 4 || (context.lastPlay().length() >= 5 && enemy <= 7))
+                && remainingRoundsAfter(context.hand(), smallest) <= 2) {
+            return smallest;
         }
-        return null;
+        return Play.pass();
     }
 
-    private Play tryTakeOverToFinish(BotContext context, List<Play> nonBomb, int[] rankCounts) {
-        if (context.handSizes()[context.lastPlaySeat()] < 4 || context.lastPlay().mainRank() > Card.RANK_JACK) {
-            return null;
-        }
-        for (Play play : nonBomb) {
-            if (!breaksBombOrRocket(play, rankCounts) && remainingRoundsAfter(context.hand(), play) <= 1) {
-                return play;
-            }
-        }
-        return null;
+    private static boolean finishesAfter(List<Card> hand, Play play) {
+        return hand.size() > play.length() && PlayParser.match(removeCards(hand, play.cards())) != null;
     }
 
     private static int remainingRoundsAfter(List<Card> hand, Play play) {
@@ -331,20 +321,6 @@ public final class RuleBotStrategy implements BotStrategy {
         return sizes[context.landlordSeat()];
     }
 
-    private static boolean anyEnemyHasAtMost(BotContext context, int limit) {
-        return minEnemyCards(context) <= limit;
-    }
-
-    private static boolean anyFarmerHasAtMost(BotContext context, int limit) {
-        int[] sizes = context.handSizes();
-        for (int seat = 0; seat < sizes.length; seat++) {
-            if (seat != context.landlordSeat() && sizes[seat] <= limit) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static int[] rankCounts(List<Card> hand) {
         int[] counts = new int[Card.RANK_BIG_JOKER + 1];
         for (Card card : hand) {
@@ -369,257 +345,133 @@ public final class RuleBotStrategy implements BotStrategy {
     private Play lead(BotContext context) {
         List<Card> hand = context.hand();
         SplitResult split = HandSplitter.splitForPlay(hand);
-        if (split.plays().isEmpty()) {
-            return Play.pass();
-        }
-        List<Play> plays = new ArrayList<>(split.plays());
+        List<Play> plays = split.plays();
         if (plays.size() == 1) {
-            return plays.get(0);
+            return plays.getFirst();
         }
-
         int[] counts = rankCounts(hand);
-
-        // 残局「先大后小」必胜控场：只剩 2 手牌且其中一手为绝对最大牌（王炸 / 顶炸 / 记牌最大单张或对子）
-        if (plays.size() == 2) {
-            Play guaranteedFirst = findGuaranteedControlPlay(plays, counts, context.playedRankCounts());
-            if (guaranteedFirst != null) {
-                return guaranteedFirst;
+        UnseenCards unseen = new UnseenCards(context, counts);
+        if (plays.size() <= 3 && (level != BotLevel.EASY || plays.size() == 2)) {
+            List<Play> controls = plays.stream().filter(unseen::unbeatable).toList();
+            if (controls.size() >= plays.size() - 1) {
+                return controls.getFirst();
             }
         }
-        // 只剩 3 手牌且有王炸/顶炸组合（2 个绝对控场 + 1 手收尾）时先清大牌
-        if (plays.size() == 3 && level != BotLevel.EASY) {
-            long unbeatableCount = plays.stream()
-                    .filter(p -> isGuaranteedControl(p, counts, context.playedRankCounts()))
-                    .count();
-            if (unbeatableCount >= 2) {
-                Play firstControl = findGuaranteedControlPlay(plays, counts, context.playedRankCounts());
-                if (firstControl != null) {
-                    return firstControl;
+
+        EndgamePlan plan = level == BotLevel.HARD && hand.size() <= EndgamePlan.MAX_CARDS
+                ? new EndgamePlan(hand) : null;
+        if (plan != null && plan.rounds() == 2) {
+            for (Play play : plan.choices()) {
+                if (plan.after(play) == 1 && unseen.unbeatable(play)) {
+                    return play;
                 }
             }
         }
-
+        // 未能排除炸弹时，仍应优先打出同型已封顶的大牌，迫使对手用炸弹抢回牌权。
+        if (plays.size() <= 3 && (level != BotLevel.EASY || plays.size() == 2)) {
+            List<Play> top = plays.stream().filter(p -> !p.bomb() && unseen.topOfType(p)).toList();
+            if (top.size() >= plays.size() - 1) {
+                return top.getFirst();
+            }
+        }
         if (level != BotLevel.EASY && context.landlordSeat() >= 0) {
-            int nextSeat = (context.seat() + 1) % 3;
-            boolean nextIsTeammate = context.seat() != context.landlordSeat()
-                    && nextSeat != context.landlordSeat();
-            if (nextIsTeammate) {
-                int nextSize = context.handSizes()[nextSeat];
-                if (nextSize == 1) {
-                    Play feedSingle = findSmallestNonBombSingle(hand, counts);
-                    if (feedSingle != null) {
-                        return feedSingle;
-                    }
-                } else if (nextSize == 2) {
-                    Play feedPair = findSmallestCleanPair(hand, plays, counts);
-                    if (feedPair != null) {
-                        return feedPair;
-                    }
+            int next = (context.seat() + 1) % 3;
+            if (nextIsTeammate(context)) {
+                Play feed = feedTeammate(hand, counts, context.handSizes()[next]);
+                if (feed != null) {
+                    return feed;
                 }
             }
-
-            List<Play> nonBomb = plays.stream().filter(play -> !play.bomb()).toList();
-            if (!nonBomb.isEmpty()) {
-                if (isEnemyAtCards(context, 1)) {
-                    List<Play> nonSingles = nonBomb.stream().filter(play -> play.length() >= 2).toList();
-                    if (!nonSingles.isEmpty()) {
-                        return nonSingles.stream().min(LEAD_ORDER).orElse(nonSingles.get(0));
-                    }
-                    return nonBomb.stream().max(Comparator.comparingInt(Play::mainRank)).orElse(nonBomb.get(0));
+            boolean single = isEnemyAtCards(context, 1);
+            boolean pair = isEnemyAtCards(context, 2);
+            if (single || pair) {
+                // 两个农民分别报单、报双时，同时避开两个危险牌型。
+                List<Play> safe = plays.stream()
+                        .filter(p -> !p.bomb() && !(single && p.type() == PlayType.SINGLE)
+                                && !(pair && p.type() == PlayType.PAIR)).toList();
+                if (!safe.isEmpty()) {
+                    return safe.stream().min(LEAD_ORDER).orElseThrow();
                 }
-                if (isEnemyAtCards(context, 2)) {
-                    List<Play> nonPairs = nonBomb.stream().filter(play -> play.length() != 2).toList();
-                    if (!nonPairs.isEmpty()) {
-                        return nonPairs.stream().min(LEAD_ORDER).orElse(nonPairs.get(0));
-                    }
-                    return nonBomb.stream().max(Comparator.comparingInt(Play::mainRank)).orElse(nonBomb.get(0));
+                Play bomb = plays.stream().filter(Play::bomb).findFirst().orElse(null);
+                if (bomb != null) {
+                    return bomb;
                 }
+                return plays.stream().max(Comparator.comparingInt(Play::mainRank)).orElseThrow();
             }
         }
-
         if (level == BotLevel.HARD) {
-            Play hard = chooseHardLead(context, plays, counts);
-            if (hard != null) {
-                return hard;
-            }
+            return chooseHardLead(context, plan == null ? plays : plan.choices(), counts, unseen, plan);
         }
-        plays.sort(LEAD_ORDER);
-        return plays.get(0);
+        return plays.stream().min(LEAD_ORDER).orElseThrow();
     }
 
-    private Play findSmallestNonBombSingle(List<Card> hand, int[] counts) {
-        Card small = null;
-        Card fallback = null;
-        for (Card card : hand) {
-            if (counts[card.rank()] == 4) {
-                continue;
-            }
-            if (card.rank() <= Card.RANK_TEN && (small == null || card.rank() < small.rank())) {
-                small = card;
-            }
-            if (fallback == null || card.rank() < fallback.rank()) {
-                fallback = card;
-            }
+    private static Play feedTeammate(List<Card> hand, int[] counts, int nextSize) {
+        if (nextSize != 1 && nextSize != 2) {
+            return null;
         }
-        Card chosen = small != null ? small : fallback;
-        return chosen != null ? PlayParser.parse(List.of(chosen)) : null;
-    }
-
-    private Play findSmallestCleanPair(List<Card> hand, List<Play> plays, int[] counts) {
-        Play splitPair = plays.stream()
-                .filter(play -> play.type() == PlayType.PAIR && play.mainRank() <= Card.RANK_QUEEN)
-                .min(Comparator.comparingInt(Play::mainRank))
-                .orElse(null);
-        if (splitPair != null) {
-            return splitPair;
-        }
-        for (int rank = Card.CHAIN_MIN_RANK; rank <= Card.RANK_QUEEN; rank++) {
-            if (counts[rank] >= 2 && counts[rank] < 4) {
-                List<Card> pair = new ArrayList<>(2);
-                for (Card c : hand) {
-                    if (c.rank() == rank) {
-                        pair.add(c);
-                        if (pair.size() == 2) {
-                            return PlayParser.parse(pair);
-                        }
-                    }
-                }
+        // 给下家队友送小牌，不为喂牌拆炸、拆王炸或送出大牌。
+        int high = nextSize == 1 ? Card.RANK_KING : Card.RANK_QUEEN;
+        for (int rank = Card.CHAIN_MIN_RANK; rank <= high; rank++) {
+            if (counts[rank] >= nextSize && counts[rank] < 4) {
+                int wanted = rank;
+                return PlayParser.parse(hand.stream().filter(c -> c.rank() == wanted).limit(nextSize).toList());
             }
         }
         return null;
     }
 
-    private Play findGuaranteedControlPlay(List<Play> plays, int[] myCounts, int[] playedCounts) {
-        for (Play play : plays) {
-            if (play.type() == PlayType.ROCKET) {
-                return play;
-            }
-        }
-        for (Play play : plays) {
-            if (play.type() == PlayType.BOMB && isTopRemainingBomb(play, myCounts, playedCounts)) {
-                return play;
-            }
-        }
-        for (Play play : plays) {
-            if (isGuaranteedControl(play, myCounts, playedCounts)) {
-                return play;
-            }
-        }
-        return null;
-    }
-
-    private boolean isGuaranteedControl(Play play, int[] myCounts, int[] playedCounts) {
-        if (play.type() == PlayType.ROCKET) {
-            return true;
-        }
-        if (play.type() == PlayType.BOMB) {
-            return isTopRemainingBomb(play, myCounts, playedCounts);
-        }
-        if (play.type() == PlayType.SINGLE) {
-            return isTopRemainingSingle(play.mainRank(), myCounts, playedCounts);
-        }
-        if (play.type() == PlayType.PAIR) {
-            return isTopRemainingPair(play.mainRank(), myCounts, playedCounts);
-        }
-        return false;
-    }
-
-    /**
-     * 困难难度跟牌：综合考量剩余手数、牌型完整度、记牌控场与大牌保护，
-     * 必要时主动过牌保留组合，敌方报单/报双时优先用最大牌拦截。
-     */
-    private Play chooseHardBeat(BotContext context, List<Play> nonBomb, List<Play> bombs, int[] rankCounts) {
-        if (context.lastPlay() != null) {
-            if (context.lastPlay().type() == PlayType.SINGLE && isEnemyAtCards(context, 1)) {
-                Play max = largestClean(nonBomb, rankCounts);
-                if (max != null) {
-                    return max;
-                }
-                return nonBomb.get(nonBomb.size() - 1);
-            }
-            if (context.lastPlay().type() == PlayType.PAIR && isEnemyAtCards(context, 2)) {
-                Play max = largestClean(nonBomb, rankCounts);
-                if (max != null) {
-                    return max;
-                }
-                return nonBomb.get(nonBomb.size() - 1);
-            }
-        }
-
-        int baseRounds = HandSplitter.splitForPlay(context.hand()).rounds();
-        int enemyMin = minEnemyCards(context);
-        boolean nextIsTeammate = context.landlordSeat() >= 0
-                && context.seat() != context.landlordSeat()
-                && ((context.seat() + 1) % 3) != context.landlordSeat();
-
-        Play best = null;
+    private Play chooseHardBeat(BotContext context, List<Play> candidates, UnseenCards unseen) {
+        List<Card> hand = context.hand();
+        EndgamePlan plan = hand.size() <= EndgamePlan.MAX_CARDS ? new EndgamePlan(hand) : null;
+        int base = plan == null ? HandSplitter.splitForPlay(hand).rounds() : plan.rounds();
+        int enemy = minEnemyCards(context);
+        Play best = candidates.getFirst();
         int bestScore = Integer.MAX_VALUE;
-        int bestDeltaRounds = 0;
-        int bestAfterRounds = baseRounds;
-
-        for (Play play : nonBomb) {
-            if (breaksBombOrRocket(play, rankCounts)) {
-                continue;
+        int bestAfter = base;
+        for (Play play : candidates) {
+            int after = plan == null ? remainingRoundsAfter(hand, play) : plan.after(play);
+            if (after == 1 && unseen.unbeatable(play)) {
+                return play;
             }
-            int afterRounds = remainingRoundsAfter(context.hand(), play);
-            int deltaRounds = afterRounds - baseRounds;
-            int score = afterRounds * 100 + play.mainRank();
-
-            if (deltaRounds > 0) {
-                score += deltaRounds * 45;
+            int score = after * 100 + play.mainRank() + highAttachmentCost(play);
+            boolean smallGroup = play.type() == PlayType.SINGLE || play.type() == PlayType.PAIR;
+            if (smallGroup && unseen.topOfType(play)) {
+                score -= after <= 2 || enemy <= 4 ? 20 : 4;
             }
-            if (play.type() == PlayType.SINGLE
-                    && isTopRemainingSingle(play.mainRank(), rankCounts, context.playedRankCounts())) {
-                score -= 12;
-            } else if (play.type() == PlayType.PAIR
-                    && isTopRemainingPair(play.mainRank(), rankCounts, context.playedRankCounts())) {
-                score -= 10;
-            }
-            // 前期敌方手牌充裕时，尽量保留 2 与大小王
-            if (enemyMin >= 7 && afterRounds >= 3 && play.mainRank() >= Card.RANK_TWO) {
+            if (enemy >= 7 && after >= 3 && play.mainRank() >= Card.RANK_TWO) {
                 score += play.mainRank() >= Card.RANK_SMALL_JOKER ? 36 : 18;
             }
-
             if (score < bestScore) {
                 bestScore = score;
+                bestAfter = after;
                 best = play;
-                bestDeltaRounds = deltaRounds;
-                bestAfterRounds = afterRounds;
             }
         }
 
-        if (best == null) {
-            return chooseBombFallback(context, bombs, rankCounts);
+        // 前期不为了跟一手小牌大拆组合，或轻易交掉最后的控制牌。
+        boolean partnerNext = nextIsTeammate(context);
+        if (enemy >= 6 && bestAfter >= 3 && bestAfter > base && (partnerNext || best.mainRank() >= Card.RANK_ACE)) {
+            return Play.pass();
         }
-
-        // 适时过牌保护牌型：敌方手牌还很多且跟牌代价过高（严重拆散结构或拿王/2接小牌）
-        if (enemyMin >= 7 && bestAfterRounds >= 3) {
-            boolean wrecksHand = bestDeltaRounds >= 2;
-            boolean wastesHighControl = best.mainRank() >= Card.RANK_TWO
-                    && context.lastPlay() != null
-                    && context.lastPlay().mainRank() <= Card.RANK_JACK
-                    && (bestAfterRounds >= 4 || nextIsTeammate);
-            if (wrecksHand || wastesHighControl) {
-                return Play.pass();
-            }
+        if (enemy >= 7 && bestAfter >= 3 && (bestAfter - base >= 2
+                || (best.mainRank() >= Card.RANK_TWO && context.lastPlay().mainRank() <= Card.RANK_JACK
+                && (bestAfter >= 4 || partnerNext)))) {
+            return Play.pass();
         }
         return best;
     }
 
-    /**
-     * 困难难度主动出牌：
-     * - 选择出完后剩余手数最少的牌型，同等手数下优先长牌型、避开给地主送小单牌，炸弹留到最后。
-     */
-    private Play chooseHardLead(BotContext context, List<Play> plays, int[] myCounts) {
-        boolean guardBeforeLandlord = context.landlordSeat() >= 0
-                && context.seat() != context.landlordSeat()
-                && ((context.seat() + 1) % 3) == context.landlordSeat();
-
-        Play best = null;
+    private static Play chooseHardLead(BotContext context, List<Play> plays, int[] counts,
+                                       UnseenCards unseen, EndgamePlan plan) {
+        boolean guard = (context.seat() + 1) % 3 == context.landlordSeat();
+        Play best = plays.getFirst();
         int bestScore = Integer.MAX_VALUE;
         for (Play play : plays) {
-            int afterRounds = remainingRoundsAfter(context.hand(), play);
-            int score = afterRounds * 100 + play.mainRank();
+            if (!play.bomb() && breaksBombOrRocket(play, counts)) {
+                continue;
+            }
+            int after = plan == null ? remainingRoundsAfter(context.hand(), play) : plan.after(play);
+            int score = after * 100 + play.mainRank() + highAttachmentCost(play);
             if (play.bomb()) {
                 score += 1000;
             } else if (play.length() >= 5) {
@@ -627,20 +479,16 @@ public final class RuleBotStrategy implements BotStrategy {
             } else if (play.length() >= 3) {
                 score -= 8;
             }
-            // 地主上家主动出牌时，避免直接给地主送 3~7 的极小单牌，优先走组合或中等顶牌
-            if (guardBeforeLandlord && !play.bomb() && play.type() == PlayType.SINGLE) {
+            if (guard && play.type() == PlayType.SINGLE) {
                 if (play.mainRank() <= 7) {
                     score += 22;
                 } else if (play.mainRank() >= Card.RANK_TEN && play.mainRank() <= Card.RANK_KING) {
                     score -= 6;
                 }
             }
-            // 手数还多时保留绝对最大单牌/对子控场，不要开局就交掉大王或 2
-            if (!play.bomb() && afterRounds >= 3 && play.mainRank() >= Card.RANK_TWO
-                    && isGuaranteedControl(play, myCounts, context.playedRankCounts())) {
+            if (!play.bomb() && after >= 3 && play.mainRank() >= Card.RANK_TWO && unseen.topOfType(play)) {
                 score += 24;
             }
-
             if (score < bestScore) {
                 bestScore = score;
                 best = play;
@@ -649,70 +497,13 @@ public final class RuleBotStrategy implements BotStrategy {
         return best;
     }
 
-    private static Play largestClean(List<Play> nonBomb, int[] rankCounts) {
-        for (int i = nonBomb.size() - 1; i >= 0; i--) {
-            Play play = nonBomb.get(i);
-            if (!breaksBombOrRocket(play, rankCounts)) {
-                return play;
+    private static int highAttachmentCost(Play play) {
+        int cost = 0;
+        for (Card card : play.cards()) {
+            if (card.rank() >= Card.RANK_TWO && card.rank() != play.mainRank()) {
+                cost += card.joker() ? 40 : 20;
             }
         }
-        return null;
-    }
-
-    /**
-     * 记牌（单张）：结合「场上已出」与「自己手牌」，判断是否已经没有任何对手持有更大的单牌。
-     */
-    private static boolean isTopRemainingSingle(int rank, int[] myCounts, int[] playedCounts) {
-        if (playedCounts == null || playedCounts.length <= Card.RANK_BIG_JOKER) {
-            return false;
-        }
-        for (int current = rank + 1; current <= Card.RANK_BIG_JOKER; current++) {
-            int total = current == Card.RANK_SMALL_JOKER || current == Card.RANK_BIG_JOKER ? 1 : 4;
-            int known = playedCounts[current] + (myCounts != null ? myCounts[current] : 0);
-            if (known < total) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * 记牌（对子）：判断是否已经没有任何对手能凑出更大的对子。
-     */
-    private static boolean isTopRemainingPair(int rank, int[] myCounts, int[] playedCounts) {
-        if (playedCounts == null || playedCounts.length <= Card.RANK_BIG_JOKER) {
-            return false;
-        }
-        for (int current = rank + 1; current <= Card.RANK_TWO; current++) {
-            int known = playedCounts[current] + (myCounts != null ? myCounts[current] : 0);
-            if (4 - known >= 2) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * 记牌（炸弹）：判断场上是否既无对手能凑出王炸，也无对手能凑出更大的四张炸弹。
-     */
-    private static boolean isTopRemainingBomb(Play bomb, int[] myCounts, int[] playedCounts) {
-        if (bomb.type() == PlayType.ROCKET) {
-            return true;
-        }
-        if (bomb.type() != PlayType.BOMB || playedCounts == null || playedCounts.length <= Card.RANK_BIG_JOKER) {
-            return false;
-        }
-        int unknownSmall = 1 - (playedCounts[Card.RANK_SMALL_JOKER] + myCounts[Card.RANK_SMALL_JOKER]);
-        int unknownBig = 1 - (playedCounts[Card.RANK_BIG_JOKER] + myCounts[Card.RANK_BIG_JOKER]);
-        if (unknownSmall > 0 && unknownBig > 0) {
-            return false;
-        }
-        for (int current = bomb.mainRank() + 1; current <= Card.RANK_TWO; current++) {
-            int known = playedCounts[current] + myCounts[current];
-            if (4 - known >= 4) {
-                return false;
-            }
-        }
-        return true;
+        return cost;
     }
 }

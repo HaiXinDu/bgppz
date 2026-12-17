@@ -2,7 +2,9 @@ package com.wz.bot;
 
 import com.wz.baccarat.BaccaratService;
 import com.wz.blackjack.BlackjackService;
+import com.wz.common.api.ErrorCode;
 import com.wz.common.exception.BizException;
+import com.wz.holdem.HoldemEngine;
 import com.wz.holdem.HoldemService;
 import com.wz.lottery.LotteryService;
 import com.wz.roulette.RouletteService;
@@ -18,11 +20,13 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,11 +39,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * AI 模拟玩家行为调度引擎：
- * 1. 定期刷新在线心跳（wz:presence:<gameCode>），让首页及大厅在线人数自然波动；
- * 2. 按真实玩家节奏模拟游玩老虎机、轮盘、双色球、21点、百家乐、德州扑克，
- *    当某个 AI 账号余额与专用钱包额度耗尽时自动切换至其他有余额的 AI 账号；
- * 3. 与斗地主、麻将的 BotPersonaProvider 配合，让匹配牌桌中的 AI 伪装为真人对局。
+ * 每轮按实际在线分配调度单人游戏并同步心跳。多步牌局优先续局，
+ * 定时调度每个账号每轮至多推进一次，后台手动模拟可将该局连续推进至结算。
  */
 @Service
 public class AiPlayerSimulator {
@@ -67,10 +68,13 @@ public class AiPlayerSimulator {
     private final BaccaratService baccaratService;
     private final BlackjackService blackjackService;
     private final HoldemService holdemService;
+    private final HoldemEngine holdemEngine = new HoldemEngine();
     private final StringRedisTemplate redis;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicLong lastPresenceRefreshMs = new AtomicLong(0L);
+    private final Set<Long> actedThisTick = new HashSet<>();
+    private long lastPresenceRefreshMs;
+    private Map<Long, String> publishedPresence = Map.of();
     private final ConcurrentHashMap<String, AtomicLong> gameRounds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, BotActivity> botActivities = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicLong> lotteryIssueTickets = new ConcurrentHashMap<>();
@@ -78,7 +82,10 @@ public class AiPlayerSimulator {
     public record BotActivity(long roundsPlayed, String lastGame, LocalDateTime lastActionAt) {
     }
 
-    public record BurstResult(int executedActions, Map<String, Integer> byGame) {
+    private enum Step { OK, UNAVAILABLE, NO_PLAYER, NOT_READY, LIMIT, NO_FUNDS, REJECTED, ERROR }
+
+    public record BurstResult(int executedActions, Map<String, Integer> byGame,
+                              Map<String, String> skippedByGame, String status) {
     }
 
     public AiPlayerSimulator(AiPlayerPoolService poolService,
@@ -110,82 +117,109 @@ public class AiPlayerSimulator {
     @Scheduled(fixedDelayString = "${platform.ai-players.tick-ms:3000}",
             initialDelayString = "${platform.ai-players.initial-delay-ms:10000}")
     public void scheduledTick() {
-        if (!properties.isSchedulerEnabled()) {
-            return;
+        if (properties.isSchedulerEnabled()) {
+            try {
+                run(false);
+            } catch (RuntimeException e) {
+                log.warn("AI 玩家调度失败，将在下轮重试", e);
+            }
         }
-        AiPlayerConfig config = configRepository.get();
-        if (!config.enabled()) {
-            return;
-        }
+    }
+
+    public BurstResult runBurst() {
+        return run(true);
+    }
+
+    boolean schedulerEnabled() {
+        return properties.isSchedulerEnabled();
+    }
+
+    private BurstResult run(boolean burst) {
         if (!running.compareAndSet(false, true)) {
-            return;
+            return new BurstResult(0, Map.of(), Map.of(), "BUSY");
         }
         try {
-            runTickInternal(config, false);
-        } catch (RuntimeException e) {
-            log.debug("AI 模拟调度 tick 跳过: {}", e.getMessage());
+            AiPlayerConfig config = configRepository.get();
+            AiPlayerConfig playable = playableConfig(config);
+            poolService.syncOnlineRoster(playable);
+            if (!config.enabled() || config.targetOnline() <= 0 || config.enabledGames().isEmpty()) {
+                return new BurstResult(0, Map.of(), Map.of(), "PAUSED");
+            }
+            return runTickInternal(config, playable, burst);
         } finally {
-            running.set(false);
+            try {
+                refreshPresence(burst);
+            } finally {
+                actedThisTick.clear();
+                running.set(false);
+            }
         }
     }
 
-    /**
-     * 供运营后台手动触发一轮模拟，立即刷新在线心跳并在每个已启用游戏中执行一次模拟操作。
-     */
-    public BurstResult runBurst() {
-        AiPlayerConfig config = configRepository.get();
-        if (!config.enabled()) {
-            return new BurstResult(0, Map.of());
+    AiPlayerConfig playableConfig(AiPlayerConfig config) {
+        if (!config.enabled() || config.targetOnline() <= 0) {
+            return config;
         }
-        return runTickInternal(config, true);
+        Set<String> games = new LinkedHashSet<>();
+        for (String game : config.enabledGames()) {
+            if (isCatalogPlayable(game)) {
+                games.add(game);
+            }
+        }
+        return new AiPlayerConfig(true, config.disguiseTables(), config.targetOnline(), config.activityLevel(),
+                games, config.updatedBy(), config.updatedAt());
     }
 
-    BurstResult runTickInternal(AiPlayerConfig config, boolean burst) {
-        poolService.syncOnlineRoster(config);
-        long nowMs = System.currentTimeMillis();
-        if (burst || nowMs - lastPresenceRefreshMs.get() >= PRESENCE_REFRESH_INTERVAL_MS) {
-            refreshPresence(nowMs);
-            lastPresenceRefreshMs.set(nowMs);
-        }
+    void syncRoster(AiPlayerConfig config) {
+        poolService.syncOnlineRoster(playableConfig(config));
+        refreshPresence(false);
+    }
 
+    private BurstResult runTickInternal(AiPlayerConfig config, AiPlayerConfig playable, boolean burst) {
         Map<String, Integer> executed = new LinkedHashMap<>();
-        int total = 0;
+        Map<String, String> skipped = new LinkedHashMap<>();
+        List<String> games = new ArrayList<>();
+        for (String code : SIMULATED_SINGLE_GAMES) {
+            if (playable.isGameEnabled(code)) {
+                games.add(code);
+            } else if (config.isGameEnabled(code)) {
+                skipped.put(code, "UNAVAILABLE");
+            }
+        }
+        if (games.isEmpty() && skipped.isEmpty()) {
+            return new BurstResult(0, Map.of(), Map.of(), "TABLES_ONLY");
+        }
 
-        if (burst) {
-            for (String game : SIMULATED_SINGLE_GAMES) {
-                if (config.isGameEnabled(game) && isCatalogPlayable(game)) {
-                    if (simulateGameStep(game, true)) {
-                        executed.merge(game, 1, Integer::sum);
-                        total++;
-                    }
+        // 手动模拟每个游戏至多一次。自动调度先续局，再按游戏权重分配剩余操作。
+        List<String> continuing = new ArrayList<>();
+        if (!burst) {
+            Map<Long, AiPlayerPoolService.OnlineAssignment> online = poolService.onlineSnapshot();
+            Map<Long, String> pending = poolService.pendingHandsSnapshot();
+            games.removeIf(game -> online.values().stream().noneMatch(a -> game.equals(a.gameCode())));
+            for (var assignment : online.values()) {
+                String game = assignment.gameCode();
+                if (game.equals(pending.get(assignment.userId())) && games.contains(game) && !continuing.contains(game)) {
+                    continuing.add(game);
                 }
             }
-            return new BurstResult(total, executed);
         }
-
-        int actions = decideActionCount(config.activityLevel());
-        if (actions <= 0) {
-            return new BurstResult(0, executed);
-        }
-
-        List<String> playable = new ArrayList<>();
-        for (String game : SIMULATED_SINGLE_GAMES) {
-            if (config.isGameEnabled(game) && isCatalogPlayable(game)) {
-                playable.add(game);
-            }
-        }
-        if (playable.isEmpty()) {
-            return new BurstResult(0, executed);
-        }
-
-        for (int i = 0; i < actions; i++) {
-            String pickedGame = pickWeightedGame(playable);
-            if (simulateGameStep(pickedGame, false)) {
-                executed.merge(pickedGame, 1, Integer::sum);
+        int budget = burst ? games.size() : Math.max(continuing.isEmpty() ? 0 : 1, decideActionCount(config.activityLevel()));
+        int total = 0;
+        while (!games.isEmpty() && total < budget) {
+            String game = burst ? games.getFirst() : pickWeightedGame(continuing.isEmpty() ? games : continuing);
+            continuing.remove(game);
+            Step step = simulateGameStep(game, burst);
+            if (step == Step.OK) {
+                executed.merge(game, 1, Integer::sum);
                 total++;
+            } else {
+                skipped.put(game, step.name());
+            }
+            if (burst || step != Step.OK) {
+                games.remove(game);
             }
         }
-        return new BurstResult(total, executed);
+        return new BurstResult(total, executed, skipped, "DONE");
     }
 
     private int decideActionCount(String activityLevel) {
@@ -224,12 +258,13 @@ public class AiPlayerSimulator {
         return playable.get(0);
     }
 
-    private boolean simulateGameStep(String gameCode, boolean finishMultiStep) {
-        Optional<AiPlayerPoolService.BotAccount> botOpt = poolService.pickOnlineBot(gameCode);
+    private Step simulateGameStep(String gameCode, boolean finishMultiStep) {
+        Optional<AiPlayerPoolService.BotAccount> botOpt = poolService.pickOnlineBot(gameCode, actedThisTick);
         if (botOpt.isEmpty()) {
-            return false;
+            return Step.NO_PLAYER;
         }
         AiPlayerPoolService.BotAccount bot = botOpt.get();
+        actedThisTick.add(bot.userId());
         try {
             return switch (gameCode) {
                 case GameCodes.SLOT -> playSlot(bot);
@@ -238,14 +273,14 @@ public class AiPlayerSimulator {
                 case GameCodes.BACCARAT -> playBaccarat(bot);
                 case GameCodes.BLACKJACK -> playBlackjack(bot, finishMultiStep);
                 case GameCodes.HOLDEM -> playHoldem(bot, finishMultiStep);
-                default -> false;
+                default -> Step.UNAVAILABLE;
             };
         } catch (BizException e) {
-            log.debug("AI [{}] 模拟 {} 跳过: {}", bot.nickname(), gameCode, e.getMessage());
-            return false;
+            log.debug("AI [{}] 模拟 {} 跳过: {}", bot.userId(), gameCode, e.getMessage());
+            return Step.REJECTED;
         } catch (RuntimeException e) {
-            log.debug("AI [{}] 模拟 {} 异常: {}", bot.nickname(), gameCode, e.getMessage());
-            return false;
+            log.warn("AI [{}] 模拟 {} 异常", bot.userId(), gameCode, e);
+            return Step.ERROR;
         }
     }
 
@@ -258,22 +293,24 @@ public class AiPlayerSimulator {
         if (poolService.tryEnsureBotFunds(bot.userId(), minNeeded).isPresent()) {
             return Optional.of(bot);
         }
-        return poolService.switchExhaustedAccount(bot.userId(), gameCode, minNeeded);
+        var replacement = poolService.switchExhaustedAccount(bot.userId(), gameCode, minNeeded, actedThisTick);
+        replacement.ifPresent(next -> actedThisTick.add(next.userId()));
+        return replacement;
     }
 
-    private boolean playSlot(AiPlayerPoolService.BotAccount bot) {
+    private Step playSlot(AiPlayerPoolService.BotAccount bot) {
         GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.SLOT);
         int bet = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 5, new int[]{10, 25, 50, 100, 250});
         AiPlayerPoolService.BotAccount activeBot = ensureFundsOrSwitch(bot, GameCodes.SLOT, bet).orElse(null);
         if (activeBot == null) {
-            return false;
+            return Step.NO_FUNDS;
         }
         slotService.spin(activeBot.userId(), bet, reqId("slot"));
         recordActivity(activeBot.userId(), GameCodes.SLOT);
-        return true;
+        return Step.OK;
     }
 
-    private boolean playBaccarat(AiPlayerPoolService.BotAccount bot) {
+    private Step playBaccarat(AiPlayerPoolService.BotAccount bot) {
         GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.BACCARAT);
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         int mainBet = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100, 200});
@@ -287,28 +324,28 @@ public class AiPlayerSimulator {
             int sideBet = pickBetAmount("CONSERVATIVE", cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50});
             String[] sides = {"TIE", "BANKER_PAIR", "PLAYER_PAIR"};
             bets.add(new BaccaratService.BetInput(sides[rng.nextInt(sides.length)], sideBet));
-            totalNeeded += sideBet;
+            totalNeeded = Math.addExact(totalNeeded, sideBet);
         }
 
         AiPlayerPoolService.BotAccount activeBot = ensureFundsOrSwitch(bot, GameCodes.BACCARAT, totalNeeded).orElse(null);
         if (activeBot == null) {
-            return false;
+            return Step.NO_FUNDS;
         }
         baccaratService.deal(activeBot.userId(), bets, reqId("bacc"));
         recordActivity(activeBot.userId(), GameCodes.BACCARAT);
-        return true;
+        return Step.OK;
     }
 
-    private boolean playRoulette(AiPlayerPoolService.BotAccount bot) {
+    private Step playRoulette(AiPlayerPoolService.BotAccount bot) {
         RouletteService.RouletteStateView state = rouletteService.currentState();
         if (!state.enabled() || state.round() == null || !"BETTING".equals(state.round().status())) {
-            return false;
+            return Step.NOT_READY;
         }
         GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.ROULETTE);
-        int bet = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100, 200});
+        int bet = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 1, new int[]{10, 20, 50, 100, 200});
         AiPlayerPoolService.BotAccount activeBot = ensureFundsOrSwitch(bot, GameCodes.ROULETTE, bet).orElse(null);
         if (activeBot == null) {
-            return false;
+            return Step.NO_FUNDS;
         }
 
         ThreadLocalRandom rng = ThreadLocalRandom.current();
@@ -328,34 +365,43 @@ public class AiPlayerSimulator {
 
         rouletteService.placeBet(activeBot.userId(), betType, betNumber, bet, reqId("roul"));
         recordActivity(activeBot.userId(), GameCodes.ROULETTE);
-        return true;
+        return Step.OK;
     }
 
-    private boolean playLottery(AiPlayerPoolService.BotAccount bot) {
+    private Step playLottery(AiPlayerPoolService.BotAccount bot) {
         LotteryService.LotteryConfigView cfgView = lotteryService.config();
         if (!cfgView.enabled() || cfgView.currentIssue() == null || !"OPEN".equals(cfgView.currentIssue().status())) {
-            return false;
+            return Step.NOT_READY;
         }
         String issueNo = cfgView.currentIssue().issueNo();
         AtomicLong issueCount = lotteryIssueTickets.computeIfAbsent(issueNo, k -> new AtomicLong(0));
         if (issueCount.get() >= MAX_BOT_TICKETS_PER_LOTTERY_ISSUE) {
-            return false;
+            return Step.LIMIT;
         }
         if (lotteryIssueTickets.size() > 12) {
             lotteryIssueTickets.keySet().removeIf(k -> !k.equals(issueNo));
         }
 
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        int maxMult = Math.max(1, cfgView.maxBet() / Math.max(1, cfgView.unitPrice()));
-        int desiredMult = switch (bot.style()) {
-            case "BOLD" -> rng.nextInt(1, Math.min(4, maxMult) + 1);
-            case "NORMAL" -> rng.nextInt(1, Math.min(3, maxMult) + 1);
+        int unit = cfgView.unitPrice();
+        if (unit <= 0) {
+            return Step.UNAVAILABLE;
+        }
+        int minMult = Math.max(1, Math.ceilDiv(cfgView.minBet(), unit));
+        int maxMult = cfgView.maxBet() / unit;
+        if (minMult > maxMult) {
+            return Step.UNAVAILABLE;
+        }
+        int preferredMax = switch (bot.style()) {
+            case "BOLD" -> 4;
+            case "NORMAL" -> 3;
             default -> 1;
         };
+        int desiredMult = minMult >= preferredMax ? minMult : rng.nextInt(minMult, Math.min(preferredMax, maxMult) + 1);
         int totalCost = desiredMult * cfgView.unitPrice();
         AiPlayerPoolService.BotAccount activeBot = ensureFundsOrSwitch(bot, GameCodes.LOTTERY, totalCost).orElse(null);
         if (activeBot == null) {
-            return false;
+            return Step.NO_FUNDS;
         }
 
         Set<Integer> reds = new TreeSet<>();
@@ -367,44 +413,33 @@ public class AiPlayerSimulator {
         lotteryService.buyTicket(activeBot.userId(), new ArrayList<>(reds), blue, desiredMult, reqId("lot"));
         issueCount.incrementAndGet();
         recordActivity(activeBot.userId(), GameCodes.LOTTERY);
-        return true;
+        return Step.OK;
     }
 
-    private boolean playBlackjack(AiPlayerPoolService.BotAccount bot, boolean finishHand) {
-        AiPlayerPoolService.BotAccount activeBot = bot;
-        Optional<BlackjackService.HandView> activeOpt = blackjackService.activeHand(activeBot.userId());
-        BlackjackService.HandView hand;
-        if (activeOpt.isEmpty()) {
+    private Step playBlackjack(AiPlayerPoolService.BotAccount bot, boolean finishHand) {
+        BlackjackService.HandView hand = blackjackService.activeHand(bot.userId()).orElse(null);
+        boolean starting = hand == null;
+        if (starting) {
             GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.BLACKJACK);
-            int bet = pickBetAmount(activeBot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100, 200});
-            activeBot = ensureFundsOrSwitch(activeBot, GameCodes.BLACKJACK, bet * 2).orElse(null);
-            if (activeBot == null) {
-                return false;
+            int bet = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100, 200});
+            bot = ensureFundsOrSwitch(bot, GameCodes.BLACKJACK, Math.multiplyExact(bet, 2)).orElse(null);
+            if (bot == null) {
+                return Step.NO_FUNDS;
             }
-            hand = blackjackService.start(activeBot.userId(), bet, reqId("bj"));
-            if (!"PLAYING".equals(hand.status())) {
-                recordActivity(activeBot.userId(), GameCodes.BLACKJACK);
-                return true;
-            }
-            if (!finishHand) {
-                return true;
-            }
-        } else {
-            hand = activeOpt.get();
+            hand = blackjackService.start(bot.userId(), bet, reqId("bj"));
         }
-
-        int guard = 0;
-        while ("PLAYING".equals(hand.status()) && guard++ < 8) {
-            long handId = Long.parseLong(hand.handId());
-            hand = stepBlackjackDecision(activeBot, hand, handId);
-            if (!finishHand) {
-                break;
-            }
+        if ("PLAYING".equals(hand.status())) {
+            poolService.trackHand(bot.userId(), GameCodes.BLACKJACK, true);
         }
-        if (!"PLAYING".equals(hand.status())) {
-            recordActivity(activeBot.userId(), GameCodes.BLACKJACK);
+        int steps = finishHand ? 12 : starting ? 0 : 1;
+        while ("PLAYING".equals(hand.status()) && steps-- > 0) {
+            hand = stepBlackjackDecision(bot, hand, Long.parseLong(hand.handId()));
         }
-        return true;
+        if ("SETTLED".equals(hand.status())) {
+            poolService.trackHand(bot.userId(), GameCodes.BLACKJACK, false);
+            recordActivity(bot.userId(), GameCodes.BLACKJACK);
+        }
+        return Step.OK;
     }
 
     private BlackjackService.HandView stepBlackjackDecision(AiPlayerPoolService.BotAccount bot,
@@ -431,105 +466,106 @@ public class AiPlayerSimulator {
                 shouldHit = false;
             }
         }
-        if (shouldHit && hand.canHit()) {
+        if ((shouldHit || !hand.canStand()) && hand.canHit()) {
             return blackjackService.hit(bot.userId(), handId);
         }
-        return blackjackService.stand(bot.userId(), handId);
+        if (hand.canStand()) {
+            return blackjackService.stand(bot.userId(), handId);
+        }
+        throw new IllegalStateException("21 点牌局没有可用操作");
     }
 
-    private boolean playHoldem(AiPlayerPoolService.BotAccount bot, boolean finishHand) {
-        AiPlayerPoolService.BotAccount activeBot = bot;
-        Optional<HoldemService.HandView> activeOpt = holdemService.activeHand(activeBot.userId());
-        HoldemService.HandView hand;
-        if (activeOpt.isEmpty()) {
+    private Step playHoldem(AiPlayerPoolService.BotAccount bot, boolean finishHand) {
+        HoldemService.HandView hand = holdemService.activeHand(bot.userId()).orElse(null);
+        boolean starting = hand == null;
+        if (starting) {
             GameConfig cfg = gameCatalogRepository.requireConfig(GameCodes.HOLDEM);
-            int ante = pickBetAmount(activeBot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100});
-            activeBot = ensureFundsOrSwitch(activeBot, GameCodes.HOLDEM, ante * 6).orElse(null);
-            if (activeBot == null) {
-                return false;
+            int ante = pickBetAmount(bot.style(), cfg.minBet(), cfg.maxBet(), 10, new int[]{10, 20, 50, 100});
+            bot = ensureFundsOrSwitch(bot, GameCodes.HOLDEM, Math.multiplyExact(ante, 6)).orElse(null);
+            if (bot == null) {
+                return Step.NO_FUNDS;
             }
-            hand = holdemService.start(activeBot.userId(), ante, reqId("hd"));
-            if (!finishHand) {
-                return true;
-            }
-        } else {
-            hand = activeOpt.get();
+            hand = holdemService.start(bot.userId(), ante, reqId("hd"));
         }
-
-        int guard = 0;
-        while ("PLAYING".equals(hand.status()) && guard++ < 6) {
-            long handId = Long.parseLong(hand.handId());
-            hand = stepHoldemDecision(activeBot, hand, handId);
-            if (!finishHand) {
-                break;
-            }
+        if ("PLAYING".equals(hand.status())) {
+            poolService.trackHand(bot.userId(), GameCodes.HOLDEM, true);
         }
-        if (!"PLAYING".equals(hand.status())) {
-            recordActivity(activeBot.userId(), GameCodes.HOLDEM);
+        int steps = finishHand ? 6 : starting ? 0 : 1;
+        while ("PLAYING".equals(hand.status()) && steps-- > 0) {
+            hand = stepHoldemDecision(bot, hand, Long.parseLong(hand.handId()));
         }
-        return true;
+        if ("SETTLED".equals(hand.status())) {
+            poolService.trackHand(bot.userId(), GameCodes.HOLDEM, false);
+            recordActivity(bot.userId(), GameCodes.HOLDEM);
+        }
+        return Step.OK;
     }
 
     private HoldemService.HandView stepHoldemDecision(AiPlayerPoolService.BotAccount bot,
                                                       HoldemService.HandView hand,
                                                       long handId) {
-        ThreadLocalRandom rng = ThreadLocalRandom.current();
-        String rank = hand.playerHandRank();
-        boolean strongMade = rank != null && !rank.equals("HIGH_CARD");
-        boolean monster = rank != null && (rank.equals("TWO_PAIR") || rank.equals("THREE_OF_A_KIND")
-                || rank.equals("STRAIGHT") || rank.equals("FLUSH") || rank.equals("FULL_HOUSE")
-                || rank.equals("FOUR_OF_A_KIND") || rank.equals("STRAIGHT_FLUSH"));
-
-        int bal = coinLedger.balanceOf(bot.userId());
-        int ante = hand.anteAmount();
-
-        if (monster && bal >= ante * 2 && rng.nextInt(100) < 75) {
-            return holdemService.bet(bot.userId(), handId, rng.nextInt(100) < 55 ? 2 : 1);
+        if (hand.canBet1x() || hand.canBet2x()) {
+            double equity = holdemEngine.playerEquity(handId, hand.street(), hand.playerCards(), hand.communityCards());
+            double threshold = switch (bot.style()) {
+                case "BOLD" -> 0.53;
+                case "CONSERVATIVE" -> 0.65;
+                default -> 0.58;
+            };
+            int balance = coinLedger.balanceOf(bot.userId());
+            if (equity >= threshold + 0.16 && hand.canBet2x() && balance >= 2L * hand.anteAmount()) {
+                return holdemService.bet(bot.userId(), handId, 2);
+            }
+            if (equity >= threshold && hand.canBet1x() && balance >= hand.anteAmount()) {
+                return holdemService.bet(bot.userId(), handId, 1);
+            }
         }
-        if (strongMade && bal >= ante && rng.nextInt(100) < (bot.style().equals("BOLD") ? 65 : 42)) {
-            return holdemService.bet(bot.userId(), handId, 1);
+        // 当前玩法允许免费过牌，弱牌也不必无故放弃已经投入的底池。
+        if (hand.canCheck()) {
+            return holdemService.check(bot.userId(), handId);
         }
-        if ("PREFLOP".equals(hand.street()) && bal >= ante && rng.nextInt(100) < (bot.style().equals("BOLD") ? 35 : 18)) {
-            return holdemService.bet(bot.userId(), handId, 1);
-        }
-        if (("TURN".equals(hand.street()) || "RIVER".equals(hand.street()))
-                && !strongMade
-                && rng.nextInt(100) < 12) {
+        if (hand.canFold()) {
             return holdemService.fold(bot.userId(), handId);
         }
-        return holdemService.check(bot.userId(), handId);
+        throw new IllegalStateException("德州牌局没有可用操作");
     }
 
-    private void refreshPresence(long nowMs) {
+    /** 轮换、关闭和停用时撤销本实例写过的旧游戏心跳，不碰真人或其他玩家。 */
+    synchronized void refreshPresence(boolean force) {
         if (redis == null) {
             return;
         }
+        long nowMs = System.currentTimeMillis();
+        Map<Long, String> current = new LinkedHashMap<>();
+        poolService.onlineSnapshot().forEach((id, assignment) -> current.put(id, assignment.gameCode()));
+        if (current.equals(publishedPresence) && (current.isEmpty()
+                || (!force && nowMs - lastPresenceRefreshMs < PRESENCE_REFRESH_INTERVAL_MS))) {
+            return;
+        }
         try {
-            Map<Long, AiPlayerPoolService.OnlineAssignment> snapshot = poolService.onlineSnapshot();
-            if (snapshot.isEmpty()) {
-                return;
-            }
-            java.util.Set<String> touchedKeys = new java.util.HashSet<>();
-            long cutoff = nowMs - 90_000L;
-            long ttlSec = 180L;
             redis.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
-                for (AiPlayerPoolService.OnlineAssignment assignment : snapshot.values()) {
-                    String keyStr = "wz:presence:" + assignment.gameCode();
-                    byte[] keyBytes = keyStr.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    byte[] memberBytes = String.valueOf(assignment.userId()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    connection.zSetCommands().zAdd(keyBytes, nowMs, memberBytes);
-                    touchedKeys.add(keyStr);
-                }
-                for (String keyStr : touchedKeys) {
-                    byte[] keyBytes = keyStr.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                    connection.zSetCommands().zRemRangeByScore(keyBytes, 0, cutoff);
-                    connection.keyCommands().expire(keyBytes, ttlSec);
+                publishedPresence.forEach((id, game) -> {
+                    if (!game.equals(current.get(id))) {
+                        connection.zSetCommands().zRem(presenceKey(game), id.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                });
+                current.forEach((id, game) -> connection.zSetCommands().zAdd(
+                        presenceKey(game), nowMs, id.toString().getBytes(StandardCharsets.UTF_8)));
+                for (String game : new HashSet<>(current.values())) {
+                    byte[] key = presenceKey(game);
+                    connection.zSetCommands().zRemRangeByScore(key, 0, nowMs - 90_000L);
+                    connection.keyCommands().expire(key, 180L);
                 }
                 return null;
             });
+            publishedPresence = current;
+            lastPresenceRefreshMs = nowMs;
         } catch (RuntimeException e) {
-            log.debug("刷新 AI 在线心跳失败（Redis 可能未启动）: {}", e.getMessage());
+            log.debug("刷新 AI 在线心跳失败，将在下轮重试: {}", e.getMessage());
         }
+    }
+
+    private static byte[] presenceKey(String game) {
+        return ("wz:presence:" + game).getBytes(StandardCharsets.UTF_8);
     }
 
     private boolean isCatalogPlayable(String gameCode) {
@@ -546,8 +582,11 @@ public class AiPlayerSimulator {
             }
         }
         if (candidates.isEmpty()) {
-            int aligned = ((minBet + step - 1) / step) * step;
-            return Math.min(maxBet, Math.max(minBet, aligned));
+            long aligned = (long) Math.ceilDiv(Math.max(1, minBet), step) * step;
+            if (aligned > maxBet) {
+                throw new BizException(ErrorCode.BET_OUT_OF_RANGE, "当前限额内没有合法档位");
+            }
+            return (int) aligned;
         }
         int n = candidates.size();
         ThreadLocalRandom rng = ThreadLocalRandom.current();

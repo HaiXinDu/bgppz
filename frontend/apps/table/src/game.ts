@@ -36,6 +36,7 @@ export interface TableView {
   status: string
   baseScore: number
   practice?: boolean
+  botLevel?: 'EASY' | 'NORMAL' | 'HARD'
   gameMode?: 'CLASSIC' | 'NO_SHUFFLE'
   seats: SeatView[]
   currentSeat: number

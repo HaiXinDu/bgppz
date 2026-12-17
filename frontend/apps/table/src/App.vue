@@ -399,6 +399,7 @@ onUnmounted(() => {
       :connected="game.connected"
       :coin="game.coin"
       :practice="!!view?.practice"
+      :bot-level="view.botLevel"
       :game-mode="view?.gameMode === 'NO_SHUFFLE' ? 'NO_SHUFFLE' : 'CLASSIC'"
       :phase="phase"
       :result-hidden="resultHidden"

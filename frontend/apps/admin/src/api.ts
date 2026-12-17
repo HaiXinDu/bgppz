@@ -449,6 +449,7 @@ export interface AiBotRow {
   active: boolean
   online: boolean
   currentGame: string | null
+  pendingGame?: string | null
   coin: number
   roundsPlayed: number
   lastGame: string | null
@@ -457,6 +458,8 @@ export interface AiBotRow {
 
 export interface AiBotsStatus {
   config: AiBotConfig
+  schedulerEnabled?: boolean
+  pendingHands?: number
   totalBots: number
   activeBots: number
   onlineBots: number
@@ -464,4 +467,11 @@ export interface AiBotsStatus {
   onlineByGame: Record<string, number>
   roundsByGame: Record<string, number>
   bots: AiBotRow[]
+}
+
+export interface AiBurstResult {
+  executedActions: number
+  byGame: Record<string, number>
+  skippedByGame?: Record<string, string>
+  status?: 'DONE' | 'BUSY' | 'PAUSED' | 'TABLES_ONLY'
 }

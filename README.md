@@ -11,6 +11,7 @@ backend/                 Maven 多模块后端
   platform-ddzz/         斗地主规则与状态机
   platform-deal/         发牌、种子承诺、置换策略
   platform-ai/           机器人、手牌特征、胜率表
+  platform-bot/          虚拟玩家档案、在线队列、模拟对局与后台管理
   platform-room/         牌桌、匹配、WebSocket、快照恢复
   platform-score/        钱包、充值、签到、游戏目录、规则快照、排行榜
   platform-mahjong/      麻将规则、机器人、实时牌桌与 MySQL 快照
@@ -77,6 +78,9 @@ platform.mail.resend-api-key=re_xxx
 | `SNAPSHOT_MAX_RESTORE` | 启动时最多恢复多少张牌桌快照 | `100` |
 | `SNAPSHOT_MAX_AGE_HOURS` | 超过多少小时的快照不再恢复并定期清理 | `24` |
 | `MAHJONG_MAX_RESTORE` | 单实例启动时最多恢复的麻将桌数 | `100` |
+| `AI_PLAYERS_SCHEDULER_ENABLED` | 启用后台定时模拟，关闭后仍可手动触发 | `true` |
+| `AI_PLAYERS_TICK_MS` | 两轮定时模拟之间的等待时间（毫秒） | `3000` |
+| `AI_PLAYERS_INITIAL_DELAY_MS` | 启动后首次定时模拟的等待时间（毫秒） | `10000` |
 | `REGISTER_GIFT_COIN` | 新用户注册赠送的蛙币数量 | `1000` |
 | `HOLDEM_RAKE_PERCENT` | 德州扑克底池抽水比例（%） | `5` |
 | `HOLDEM_MIN_HAND_INTERVAL_MS` | 同一用户两局德州之间的最小间隔（毫秒） | `3000` |
@@ -128,6 +132,9 @@ npm run dev:admin    # http://127.0.0.1:5175/admin/
 # 不连接业务库的后端单元测试，Windows 使用 mvnw.cmd
 ./mvnw -pl '!platform-boot' test
 
+# 斗地主同牌换边对战，分别统计经典与不洗牌模式下困难档担任地主和农民的胜局
+./mvnw -pl platform-deal -am test -Dtest=BotDuelTest -Dsurefire.failIfNoSpecifiedTests=false -Dai.duel.deals=2500
+
 # 集成测试会写入并清理测试数据，请使用隔离的 MySQL + Redis
 ./mvnw -pl platform-boot -am test
 
@@ -142,6 +149,10 @@ npm run build
 npm run e2e -- lobby-data.spec.ts
 npm run e2e -- multi-games-smoke.spec.ts
 npm run e2e -- recharge-and-bots.spec.ts
+npm run e2e -- ai-play.spec.ts table-layout.spec.ts
+
+# 仅在连接到隔离 MySQL 和 Redis 的本地后端上运行，会注册测试用户并完成练习对局
+npm run e2e -- practice.spec.ts
 
 # 全量端到端（需要后端已在 8081 启动）
 npm run e2e
@@ -153,7 +164,14 @@ npm run e2e
 - 大厅“输入房号”：输入 6 位房号加入好友桌。
 - 大厅“创建好友房”：按目录最低底分新建一张不参与快速匹配的牌桌并立即入座，房号可通过牌桌顶栏邀请链接分享。
 - 牌桌顶栏“邀请”：复制门户邀请链接，链接只带房号，不带分享者 token。
-- 大厅“人机练习”默认使用普通难度：创建不参与匹配的练习桌，自动补两个机器人。简单难度会保守叫分并偶尔漏压，普通难度按最小代价压牌并配合队友，困难难度会记牌、保留顺子并优先选择剩余手数最少的出牌。
+- 在大厅“人机练习”右侧选择简单、普通或困难，再点击“人机练习”开桌。首次默认普通，浏览器会记住上一次选择。经典和不洗牌模式都可使用，练习桌自动补两个机器人。
+
+### AI 对局与玩家管理
+
+- 三档 AI 都会先检查能否一手出完。简单档叫分保守，偶尔放过跟牌机会。普通档优先保留对子、三张、炸弹和王炸，配合队友拦截报单、报双的地主。困难档还会结合公开出牌、各家余牌数和自己的手牌评估牌权，手牌不超过 14 张时按点数搜索最少出牌手数。AI 不读取其他玩家的手牌。
+- 运营后台“AI 玩家”管理虚拟账号池。分配时优先保留 21 点和德州扑克的未完局，再按开放游戏与玩家偏好分配剩余名额。目标人数是上限，实际在线人数还受可用账号数限制。暂停某款游戏后，未完局保留，重新开启后可继续。斗地主补位玩家的稳健、均衡和激进风格会影响叫分和大牌使用时机。
+- “立即模拟一轮”对每款已启用的单人游戏最多触发一次。斗地主和麻将使用牌桌补位流程。面板会列出执行结果和跳过原因，21 点和德州扑克在结算后才计入已模拟局数。手动操作使用最近保存的配置。
+- 调度互斥与本次启动的统计在单个服务进程内生效。多实例部署时建议只在一个实例上开启定时模拟，避免重复调度。重启会从数据库恢复虚拟玩家的未完局。
 
 ## 牌桌功能
 

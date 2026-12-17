@@ -1,5 +1,7 @@
 package com.wz.room.model;
 
+import com.wz.common.bot.BotStyle;
+
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -23,6 +25,7 @@ public final class Seat {
     private boolean online;
     private boolean robot;
     private boolean disguised;
+    private BotStyle botStyle = BotStyle.NORMAL;
     private boolean left;
     private int score;
     private int timeoutCount;
@@ -45,6 +48,7 @@ public final class Seat {
         this.ready = false;
         this.robot = false;
         this.disguised = false;
+        this.botStyle = BotStyle.NORMAL;
         this.left = false;
         this.timeoutCount = 0;
     }
@@ -58,6 +62,7 @@ public final class Seat {
         this.ready = false;
         this.robot = false;
         this.disguised = false;
+        this.botStyle = BotStyle.NORMAL;
         this.left = false;
         this.timeoutCount = 0;
         clearPolicyState();
@@ -125,6 +130,14 @@ public final class Seat {
 
     public void setDisguised(boolean disguised) {
         this.disguised = disguised;
+    }
+
+    public BotStyle botStyle() {
+        return botStyle;
+    }
+
+    public void setBotStyle(BotStyle style) {
+        this.botStyle = userId != null && userId < 0 && style != null ? style : BotStyle.NORMAL;
     }
 
     public boolean left() {

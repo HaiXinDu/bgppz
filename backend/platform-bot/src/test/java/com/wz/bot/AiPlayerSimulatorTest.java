@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
@@ -150,7 +151,9 @@ class AiPlayerSimulatorTest {
 
         AiPlayerPoolService pool = new AiPlayerPoolService(userRepo, jdbc, ledger, configRepo, props);
         pool.ensureInitialized();
-        pool.syncOnlineRoster(enabledCfg);
+        // 样本池只有三人，先分配给斗地主，再模拟切换到老虎机，不能跨游戏借用在线账号。
+        pool.syncOnlineRoster(new AiPlayerConfig(true, true, 3, "NORMAL",
+                Set.of(GameCodes.DDZZ), "test", LocalDateTime.now()));
 
         assertThat(pool.isTableDisguiseEnabled(GameCodes.DDZZ)).isTrue();
         assertThat(pool.isTableDisguiseEnabled(GameCodes.MAHJONG)).isTrue();
@@ -158,8 +161,12 @@ class AiPlayerSimulatorTest {
         BotPersonaProvider.Persona p1 = pool.pickForTable(GameCodes.DDZZ, List.of()).orElseThrow();
         BotPersonaProvider.Persona p2 = pool.pickForTable(GameCodes.DDZZ, List.of(p1.nickname())).orElseThrow();
         assertThat(p1.nickname()).isNotEqualTo(p2.nickname());
+        assertThat(pool.pickOnlineBot(GameCodes.SLOT)).isEmpty();
+        assertThat(pool.pickForTable(GameCodes.MAHJONG, List.of())).isEmpty();
 
         // 1001 无余额且无额度，触发自动切换至其他有余额的 AI 账号
+        pool.syncOnlineRoster(new AiPlayerConfig(true, true, 3, "NORMAL",
+                Set.of(GameCodes.SLOT), "test", LocalDateTime.now()));
         assertThat(pool.tryEnsureBotFunds(1001L, 100)).isEmpty();
         Optional<AiPlayerPoolService.BotAccount> switched = pool.switchExhaustedAccount(1001L, GameCodes.SLOT, 100);
         assertThat(switched).isPresent();
@@ -190,9 +197,13 @@ class AiPlayerSimulatorTest {
         AiPlayerConfig cfg = AiPlayerConfig.defaults();
         when(configRepo.get()).thenReturn(cfg);
 
-        AiPlayerPoolService.BotAccount bot = new AiPlayerPoolService.BotAccount(
-                2001L, "ai_p01", "晚风拂柳", "NORMAL", AiPlayerConfig.ALL_GAMES, true);
-        when(pool.pickOnlineBot(anyString())).thenReturn(Optional.of(bot));
+        when(pool.pickOnlineBot(anyString(), anySet())).thenAnswer(call -> {
+            String game = call.getArgument(0);
+            long userId = 2001L + AiPlayerConfig.ALL_GAMES.indexOf(game);
+            assertThat(call.<Set<Long>>getArgument(1)).doesNotContain(userId);
+            return Optional.of(new AiPlayerPoolService.BotAccount(userId, "ai_" + game, game,
+                    "NORMAL", List.of(game), true));
+        });
         when(pool.tryEnsureBotFunds(anyLong(), anyInt())).thenReturn(OptionalInt.of(4000));
 
         for (String code : AiPlayerConfig.ALL_GAMES) {
@@ -217,7 +228,7 @@ class AiPlayerSimulatorTest {
                 "lottery", "幸运双色球", true, 10, 10, 1000, 100_000,
                 300, 15, System.currentTimeMillis(), List.of(), issueView));
 
-        when(blackjackService.activeHand(2001L)).thenReturn(Optional.empty());
+        when(blackjackService.activeHand(anyLong())).thenReturn(Optional.empty());
         BlackjackService.HandView bjPlaying = new BlackjackService.HandView(
                 "501", "", "PLAYING", 50, false, List.of("SA", "H7"), 18, true,
                 List.of("D6", "BACK"), 6, null, 0, -50, 3950, true, true, false,
@@ -227,9 +238,9 @@ class AiPlayerSimulatorTest {
                 List.of("D6", "DT", "H8"), 24, "WIN", 100, 50, 4050, false, false, false,
                 "commit", "seed", LocalDateTime.now(), LocalDateTime.now());
         when(blackjackService.start(anyLong(), anyInt(), anyString())).thenReturn(bjPlaying);
-        when(blackjackService.stand(2001L, 501L)).thenReturn(bjSettled);
+        when(blackjackService.stand(anyLong(), anyLong())).thenReturn(bjSettled);
 
-        when(holdemService.activeHand(2001L)).thenReturn(Optional.empty());
+        when(holdemService.activeHand(anyLong())).thenReturn(Optional.empty());
         HoldemService.HandView hdPlaying = new HoldemService.HandView(
                 "601", "", "PLAYING", "PREFLOP", "翻牌前", 50, 50, 100,
                 List.of("SA", "HK"), List.of("BACK", "BACK"), List.of(),
@@ -241,7 +252,7 @@ class AiPlayerSimulatorTest {
                 "ONE_PAIR", "一对", "HIGH_CARD", "高牌", List.of(), List.of(), "WIN", 95, 45, 4045,
                 false, false, false, false, "commit", "seed", LocalDateTime.now(), LocalDateTime.now());
         when(holdemService.start(anyLong(), anyInt(), anyString())).thenReturn(hdPlaying);
-        when(holdemService.check(2001L, 601L)).thenReturn(hdSettled);
+        when(holdemService.check(anyLong(), anyLong())).thenReturn(hdSettled);
         when(holdemService.bet(anyLong(), anyLong(), anyInt())).thenReturn(hdSettled);
 
         AiPlayerSimulator simulator = new AiPlayerSimulator(
@@ -251,6 +262,7 @@ class AiPlayerSimulatorTest {
         AiPlayerSimulator.BurstResult result = simulator.runBurst();
 
         assertThat(result.executedActions()).isEqualTo(6);
+        assertThat(simulator.botActivitiesSnapshot()).hasSize(6);
         assertThat(result.byGame()).containsOnlyKeys(
                 GameCodes.SLOT, GameCodes.ROULETTE, GameCodes.LOTTERY,
                 GameCodes.BLACKJACK, GameCodes.BACCARAT, GameCodes.HOLDEM);

@@ -5,6 +5,9 @@ import { scene, scenes, voices, speak } from '../ambience'
 import wabiLogo from '../assets/wabi.png'
 
 import type { DdzzGameMode } from '../verifyDeal'
+import type { TableView } from '../game'
+
+const practiceLabels = { EASY: '简单练习', NORMAL: '普通练习', HARD: '困难练习' }
 
 const settings = ref<HTMLDialogElement>()
 const localVoice = ref(false)
@@ -17,6 +20,7 @@ defineProps<{
   connected: boolean
   coin: number
   practice: boolean
+  botLevel?: TableView['botLevel']
   gameMode?: DdzzGameMode
   phase: string
   resultHidden: boolean
@@ -67,7 +71,7 @@ const emit = defineEmits<{
       </span>
 
       <WzCoinBadge :value="coin" compact />
-      <span v-if="practice" class="field-chip practice">练习桌<span>不消耗蛙币</span></span>
+      <span v-if="practice" class="field-chip practice">{{ botLevel ? practiceLabels[botLevel] : '练习桌' }}<span>不消耗蛙币</span></span>
 
       <button
         v-if="phase === 'SETTLE' && resultHidden"

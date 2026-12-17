@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, type AiBotsStatus } from '../api'
+import { api, type AiBotsStatus, type AiBurstResult } from '../api'
 import { useAuthStore } from '../stores/auth'
 import { useUiStore } from '../stores/ui'
-import { formatNumber } from '../utils/format'
+import { formatNumber, formatTime } from '../utils/format'
+import KpiStrip, { type KpiItem } from '../components/ui/KpiStrip.vue'
 
 const auth = useAuthStore()
 const ui = useUiStore()
@@ -22,6 +23,15 @@ const GAME_LABELS: Record<string, string> = {
 }
 
 const ALL_GAMES = Object.keys(GAME_LABELS)
+const SKIP_LABELS: Record<string, string> = {
+  UNAVAILABLE: '游戏未开放',
+  NO_PLAYER: '暂无可用玩家',
+  NOT_READY: '当前未开放下注',
+  LIMIT: '已达本期限额',
+  NO_FUNDS: '可用余额不足',
+  REJECTED: '操作未通过游戏规则校验',
+  ERROR: '执行异常'
+}
 
 const STYLE_LABELS: Record<string, string> = {
   CONSERVATIVE: '稳健',
@@ -33,6 +43,8 @@ const status = ref<AiBotsStatus | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const bursting = ref(false)
+const rebalancing = ref(false)
+const lastBurst = ref<AiBurstResult | null>(null)
 const adding = ref(false)
 const onlyOnline = ref(false)
 
@@ -51,6 +63,51 @@ const newBot = reactive({
 })
 
 const canManage = computed(() => can('system:config'))
+const running = computed(() => status.value?.config.enabled && status.value.config.targetOnline > 0
+  && status.value.config.enabledGames.length > 0)
+const kpis = computed<KpiItem[]>(() => {
+  const data = status.value
+  if (!data) return []
+  const auto = running.value && data.schedulerEnabled !== false
+  return [
+    {
+      label: '运行状态',
+      value: !running.value ? '已暂停' : auto ? '运行中' : '仅手动',
+      tone: auto ? 'win' : 'muted',
+      sub: running.value && data.config.disguiseTables ? '牌桌伪装真人已开启' : '牌桌显示机器人标识'
+    },
+    {
+      label: '当前在线 AI',
+      value: formatNumber(data.onlineBots),
+      tone: 'gold',
+      sub: `目标在线 ${data.config.targetOnline} 人`
+    },
+    {
+      label: 'AI 玩家池',
+      value: `${formatNumber(data.activeBots)} / ${formatNumber(data.totalBots)}`,
+      sub: '已启用 / 总计账号'
+    },
+    {
+      label: '本次启动已模拟',
+      value: formatNumber(data.totalSimulatedRounds),
+      sub: `待续局 ${data.pendingHands ?? 0}`
+    }
+  ]
+})
+const dirty = computed(() => {
+  const saved = status.value?.config
+  return !!saved && (form.enabled !== saved.enabled || form.disguiseTables !== saved.disguiseTables
+    || form.activityLevel !== saved.activityLevel || form.targetOnline !== saved.targetOnline
+    || ALL_GAMES.some(game => saved.enabledGames.includes(game) !== form.enabledGames.includes(game)))
+})
+const burstMessage = computed(() => {
+  switch (lastBurst.value?.status) {
+    case 'BUSY': return '已有模拟任务在运行，请稍后再试'
+    case 'PAUSED': return '模拟已暂停'
+    case 'TABLES_ONLY': return '多人牌桌在有玩家等待时自动补位'
+    default: return `本轮已执行 ${lastBurst.value?.executedActions ?? 0} 次`
+  }
+})
 
 const filteredBots = computed(() => {
   if (!status.value) return []
@@ -66,11 +123,12 @@ function syncForm(data: AiBotsStatus) {
 }
 
 async function loadStatus() {
+  if (loading.value || saving.value) return
   loading.value = true
   try {
     const data = await api<AiBotsStatus>('/api/admin/bots/status')
+    if (!dirty.value) syncForm(data)
     status.value = data
-    syncForm(data)
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   } finally {
@@ -111,6 +169,7 @@ async function saveConfig() {
     })
     status.value = data
     syncForm(data)
+    lastBurst.value = null
     notify('AI 模拟玩家配置已保存并立即生效')
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
@@ -120,13 +179,10 @@ async function saveConfig() {
 }
 
 async function runBurst() {
+  if (bursting.value) return
   bursting.value = true
   try {
-    const res = await api<{ executedActions: number; byGame: Record<string, number> }>(
-      '/api/admin/bots/burst',
-      { method: 'POST' }
-    )
-    notify(`已触发一轮模拟：共执行 ${res.executedActions} 局操作`)
+    lastBurst.value = await api<AiBurstResult>('/api/admin/bots/burst', { method: 'POST' })
     await loadStatus()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
@@ -136,6 +192,8 @@ async function runBurst() {
 }
 
 async function rebalance() {
+  if (rebalancing.value) return
+  rebalancing.value = true
   try {
     const res = await api<{ toppedUp: number; onlineBots: number }>(
       '/api/admin/bots/rebalance',
@@ -145,6 +203,8 @@ async function rebalance() {
     await loadStatus()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
+  } finally {
+    rebalancing.value = false
   }
 }
 
@@ -184,32 +244,12 @@ async function toggleBotActive(userId: string, nextActive: boolean) {
 }
 
 onMounted(loadStatus)
+defineExpose({ reload: loadStatus })
 </script>
 
 <template>
   <div class="tab-stack">
-    <div v-if="status" class="kpis">
-      <article class="kpi" :class="{ win: status.config.enabled }">
-        <span>运行状态</span>
-        <strong>{{ status.config.enabled ? '运行中' : '已暂停' }}</strong>
-        <small>{{ status.config.disguiseTables ? '牌桌伪装真人已开启' : '牌桌显示机器人标识' }}</small>
-      </article>
-      <article class="kpi gold">
-        <span>当前在线 AI</span>
-        <strong>{{ formatNumber(status.onlineBots) }}</strong>
-        <small>目标在线 {{ status.config.targetOnline }} 人</small>
-      </article>
-      <article class="kpi">
-        <span>AI 玩家池</span>
-        <strong>{{ formatNumber(status.activeBots) }} / {{ formatNumber(status.totalBots) }}</strong>
-        <small>已启用 / 总计账号</small>
-      </article>
-      <article class="kpi">
-        <span>本次启动已模拟</span>
-        <strong>{{ formatNumber(status.totalSimulatedRounds) }}</strong>
-        <small>含老虎机、轮盘、双色球、21点等</small>
-      </article>
-    </div>
+    <KpiStrip v-if="status || loading" :items="kpis" :loading="loading && !status" />
 
     <section class="card">
       <header class="card-head">
@@ -220,14 +260,22 @@ onMounted(loadStatus)
             v-if="canManage"
             type="button"
             class="btn mini"
-            :disabled="bursting || !form.enabled"
+            :disabled="bursting || rebalancing || saving || !running"
             @click="runBurst"
           >
             {{ bursting ? '模拟中…' : '立即模拟一轮' }}
           </button>
-          <button v-if="canManage" type="button" class="btn mini" @click="rebalance">重排在线 & 补币</button>
+          <button v-if="canManage" type="button" class="btn mini" :disabled="bursting || rebalancing || saving" @click="rebalance">重排在线 & 补币</button>
         </div>
       </header>
+
+      <div v-if="lastBurst" class="burst-result" role="status">
+        <strong>{{ burstMessage }}</strong>
+        <span v-for="(count, code) in lastBurst.byGame" :key="code">{{ GAME_LABELS[code] ?? code }} × {{ count }}</span>
+        <span v-for="(reason, code) in lastBurst.skippedByGame" :key="code" class="skipped">
+          {{ GAME_LABELS[code] ?? code }} · {{ SKIP_LABELS[reason] ?? reason }}
+        </span>
+      </div>
 
       <div class="config-grid">
         <label class="switch-row">
@@ -253,7 +301,7 @@ onMounted(loadStatus)
               v-model.number="form.targetOnline"
               type="range"
               min="0"
-              max="32"
+              max="64"
               step="1"
               :disabled="!canManage"
             />
@@ -277,23 +325,27 @@ onMounted(loadStatus)
               :key="code"
               type="button"
               class="game-chip"
+              :aria-pressed="form.enabledGames.includes(code)"
               :class="{ on: form.enabledGames.includes(code) }"
               :disabled="!canManage"
               @click="toggleGame(code)"
             >
               <strong>{{ GAME_LABELS[code] }}</strong>
               <small v-if="status">
-                在线 {{ status.onlineByGame[code] ?? 0 }} · 已模拟 {{ status.roundsByGame[code] ?? 0 }}
+                在线 {{ status.onlineByGame[code] ?? 0 }} ·
+                <template v-if="code === 'ddzz' || code === 'mahjong'">牌桌补位</template>
+                <template v-else>已模拟 {{ status.roundsByGame[code] ?? 0 }}</template>
               </small>
             </button>
           </div>
         </div>
 
         <div v-if="canManage" class="save-bar">
-          <button type="button" class="btn primary" :disabled="saving" @click="saveConfig">
+          <button type="button" class="btn primary" :disabled="saving || loading || bursting || rebalancing" @click="saveConfig">
             {{ saving ? '保存中…' : '保存配置' }}
           </button>
-          <span v-if="status?.config.updatedBy" class="tip">
+          <span v-if="dirty" class="tip">有未保存的更改，模拟仍使用已保存的配置</span>
+          <span v-else-if="status?.config.updatedBy" class="tip">
             最近更新：{{ status.config.updatedBy }}
           </span>
         </div>
@@ -327,6 +379,7 @@ onMounted(loadStatus)
           :key="code"
           type="button"
           class="mini-chip"
+          :aria-pressed="newBot.preferredGames.includes(code)"
           :class="{ on: newBot.preferredGames.includes(code) }"
           @click="toggleNewBotGame(code)"
         >
@@ -351,9 +404,10 @@ onMounted(loadStatus)
               <th>昵称</th>
               <th>状态</th>
               <th>当前游戏</th>
-              <th>下注风格</th>
+              <th>对局风格</th>
               <th>虚拟蛙币</th>
               <th>已模拟局数</th>
+              <th>最近完成</th>
               <th>偏好游戏</th>
               <th v-if="canManage">操作</th>
             </tr>
@@ -369,10 +423,17 @@ onMounted(loadStatus)
                   {{ bot.online ? '在线' : bot.active ? '休息中' : '已停用' }}
                 </span>
               </td>
-              <td>{{ bot.currentGame ? GAME_LABELS[bot.currentGame] ?? bot.currentGame : '—' }}</td>
+              <td>
+                {{ bot.currentGame ? GAME_LABELS[bot.currentGame] ?? bot.currentGame : '—' }}
+                <small v-if="bot.pendingGame" class="sub-id">{{ GAME_LABELS[bot.pendingGame] ?? bot.pendingGame }} · 待续局</small>
+              </td>
               <td>{{ STYLE_LABELS[bot.style] ?? bot.style }}</td>
               <td class="tabular">{{ formatNumber(bot.coin) }}</td>
               <td class="tabular">{{ formatNumber(bot.roundsPlayed) }}</td>
+              <td>
+                {{ bot.lastGame ? GAME_LABELS[bot.lastGame] ?? bot.lastGame : '—' }}
+                <small v-if="bot.lastActionAt" class="sub-id tabular">{{ formatTime(bot.lastActionAt) }}</small>
+              </td>
               <td class="pref-cell">
                 {{ bot.preferredGames.map((g) => GAME_LABELS[g] ?? g).join('、') }}
               </td>
@@ -412,6 +473,21 @@ onMounted(loadStatus)
   flex-direction: column;
   gap: 14px;
 }
+
+.burst-result {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent-gold, #d4af37);
+  background: rgba(212, 175, 55, .06);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.burst-result .skipped { color: var(--text-secondary); }
 
 .switch-row {
   display: flex;
@@ -506,11 +582,15 @@ onMounted(loadStatus)
   display: block;
   margin-top: 4px;
   font-size: 11.5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
+
+.game-chip.on small { color: var(--text-secondary); }
+.switch-row input, .inline-check input, .field-row input { accent-color: var(--accent-gold); }
 
 .save-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }

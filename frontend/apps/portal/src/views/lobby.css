@@ -584,6 +584,49 @@
   color: #fff0cf;
 }
 
+.practice-entry {
+  display: inline-flex;
+}
+
+.practice-entry .btn {
+  padding-inline: 16px 13px;
+  border-radius: 9px 0 0 9px;
+  border-right: 0;
+}
+
+.practice-level {
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  color: var(--gold-hi);
+}
+
+.practice-level select {
+  appearance: none;
+  padding: 0 26px 0 12px;
+  border-radius: 0 9px 9px 0;
+  border: 1px solid #ffde9f96;
+  border-left-color: #ffde9f4d;
+  background: #052324e6;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.practice-level select:disabled { opacity: .6; cursor: not-allowed; }
+.practice-level select:hover:not(:disabled) { background: #15453c; }
+.practice-level select:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 2px; }
+.practice-level option { background: #0b2324; color: var(--text); }
+.practice-level svg {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
 .slide__meta b {
   color: var(--gold-hi);
   font-weight: 700;
@@ -2073,6 +2116,9 @@
   .hero-mode__btn { height: 24px; padding: 0 10px; font-size: 11.5px; }
   .slide__cta { gap: 8px; margin-top: 12px; }
   .btn--lg { height: 38px; font-size: 14px; padding: 0 16px; }
+  .practice-entry .btn { padding-inline: 11px; }
+  .practice-level select { padding-inline: 9px 22px; font-size: 13px; }
+  .practice-level svg { right: 5px; }
   .pill { font-size: 11px; gap: 8px; letter-spacing: .18em; }
   .pill::before, .pill::after { width: 20px; }
   .hero__tabs {
@@ -2141,6 +2187,8 @@
 }
 
 @media (max-width: 365px) {
+  .slide--ddzz .slide__cta .btn { padding-inline: 10px; }
+  .practice-entry .btn svg { display: none; }
   .quick__create { padding: 0 7px; gap: 3px; }
   .quick__create small { padding-left: 5px; margin-left: 0; font-size: 11px; }
   .quick h3 { font-size: 14px; gap: 4px; }
@@ -2188,6 +2236,8 @@
   :lang(en) .slide h1 { font-size: clamp(21px, 6vw, 30px); }
   :lang(en) .slide p { max-width: 190px; font-size: 12px; }
   :lang(en) .slide__cta .btn { padding-inline: 9px; font-size: 12px; }
+  :lang(en) .practice-level select { font-size: 12px; padding-inline: 7px 20px; }
+  :lang(en) .slide--ddzz .slide__cta .btn svg { display: none; }
   :lang(en) .section__head h2 { font-size: 16px; letter-spacing: normal; gap: 4px; }
   :lang(en) .mobile-search { width: 44%; }
   :lang(en) .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
@@ -2197,7 +2247,10 @@
   :lang(en) .profile .btn { font-size: 11px; }
 }
 @media (max-width: 365px) {
-  :lang(en) .slide__cta svg, :lang(en) .section__head h2 small { display: none; }
+  :lang(en) .slide__cta .btn svg, :lang(en) .section__head h2 small { display: none; }
+  :lang(en) .slide--ddzz .slide__cta { gap: 5px; }
+  :lang(en) .slide--ddzz .slide__cta .btn { padding-inline: 5px; }
+  :lang(en) .practice-level select { padding-inline: 5px 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

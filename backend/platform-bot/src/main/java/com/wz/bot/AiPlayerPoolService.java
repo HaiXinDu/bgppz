@@ -3,6 +3,7 @@ package com.wz.bot;
 import com.wz.auth.repo.UserRepository;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.bot.BotPersonaProvider;
+import com.wz.common.bot.BotStyle;
 import com.wz.common.exception.BizException;
 import com.wz.score.CoinLedger;
 import com.wz.score.game.GameCodes;
@@ -20,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -42,7 +44,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AiPlayerPoolService implements BotPersonaProvider {
 
     private static final Logger log = LoggerFactory.getLogger(AiPlayerPoolService.class);
-    private static final Set<String> VALID_STYLES = Set.of("CONSERVATIVE", "NORMAL", "BOLD");
 
     private record SeedPersona(String username, String nickname, String style, List<String> preferredGames) {
     }
@@ -99,6 +100,10 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     private final AtomicBoolean initialized = new AtomicBoolean(false);
     private final Map<Long, BotAccount> roster = new ConcurrentHashMap<>();
     private final Map<Long, OnlineAssignment> onlineAssignments = new ConcurrentHashMap<>();
+    // 未结束的多步对局与轮转顺序都由玩家池的同步方法维护。
+    private final Map<Long, Set<String>> pendingHands = new HashMap<>();
+    private final Map<Long, Long> lastPicked = new HashMap<>();
+    private long pickSequence;
     private final Map<Long, LocalDate> exhaustedOnDate = new ConcurrentHashMap<>();
 
     @Autowired
@@ -192,7 +197,7 @@ public class AiPlayerPoolService implements BotPersonaProvider {
                 continue;
             }
             ProfileRow profile = profiles.get(user.id());
-            String style = profile == null ? "NORMAL" : normalizeStyle(profile.style());
+            String style = BotStyle.parse(profile == null ? null : profile.style()).name();
             List<String> preferred = profile == null
                     ? AiPlayerConfig.ALL_GAMES
                     : new ArrayList<>(AiPlayerConfig.parseGames(profile.preferredGames()));
@@ -205,77 +210,113 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         }
         roster.clear();
         roster.putAll(loaded);
-        onlineAssignments.keySet().retainAll(loaded.keySet());
+        onlineAssignments.keySet().removeIf(id -> !loaded.containsKey(id) || !loaded.get(id).active());
+        // 启动时只恢复未完局的账号与游戏，实际操作仍由对应游戏服务校验。
+        pendingHands.clear();
+        jdbcTemplate.query("""
+                SELECT b.user_id, 'blackjack' AS game_code FROM ai_bot_profile b
+                  JOIN blackjack_hand h ON h.user_id = b.user_id AND h.status = 'PLAYING'
+                UNION ALL
+                SELECT b.user_id, 'holdem' AS game_code FROM ai_bot_profile b
+                  JOIN holdem_hand h ON h.user_id = b.user_id AND h.status = 'PLAYING'
+                """, rs -> {
+            long userId = rs.getLong("user_id");
+            if (loaded.containsKey(userId)) {
+                trackHand(userId, rs.getString("game_code"), true);
+            }
+        });
+        lastPicked.keySet().retainAll(loaded.keySet());
     }
 
-    /**
-     * 同步当前在线队列：围绕 targetOnline 自然波动，并定时让在线 AI 换游戏或短暂下线休息；
-     * 自动过滤掉当日专用钱包额度已耗尽且余额不足的 AI 账号。
-     */
+    /** 保留未结算牌局和轮换期内的座位，人数允许时覆盖每个已开放游戏。 */
     public synchronized void syncOnlineRoster(AiPlayerConfig config) {
-        ensureInitialized();
+        syncOnlineRoster(config, System.currentTimeMillis());
+    }
+
+    synchronized void syncOnlineRoster(AiPlayerConfig config, long nowMs) {
         if (!config.enabled() || config.enabledGames().isEmpty() || config.targetOnline() <= 0) {
             onlineAssignments.clear();
             return;
         }
-        long nowMs = System.currentTimeMillis();
-        Set<String> enabledGames = config.enabledGames();
+        ensureInitialized();
+        Set<String> games = config.enabledGames();
         LocalDate today = LocalDate.now();
-
-        List<Long> toRemove = new ArrayList<>();
-        for (Map.Entry<Long, OnlineAssignment> entry : onlineAssignments.entrySet()) {
-            BotAccount bot = roster.get(entry.getKey());
-            OnlineAssignment current = entry.getValue();
-            if (bot == null || !bot.active() || isExhaustedToday(bot.userId(), today)
-                    || !enabledGames.contains(current.gameCode())) {
-                toRemove.add(entry.getKey());
-                continue;
-            }
-            if (nowMs >= current.nextRotateAtMs()) {
-                if (ThreadLocalRandom.current().nextInt(100) < 35) {
-                    toRemove.add(entry.getKey());
-                } else {
-                    String nextGame = pickGameForBot(bot, enabledGames);
-                    onlineAssignments.put(bot.userId(), new OnlineAssignment(
-                            bot.userId(), nextGame, current.onlineSinceMs(), nextRotateAt(nowMs)));
-                }
+        List<BotAccount> eligible = new ArrayList<>();
+        for (BotAccount bot : roster.values()) {
+            Set<String> pending = pendingHands.get(bot.userId());
+            if (bot.active() && !isExhaustedToday(bot.userId(), today)
+                    && (pending == null || !Collections.disjoint(games, pending))) {
+                eligible.add(bot);
             }
         }
-        toRemove.forEach(onlineAssignments::remove);
-
-        List<BotAccount> activeBots = roster.values().stream()
-                .filter(BotAccount::active)
-                .filter(bot -> !isExhaustedToday(bot.userId(), today))
-                .toList();
-        int maxPossible = activeBots.size();
-        int desired = Math.min(config.targetOnline(), maxPossible);
-        if (desired >= 4 && !onlineAssignments.isEmpty()) {
-            int jitter = ThreadLocalRandom.current().nextInt(-1, 2);
-            desired = Math.max(1, Math.min(maxPossible, desired + jitter));
-        }
-
-        while (onlineAssignments.size() > desired) {
-            List<Long> ids = new ArrayList<>(onlineAssignments.keySet());
-            onlineAssignments.remove(ids.get(ThreadLocalRandom.current().nextInt(ids.size())));
-        }
-
-        if (onlineAssignments.size() < desired) {
-            List<BotAccount> offline = new ArrayList<>();
-            for (BotAccount bot : activeBots) {
-                if (!onlineAssignments.containsKey(bot.userId())) {
-                    offline.add(bot);
-                }
+        Collections.shuffle(eligible);
+        eligible.sort(Comparator.comparingInt(bot -> {
+            OnlineAssignment previous = onlineAssignments.get(bot.userId());
+            if (pendingHands.containsKey(bot.userId())) {
+                // 缩减在线目标时不要在不同未完局之间每轮随机切换。
+                return previous != null && games.contains(previous.gameCode()) ? 0 : 1;
             }
-            Collections.shuffle(offline);
-            for (BotAccount bot : offline) {
-                if (onlineAssignments.size() >= desired) {
-                    break;
-                }
-                String game = pickGameForBot(bot, enabledGames);
-                onlineAssignments.put(bot.userId(), new OnlineAssignment(
-                        bot.userId(), game, nowMs, nextRotateAt(nowMs)));
+            return previous != null && previous.nextRotateAtMs() > nowMs && games.contains(previous.gameCode())
+                    ? 2 : 3;
+        }));
+
+        int desired = Math.min(config.targetOnline(), eligible.size());
+        Map<String, Integer> loads = new HashMap<>();
+        Map<Long, OnlineAssignment> next = new LinkedHashMap<>();
+        for (int i = 0; i < desired; i++) {
+            BotAccount bot = eligible.get(i);
+            OnlineAssignment previous = onlineAssignments.get(bot.userId());
+            String game = pendingGame(bot.userId(), games);
+            boolean mustCover = games.size() - loads.size() >= desired - i;
+            if (game == null && previous != null && games.contains(previous.gameCode())
+                    && nowMs < previous.nextRotateAtMs() && (!mustCover || !loads.containsKey(previous.gameCode()))) {
+                game = previous.gameCode();
+            }
+            if (game == null) {
+                game = pickGameForBot(bot, games, loads);
+            }
+            OnlineAssignment assignment = previous != null && game.equals(previous.gameCode())
+                    && nowMs < previous.nextRotateAtMs() ? previous
+                    : new OnlineAssignment(bot.userId(), game, nowMs, nextRotateAt(nowMs));
+            next.put(bot.userId(), assignment);
+            loads.merge(game, 1, Integer::sum);
+        }
+        onlineAssignments.keySet().retainAll(next.keySet());
+        onlineAssignments.putAll(next);
+    }
+
+    synchronized void trackHand(long userId, String gameCode, boolean playing) {
+        if (playing) {
+            pendingHands.computeIfAbsent(userId, id -> new LinkedHashSet<>()).add(gameCode);
+        } else {
+            Set<String> games = pendingHands.get(userId);
+            if (games != null && games.remove(gameCode) && games.isEmpty()) {
+                pendingHands.remove(userId);
             }
         }
+    }
+
+    // 旧版可能让同一账号同时留下两种未完局，优先完成已分配且仍开放的那一局。
+    private String pendingGame(long userId, Set<String> allowed) {
+        Set<String> pending = pendingHands.get(userId);
+        if (pending == null) {
+            return null;
+        }
+        OnlineAssignment current = onlineAssignments.get(userId);
+        if (current != null && allowed.contains(current.gameCode()) && pending.contains(current.gameCode())) {
+            return current.gameCode();
+        }
+        return pending.stream().filter(allowed::contains).findFirst().orElse(null);
+    }
+
+    public synchronized Map<Long, String> pendingHandsSnapshot() {
+        Map<Long, String> snapshot = new LinkedHashMap<>();
+        pendingHands.forEach((id, games) -> snapshot.put(id, pendingGame(id, games)));
+        return Map.copyOf(snapshot);
+    }
+
+    synchronized int pendingHandCount() {
+        return pendingHands.values().stream().mapToInt(Set::size).sum();
     }
 
     public List<BotAccount> allBots() {
@@ -285,18 +326,20 @@ public class AiPlayerPoolService implements BotPersonaProvider {
                 .toList();
     }
 
-    public Map<Long, OnlineAssignment> onlineSnapshot() {
+    public synchronized Map<Long, OnlineAssignment> onlineSnapshot() {
         return new LinkedHashMap<>(onlineAssignments);
     }
 
-    public List<BotAccount> onlineBotsForGame(String gameCode) {
+    public synchronized List<BotAccount> onlineBotsForGame(String gameCode) {
         ensureInitialized();
         LocalDate today = LocalDate.now();
         List<BotAccount> list = new ArrayList<>();
         for (OnlineAssignment assignment : onlineAssignments.values()) {
             if (gameCode.equals(assignment.gameCode())) {
                 BotAccount bot = roster.get(assignment.userId());
-                if (bot != null && bot.active() && !isExhaustedToday(bot.userId(), today)) {
+                Set<String> pending = pendingHands.get(assignment.userId());
+                if (bot != null && bot.active() && !isExhaustedToday(bot.userId(), today)
+                        && (pending == null || pending.contains(gameCode))) {
                     list.add(bot);
                 }
             }
@@ -304,22 +347,19 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         return list;
     }
 
-    public Optional<BotAccount> pickOnlineBot(String gameCode) {
-        LocalDate today = LocalDate.now();
-        List<BotAccount> candidates = onlineBotsForGame(gameCode);
-        if (candidates.isEmpty()) {
-            for (OnlineAssignment assignment : onlineAssignments.values()) {
-                BotAccount bot = roster.get(assignment.userId());
-                if (bot != null && bot.active() && !isExhaustedToday(bot.userId(), today)
-                        && bot.preferredGames().contains(gameCode)) {
-                    candidates.add(bot);
-                }
-            }
-        }
-        if (candidates.isEmpty()) {
-            return Optional.empty();
-        }
-        return Optional.of(candidates.get(ThreadLocalRandom.current().nextInt(candidates.size())));
+    /** 只选择当前游戏的在线玩家，续局优先，同组内轮流出手。 */
+    public synchronized Optional<BotAccount> pickOnlineBot(String gameCode) {
+        return pickOnlineBot(gameCode, Set.of());
+    }
+
+    synchronized Optional<BotAccount> pickOnlineBot(String gameCode, Set<Long> excluded) {
+        Optional<BotAccount> picked = onlineBotsForGame(gameCode).stream()
+                .filter(bot -> !excluded.contains(bot.userId()))
+                .min(Comparator.comparing((BotAccount bot) -> !pendingHands.containsKey(bot.userId()))
+                        .thenComparingLong(bot -> lastPicked.getOrDefault(bot.userId(), 0L))
+                        .thenComparingLong(BotAccount::userId));
+        picked.ifPresent(bot -> lastPicked.put(bot.userId(), ++pickSequence));
+        return picked;
     }
 
     /**
@@ -341,45 +381,43 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     public synchronized Optional<BotAccount> switchExhaustedAccount(long exhaustedUserId,
                                                                     String gameCode,
                                                                     int minNeeded) {
+        return switchExhaustedAccount(exhaustedUserId, gameCode, minNeeded, Set.of());
+    }
+
+    synchronized Optional<BotAccount> switchExhaustedAccount(long exhaustedUserId, String gameCode,
+                                                            int minNeeded, Set<Long> excluded) {
         ensureInitialized();
         LocalDate today = LocalDate.now();
+        OnlineAssignment original = onlineAssignments.get(exhaustedUserId);
+        if (original == null || !gameCode.equals(original.gameCode()) || pendingHands.containsKey(exhaustedUserId)) {
+            return Optional.empty();
+        }
         exhaustedOnDate.put(exhaustedUserId, today);
         onlineAssignments.remove(exhaustedUserId);
 
-        List<BotAccount> preferred = new ArrayList<>();
-        List<BotAccount> fallback = new ArrayList<>();
+        List<BotAccount> replacements = new ArrayList<>();
         for (BotAccount bot : roster.values()) {
-            if (!bot.active() || bot.userId() == exhaustedUserId || isExhaustedToday(bot.userId(), today)) {
+            if (!bot.active() || excluded.contains(bot.userId()) || pendingHands.containsKey(bot.userId())
+                    || isExhaustedToday(bot.userId(), today)) {
                 continue;
             }
-            if (!walletManager.canPlay(bot.userId(), minNeeded)) {
-                exhaustedOnDate.put(bot.userId(), today);
-                onlineAssignments.remove(bot.userId());
-                continue;
-            }
-            if (bot.preferredGames().contains(gameCode)) {
-                preferred.add(bot);
-            } else {
-                fallback.add(bot);
+            // 不调走其他游戏的在线玩家，也不因一次大额请求把其他玩家整天标为耗尽。
+            OnlineAssignment assignment = onlineAssignments.get(bot.userId());
+            if (assignment == null || gameCode.equals(assignment.gameCode())) {
+                replacements.add(bot);
             }
         }
-
-        List<BotAccount> pool = !preferred.isEmpty() ? preferred : fallback;
-        if (pool.isEmpty()) {
-            return Optional.empty();
-        }
-        Collections.shuffle(pool);
-        for (BotAccount candidate : pool) {
+        Collections.shuffle(replacements);
+        replacements.sort(Comparator.comparing((BotAccount bot) -> onlineAssignments.containsKey(bot.userId()))
+                .thenComparing(bot -> !bot.preferredGames().contains(gameCode)));
+        for (BotAccount candidate : replacements) {
             if (walletManager.tryEnsureFunds(candidate.userId(), minNeeded).isPresent()) {
                 long nowMs = System.currentTimeMillis();
-                onlineAssignments.put(candidate.userId(), new OnlineAssignment(
+                onlineAssignments.putIfAbsent(candidate.userId(), new OnlineAssignment(
                         candidate.userId(), gameCode, nowMs, nextRotateAt(nowMs)));
-                log.debug("AI 账号 {} 余额与额度耗尽，已自动切换至 {} 参与 {}",
-                        exhaustedUserId, candidate.nickname(), gameCode);
+                lastPicked.put(candidate.userId(), ++pickSequence);
                 return Optional.of(candidate);
             }
-            exhaustedOnDate.put(candidate.userId(), today);
-            onlineAssignments.remove(candidate.userId());
         }
         return Optional.empty();
     }
@@ -387,34 +425,31 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     @Override
     public boolean isTableDisguiseEnabled(String gameCode) {
         AiPlayerConfig config = configRepository.get();
-        return config.enabled() && config.disguiseTables() && config.isGameEnabled(gameCode);
+        return config.targetOnline() > 0 && config.disguiseTables() && config.isGameEnabled(gameCode);
     }
 
     @Override
-    public Optional<Persona> pickForTable(String gameCode, Collection<String> excludedNicknames) {
-        ensureInitialized();
-        Set<String> excluded = excludedNicknames == null ? Set.of() : new HashSet<>(excludedNicknames);
-
-        List<BotAccount> preferred = new ArrayList<>();
-        List<BotAccount> fallback = new ArrayList<>();
-        for (BotAccount bot : roster.values()) {
-            if (!bot.active() || excluded.contains(bot.nickname())) {
-                continue;
-            }
-            OnlineAssignment assignment = onlineAssignments.get(bot.userId());
-            if ((assignment != null && gameCode.equals(assignment.gameCode()))
-                    || bot.preferredGames().contains(gameCode)) {
-                preferred.add(bot);
-            } else {
-                fallback.add(bot);
-            }
-        }
-        List<BotAccount> pool = !preferred.isEmpty() ? preferred : fallback;
-        if (pool.isEmpty()) {
+    public synchronized Optional<Persona> pickForTable(String gameCode, Collection<String> excludedNicknames) {
+        if (!isTableDisguiseEnabled(gameCode)) {
             return Optional.empty();
         }
-        BotAccount chosen = pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
-        return Optional.of(new Persona(chosen.userId(), chosen.nickname(), chosen.style()));
+        ensureInitialized();
+        Set<String> excluded = excludedNicknames == null ? Set.of() : new HashSet<>(excludedNicknames);
+        LocalDate today = LocalDate.now();
+        List<BotAccount> candidates = new ArrayList<>();
+        for (BotAccount bot : roster.values()) {
+            OnlineAssignment assignment = onlineAssignments.get(bot.userId());
+            if (bot.active() && !excluded.contains(bot.nickname()) && !pendingHands.containsKey(bot.userId())
+                    && !isExhaustedToday(bot.userId(), today)
+                    && (assignment == null || gameCode.equals(assignment.gameCode()))) {
+                candidates.add(bot);
+            }
+        }
+        Collections.shuffle(candidates);
+        return candidates.stream()
+                .min(Comparator.comparing((BotAccount bot) -> !onlineAssignments.containsKey(bot.userId()))
+                        .thenComparing(bot -> !bot.preferredGames().contains(gameCode)))
+                .map(bot -> new Persona(bot.userId(), bot.nickname(), bot.style()));
     }
 
     public synchronized BotAccount addCustomBot(String nickname, String style, List<String> preferredGames) {
@@ -423,7 +458,7 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         if (safeName.isEmpty() || safeName.length() > 24) {
             throw new BizException(ErrorCode.BAD_REQUEST, "AI 玩家昵称需为 1~24 个字符");
         }
-        String normalizedStyle = normalizeStyle(style);
+        String normalizedStyle = BotStyle.parse(style).name();
         Set<String> games = preferredGames == null || preferredGames.isEmpty()
                 ? new LinkedHashSet<>(AiPlayerConfig.ALL_GAMES)
                 : AiPlayerConfig.parseGames(String.join(",", preferredGames));
@@ -468,7 +503,6 @@ public class AiPlayerPoolService implements BotPersonaProvider {
     public synchronized int rebalanceAndTopup(AiPlayerConfig config) {
         ensureInitialized();
         onlineAssignments.clear();
-        syncOnlineRoster(config);
         int toppedUp = 0;
         for (BotAccount bot : roster.values()) {
             if (!bot.active()) {
@@ -476,10 +510,12 @@ public class AiPlayerPoolService implements BotPersonaProvider {
             }
             if (coinLedger.balanceOf(bot.userId()) < properties.getMinBotBalance()) {
                 if (walletManager.tryEnsureFunds(bot.userId(), properties.getMinBotBalance()).isPresent()) {
+                    exhaustedOnDate.remove(bot.userId());
                     toppedUp++;
                 }
             }
         }
+        syncOnlineRoster(config);
         return toppedUp;
     }
 
@@ -495,11 +531,11 @@ public class AiPlayerPoolService implements BotPersonaProvider {
         return true;
     }
 
-    private String pickGameForBot(BotAccount bot, Set<String> enabledGames) {
-        List<String> matching = bot.preferredGames().stream()
-                .filter(enabledGames::contains)
-                .toList();
-        List<String> pool = matching.isEmpty() ? List.copyOf(enabledGames) : matching;
+    private String pickGameForBot(BotAccount bot, Set<String> games, Map<String, Integer> loads) {
+        int min = games.stream().mapToInt(game -> loads.getOrDefault(game, 0)).min().orElseThrow();
+        List<String> leastBusy = games.stream().filter(game -> loads.getOrDefault(game, 0) == min).toList();
+        List<String> preferred = leastBusy.stream().filter(bot.preferredGames()::contains).toList();
+        List<String> pool = preferred.isEmpty() ? leastBusy : preferred;
         return pool.get(ThreadLocalRandom.current().nextInt(pool.size()));
     }
 
@@ -514,14 +550,6 @@ public class AiPlayerPoolService implements BotPersonaProvider {
             case "CONSERVATIVE" -> rng.nextInt(1400, 3200);
             default -> rng.nextInt(2200, 5000);
         };
-    }
-
-    private static String normalizeStyle(String style) {
-        if (style == null) {
-            return "NORMAL";
-        }
-        String upper = style.trim().toUpperCase();
-        return VALID_STYLES.contains(upper) ? upper : "NORMAL";
     }
 
     private record ProfileRow(String style, String preferredGames, boolean active) {

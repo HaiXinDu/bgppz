@@ -167,14 +167,24 @@ final class TableHandEngine {
         }
         List<Play> candidates = new ArrayList<>();
         if (state.lastPlay() == null) {
-            SplitResult split = HandSplitter.split(state.handOf(seatNo));
+            SplitResult split = HandSplitter.splitForPlay(state.handOf(seatNo));
             candidates.addAll(split.plays());
             candidates.sort(Comparator
                     .comparingInt((Play play) -> play.bomb() ? 1 : 0)
                     .thenComparingInt(play -> -play.length())
                     .thenComparingInt(Play::mainRank));
         } else {
-            candidates.addAll(PlayGenerator.beating(state.handOf(seatNo), state.lastPlay()));
+            // 同一主牌可能有多种带法，先给每个点数和炸弹各留一个提示位置。
+            List<Play> alternatives = new ArrayList<>();
+            for (Play play : PlayGenerator.beating(state.handOf(seatNo), state.lastPlay())) {
+                Play previous = candidates.isEmpty() ? null : candidates.getLast();
+                if (previous != null && previous.type() == play.type() && previous.mainRank() == play.mainRank()) {
+                    alternatives.add(play);
+                } else {
+                    candidates.add(play);
+                }
+            }
+            candidates.addAll(alternatives);
         }
         return candidates.stream().limit(HINT_LIMIT)
                 .map(play -> play.cards().stream().map(Card::code).toList())
@@ -237,9 +247,11 @@ final class TableHandEngine {
         }
         int seatNo = state.currentSeat();
         Seat seat = table.seat(seatNo);
-        seat.increaseTimeout();
-        if (seat.timeoutCount() >= TIMEOUTS_BEFORE_TAKEOVER) {
-            seat.setRobot(true);
+        if (!seat.robot()) {
+            seat.increaseTimeout();
+            if (seat.timeoutCount() >= TIMEOUTS_BEFORE_TAKEOVER) {
+                seat.setRobot(true);
+            }
         }
         log.debug("超时处理 table={} seat={} status={}", table.id(), seatNo, state.status());
 
@@ -350,17 +362,17 @@ final class TableHandEngine {
 
     private int botBid(Table table, HandState state) {
         int seat = state.currentSeat();
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
+        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime(), table.seat(seat).botStyle());
         return bot.chooseBid(state.handOf(seat), state.highestBid(), state.bidsMade());
     }
 
     private void autoPlay(Table table, HandRuntime hand, int seatNo) {
         HandState state = hand.state();
         Seat seat = table.seat(seatNo);
-        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime());
+        BotStrategy bot = new RuleBotStrategy(table.botLevel(), System.nanoTime(), seat.botStyle());
         int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
         Play choice = bot.choose(new BotContext(seatNo, state.handOf(seatNo), state.lastPlay(),
-                state.lastPlaySeat(), state.landlordSeat(), sizes, playedRankCounts(hand)));
+                state.lastPlaySeat(), state.landlordSeat(), sizes, state.playedRankCounts()));
         if (choice.isPass()) {
             state.pass(seatNo);
             hand.record(TableSnapshot.ActionRecord.pass(seatNo));
@@ -390,19 +402,6 @@ final class TableHandEngine {
         }
     }
 
-    private int[] playedRankCounts(HandRuntime hand) {
-        int[] counts = new int[Card.RANK_BIG_JOKER + 1];
-        for (TableSnapshot.ActionRecord action : hand.actions()) {
-            if (!"PLAY".equals(action.type())) {
-                continue;
-            }
-            for (String code : action.cards()) {
-                counts[Card.parse(code).rank()]++;
-            }
-        }
-        return counts;
-    }
-
     private void afterBid(Table table, HandRuntime hand) {
         HandState state = hand.state();
         if (state.status() == HandStatus.REDEAL) {
@@ -416,8 +415,9 @@ final class TableHandEngine {
             for (Seat seat : table.seats()) {
                 settlement.sendHandIfPresent(table, seat.no());
             }
-            hand.resetDeadline(deadlineFor(table, state));
         }
+        // 尚未确定地主时也已换座，下一家必须获得自己的叫分时间。
+        hand.resetDeadline(deadlineFor(table, state));
     }
 
     private void afterAction(Table table, HandRuntime hand) {

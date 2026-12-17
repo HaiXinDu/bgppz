@@ -30,6 +30,18 @@ public final class PlayParser {
     }
 
     public static Play parse(List<Card> cards) {
+        Play play = match(cards);
+        if (play == null) {
+            throw illegal("无法识别的牌型");
+        }
+        return play;
+    }
+
+    /**
+     * 判断整手牌能否一次打出。合法牌集合未组成牌型时返回 null，
+     * 空牌、重复牌等输入错误仍按出牌接口校验。
+     */
+    public static Play match(List<Card> cards) {
         if (cards == null || cards.isEmpty()) {
             throw illegal("出牌不能为空");
         }
@@ -97,12 +109,7 @@ public final class PlayParser {
             }
         }
 
-        Play plane = tryPlane(counts, size, sorted);
-        if (plane != null) {
-            return plane;
-        }
-
-        throw illegal("无法识别的牌型");
+        return tryPlane(counts, size, sorted);
     }
 
     private static Play tryStraight(int[] counts, int size, List<Card> sorted) {

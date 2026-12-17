@@ -3,6 +3,7 @@ package com.wz.room.service;
 import com.wz.ai.bot.BotLevel;
 import com.wz.common.api.ErrorCode;
 import com.wz.common.bot.BotPersonaProvider;
+import com.wz.common.bot.BotStyle;
 import com.wz.common.exception.BizException;
 import com.wz.ddzz.hand.GameMode;
 import com.wz.room.config.RoomSettings;
@@ -208,10 +209,15 @@ final class TableMatchLifecycle {
         if (sessionId != null && !sessionId.isBlank()) {
             sessionTableIndex.put(sessionId, table.id());
         }
+        boolean takingBackTurn = seat.robot() && table.status() == TableStatus.PLAYING
+                && table.hand() != null && table.hand().state().currentSeat() == seatNo;
         seat.setOnline(true);
         seat.setRobot(false);
         seat.setLeft(false);
         seat.resetTimeout();
+        if (takingBackTurn) {
+            table.hand().resetDeadline(handEngine.deadlineFor(table, table.hand().state()));
+        }
         settlement.sendHandIfPresent(table, seatNo);
         settlement.broadcast(table);
         return TableView.of(table, clock.getAsLong());
@@ -292,6 +298,10 @@ final class TableMatchLifecycle {
     }
 
     boolean addBotInternal(Table table, String nickname, boolean disguised) {
+        return addBotInternal(table, nickname, disguised, BotStyle.NORMAL);
+    }
+
+    private boolean addBotInternal(Table table, String nickname, boolean disguised, BotStyle style) {
         if (table.status() != TableStatus.WAITING) {
             return false;
         }
@@ -302,6 +312,7 @@ final class TableMatchLifecycle {
         free.occupy(-(free.no() + 1L), nickname == null ? "机器人" + (free.no() + 1) : nickname, null);
         free.setRobot(true);
         free.setDisguised(disguised);
+        free.setBotStyle(style);
         free.setReady(true);
         free.setOnline(true);
         if (table.allReady()) {
@@ -341,6 +352,7 @@ final class TableMatchLifecycle {
         while (table.occupiedCount() < SEAT_COUNT) {
             String nickname;
             boolean seatDisguised = false;
+            BotStyle style = BotStyle.NORMAL;
             if (disguise) {
                 List<String> used = table.seats().stream()
                         .filter(Seat::occupied)
@@ -351,13 +363,14 @@ final class TableMatchLifecycle {
                 if (persona.isPresent()) {
                     nickname = persona.get().nickname();
                     seatDisguised = true;
+                    style = BotStyle.parse(persona.get().style());
                 } else {
                     nickname = "机器人" + (table.occupiedCount() + 1);
                 }
             } else {
                 nickname = "机器人" + (table.occupiedCount() + 1);
             }
-            if (!addBotInternal(table, nickname, seatDisguised)) {
+            if (!addBotInternal(table, nickname, seatDisguised, style)) {
                 break;
             }
             added++;

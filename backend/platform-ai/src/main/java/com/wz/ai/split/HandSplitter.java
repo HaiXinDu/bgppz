@@ -45,6 +45,11 @@ public final class HandSplitter {
         if (hand == null || hand.isEmpty()) {
             return new SplitResult(List.of());
         }
+        // 四带二、飞机带同点单翅等可以直接走完，即使常规拆牌会保留炸弹或对子。
+        Play finish = PlayParser.match(hand);
+        if (finish != null) {
+            return new SplitResult(List.of(finish));
+        }
         SplitResult best = null;
         int bestScore = Integer.MAX_VALUE;
         for (ExtractOrder order : ExtractOrder.values()) {

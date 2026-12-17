@@ -34,24 +34,23 @@ public class AiPlayerWalletManager {
      * 若日额度或总额度已耗尽导致无法满足 {@code minNeeded}，返回 empty 触发切换账号。
      */
     public OptionalInt tryEnsureFunds(long userId, int minNeeded) {
-        int balance = coinLedger.balanceOf(userId);
-        int floor = Math.max(properties.getMinBotBalance(), minNeeded);
-        if (balance >= floor) {
-            return OptionalInt.of(balance);
-        }
-
         WalletUsage usage = usages.computeIfAbsent(userId, k -> new WalletUsage(today()));
         synchronized (usage) {
+            // 手动补币和调度可能同时触发，必须在同一把锁内读取最新余额并核销额度。
+            int balance = coinLedger.balanceOf(userId);
+            if (balance >= Math.max(properties.getMinBotBalance(), minNeeded)) {
+                return OptionalInt.of(balance);
+            }
             usage.rollDateIfNeeded(today());
             int remainingAllowance = remainingAllowance(usage);
-            if (remainingAllowance <= 0 || balance + remainingAllowance < minNeeded) {
+            if (remainingAllowance <= 0 || (long) balance + remainingAllowance < minNeeded) {
                 return balance >= minNeeded ? OptionalInt.of(balance) : OptionalInt.empty();
             }
 
-            int target = Math.max(properties.getTopupTargetBalance(), minNeeded + 1000);
+            long target = Math.max(properties.getTopupTargetBalance(), (long) minNeeded + 1000);
             int jitter = ThreadLocalRandom.current().nextInt(0, 1200);
-            int desired = Math.max(Math.max(500, minNeeded - balance), target - balance + jitter);
-            int topup = Math.min(desired, remainingAllowance);
+            long desired = Math.max(Math.max(500L, (long) minNeeded - balance), target - balance + jitter);
+            int topup = (int) Math.min(Math.min(desired, remainingAllowance), Integer.MAX_VALUE - (long) balance);
             if (topup <= 0) {
                 return balance >= minNeeded ? OptionalInt.of(balance) : OptionalInt.empty();
             }
@@ -74,11 +73,11 @@ public class AiPlayerWalletManager {
         WalletUsage usage = usages.get(userId);
         if (usage == null) {
             int allowance = Math.min(properties.getDailyWalletQuota(), properties.getTotalWalletQuota());
-            return balance + allowance >= minNeeded;
+            return (long) balance + allowance >= minNeeded;
         }
         synchronized (usage) {
             usage.rollDateIfNeeded(today());
-            return balance + remainingAllowance(usage) >= minNeeded;
+            return (long) balance + remainingAllowance(usage) >= minNeeded;
         }
     }
 

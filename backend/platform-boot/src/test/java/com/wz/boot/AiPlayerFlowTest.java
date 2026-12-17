@@ -67,7 +67,16 @@ class AiPlayerFlowTest {
 
             // 触发一轮跨游戏模拟（老虎机/轮盘/双色球/21点/百家乐/德州扑克）
             AiPlayerSimulator.BurstResult burst = simulator.runBurst();
+            assertThat(burst.status()).isEqualTo("DONE");
             assertThat(burst.executedActions()).isGreaterThanOrEqualTo(4);
+            assertThat(burst.skippedByGame()).doesNotContainValue("ERROR");
+            assertThat(poolService.pendingHandsSnapshot()).isEmpty();
+            var assignments = poolService.onlineSnapshot();
+            assertThat(simulator.botActivitiesSnapshot()).hasSize(burst.executedActions())
+                    .allSatisfy((id, activity) -> {
+                        assertThat(assignments.get(id).gameCode()).isEqualTo(activity.lastGame());
+                        assertThat(activity.roundsPlayed()).isOne();
+                    });
             assertThat(simulator.simulatedRoundsByGame().values().stream().mapToLong(Long::longValue).sum())
                     .isGreaterThanOrEqualTo(4L);
         } finally {

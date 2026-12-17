@@ -67,7 +67,7 @@ public final class SelfPlayCalibrator {
             int[] sizes = {state.handSizeOf(0), state.handSizeOf(1), state.handSizeOf(2)};
             Play choice = strategy.choose(new BotContext(
                     seat, state.handOf(seat), state.lastPlay(), state.lastPlaySeat(),
-                    state.landlordSeat(), sizes));
+                    state.landlordSeat(), sizes, state.playedRankCounts()));
             if (choice.isPass()) {
                 state.pass(seat);
             } else {

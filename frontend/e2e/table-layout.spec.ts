@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // 在本地 Vite 组件挂载后填入示例牌局，不连接真实牌局服务。
-async function showHand(page: Page) {
+async function showHand(page: Page, difficulty = '困难练习') {
   await page.route('**/api/**', route => route.abort())
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto((process.env.TABLE_E2E ?? 'http://127.0.0.1:5174') + '/table/')
@@ -27,7 +27,7 @@ async function showHand(page: Page) {
     Object.assign(game, {
       authenticated: true, connected: true, coin: 3800, status: 'PLAYING', tableId: 1, seat: 0, hand,
       view: {
-        tableId: 1, handId: 'preview', roomCode: '586231', status: 'PLAYING', practice: true,
+        tableId: 1, handId: 'preview', roomCode: '586231', status: 'PLAYING', practice: true, botLevel: 'HARD',
         seats, baseScore: 10, multiplier: 3, currentSeat: 0, landlordSeat: 0, lastPlaySeat: 2,
         deadline: Date.now() + 20000, lastPlay, lastPlayType: 5, bottomCards: ['H2', 'SJ', 'D6'],
         bombCount: 0, deltas: [], actions: [{ type: 'PLAY', seat: 2, cards: lastPlay }], seedCommit: 'e127af3c09'
@@ -35,6 +35,7 @@ async function showHand(page: Page) {
     })
   })
   await expect(page.locator('.hand .card')).toHaveCount(20)
+  await expect(page.locator('.hud .practice')).toContainText(difficulty)
   return gameState
 }
 
@@ -144,7 +145,7 @@ test('滑选时会自动取出顺子，出牌事件切换对应字效', async ({
 test('英文手机牌桌首屏可直接操作全部工具', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.addInitScript(() => localStorage.setItem('wz_locale', 'en'))
-  await showHand(page)
+  await showHand(page, 'Hard AI')
   await expect(page.locator('.wz-compliance')).toContainText('console. Please')
   const tools = page.locator('.utilities button')
   await expect(tools).toHaveText(['Sort Hand', 'Card Counter', 'Stickers', 'Auto-play'])

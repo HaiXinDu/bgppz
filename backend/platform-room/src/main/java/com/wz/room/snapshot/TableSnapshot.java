@@ -1,6 +1,7 @@
 package com.wz.room.snapshot;
 
 import com.wz.ai.bot.BotLevel;
+import com.wz.common.bot.BotStyle;
 import com.wz.ddzz.hand.GameMode;
 import com.wz.deal.Swap;
 import com.wz.room.model.HandRuntime;
@@ -57,7 +58,17 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                                boolean ready, boolean online, boolean robot, int score,
                                int timeoutCount, int totalGames,
                                List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
-                               String policyHitDate, boolean left, boolean disguised) {
+                               String policyHitDate, boolean left, boolean disguised, BotStyle botStyle) {
+
+        public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
+                            boolean ready, boolean online, boolean robot, int score,
+                            int timeoutCount, int totalGames,
+                            List<Long> recentPolicyIds, Map<Long, Integer> todayPolicyHits,
+                            String policyHitDate, boolean left, boolean disguised) {
+            this(no, userId, nickname, sessionId, ready, online, robot, score,
+                    timeoutCount, totalGames, recentPolicyIds, todayPolicyHits,
+                    policyHitDate, left, disguised, BotStyle.NORMAL);
+        }
 
         public SeatSnapshot(int no, Long userId, String nickname, String sessionId,
                             boolean ready, boolean online, boolean robot, int score,
@@ -75,7 +86,7 @@ public record TableSnapshot(long tableId, String roomCode, int baseScore, int ro
                     seat.timeoutCount(), seat.totalGames(),
                     new ArrayList<>(seat.recentPolicyIds()),
                     new LinkedHashMap<>(seat.todayPolicyHits()), seat.policyHitDate(),
-                    seat.left(), seat.disguised());
+                    seat.left(), seat.disguised(), seat.botStyle());
         }
     }
 
